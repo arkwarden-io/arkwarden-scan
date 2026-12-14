@@ -1,0 +1,89 @@
+name: ArkWarden Scan
+description: >-
+  Deterministic infrastructure-as-code scan of Terraform (fmt, validate, TFLint, Trivy, Checkov,
+  native rules), a findings gate and a SARIF report. No model, no token, no network calls of its own
+  beyond installing the pinned scanners.
+author: ArkWarden
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  working-directory:
+    description: >-
+      Directory to scan, relative to the workspace. It must resolve inside the workspace.
+    required: false
+    default: "."
+  flavor:
+    description: >-
+      Which scanners run. 'default': Terraform fmt and validate, Trivy, Checkov and the native rules.
+      'full': also TFLint, and Betterleaks on a pull request reviewed with baseline: pull-request.
+    required: false
+    default: default
+  fail-on:
+    description: >-
+      Which verdict fails the step. 'never' (the default) only sets the outputs and leaves the
+      decision to the workflow, so steps after this one (a SARIF upload) still run. 'fail' fails
+      the step on a new high or critical finding. 'inconclusive' also fails it when the scan did
+      not cover everything.
+    required: false
+    default: never
+  install-tools:
+    description: >-
+      Install Terraform, TFLint, Trivy and Checkov (and Betterleaks for flavor full) at pinned
+      versions, each checked against a sha256 before use, on a Linux runner. Set 'false' to use
+      the scanners already on PATH.
+    required: false
+    default: "true"
+  trust-tree:
+    description: >-
+      Whether the checked-out Terraform may be executed (terraform init and validate start the
+      providers it names). 'auto' trusts push, schedule, workflow_dispatch, repository_dispatch,
+      merge_group and pull requests from a branch of the same repository; every other event,
+      forks included, gets the static scanners only and an inconclusive verdict. 'true' or
+      'false' decide it outright.
+    required: false
+    default: auto
+  details:
+    description: >-
+      What the job summary, the annotations and the log may say about the findings. 'auto' names
+      them on a private or internal repository; on a public one (or one whose visibility the event
+      does not state) the summary and the annotations name only the new findings (introduced by
+      the pull request, or not in the baseline) and count the rest, and the log gives counts.
+      'counts' always gives counts only; 'full' always names them. The SARIF file always holds
+      every finding.
+    required: false
+    default: auto
+  baseline:
+    description: >-
+      What a finding is new against. 'file' (the default): the committed .arkwarden.baseline.json,
+      read from the base branch on a pull request, or every open finding when there is none.
+      'none': every open finding is new. 'pull-request': on a pull_request event the base commit
+      is scanned too and only the findings the pull request introduces are judged, including a
+      finding a suppression comment added by the pull request would hide; on other events, as
+      'file'.
+    required: false
+    default: file
+
+outputs:
+  findings-count:
+    description: Number of open (unsuppressed) findings. Unset when there was no Terraform to scan or the scan failed.
+  findings-new-count:
+    description: Number of open findings that are new (see the baseline input). Unset when nothing was scanned or the scan failed.
+  findings-required-count:
+    description: Number of open findings on a required control. Always '0' (this Action has no required controls); unset when nothing was scanned or the scan failed.
+  findings-gate:
+    description: >-
+      'pass', 'fail' or 'inconclusive'. 'fail' when a new finding is high or critical;
+      'inconclusive' when nothing fails but the scan did not cover everything (a scanner did not
+      run, a root was not validated) or the scan itself failed; else 'pass'. Unset when there was
+      no Terraform to scan.
+  findings-sarif-path:
+    description: >-
+      Absolute path to the SARIF 2.1.0 report (arkwarden.sarif in the workspace), for
+      github/codeql-action/upload-sarif or actions/upload-artifact. Unset when nothing was scanned
+      or the scan failed.
+
+runs:
+  using: node24
+  main: action/dist/index.mjs

@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * The GitHub Action: install the scanners, run the findings gate on the checkout, write the
+ * SARIF file, and report.
+ *
+ * The step outputs mean what they mean in the ArkWarden Refactor Action, because workflows
+ * read them by name: `findings-count` (open findings), `findings-new-count` (new ones),
+ * `findings-required-count` (always 0: this scanner has no required controls),
+ * `findings-gate` (`pass` / `fail` / `inconclusive`) and `findings-sarif-path` (an absolute
+ * path to `arkwarden.sarif` in the workspace). All are unset when the tree has no Terraform;
+ * when the scan itself failed only `findings-gate` is set, to `inconclusive`.
+ *
+ * What the log, the job summary and the annotations may say depends on the repository's
+ * visibility (`privacy.ts`). Where not every finding may be named, the summary and the
+ * annotations name only the findings the baseline or the base comparison shows are new, and
+ * count the rest; the log carries counts and nothing the scan printed. The SARIF file still
+ * holds everything, and stays on the runner unless a later step uploads it.
+ */
+
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { errorMessage } from "@arkwarden/core/errors";
+import { writeHarnessFile } from "@arkwarden/sandbox/seal";
+import {
+  type Payload,
+  pullRequestOf,
+  readPayload,
+  untrustedReason,
+  visibilityOf,
+} from "#src/action/event";
+import { type ActionFailOn, type ActionInputs, readInputs } from "#src/action/inputs";
+import { type FindingDetail, findingDetail } from "#src/action/privacy";
+import { type GuardMode, guardActionStdio } from "#src/action/stdio";
+import { installTools } from "#src/action/tools";
+import { Workflow } from "#src/action/workflow";
+import { SARIF_FILE } from "#src/brand";
+import { type FindingsGateRun, type GateScan, runFindingsGate } from "#src/gate/findingsGate";
+import { countBySeverity, introducedFindings, renderMarkdown, verdictLine } from "#src/gate/report";
+import { run as runProcess } from "#src/mcp/terraform/subprocess";
+import { markTreeUntrusted } from "#src/mcp/terraform/treeTrust";
+import { type Concern, SEVERITIES } from "#src/mcp/terraform/types";
+import { neutralizeCapped } from "#src/mcp/untrustedContent";
+import { setLogSink } from "#src/utils/log";
+import { setEnvVar } from "#src/utils/processEnv";
+import { redactSecrets } from "#src/utils/redact";
+
+/** At most this many findings become annotations; the SARIF file has the rest. */
+const MAX_ANNOTATIONS = 50;
+
+export interface ActionDeps {
+  env: NodeJS.ProcessEnv;
+  /** the real stdout: workflow commands and the Action's own log lines */
+  stdout: (text: string) => void;
+  /** the Action's checkout, where `docker/checkov-requirements.txt` is */
+  actionRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  install?: typeof installTools;
+  scan?: GateScan;
+  guard?: (mode: GuardMode) => { restore(): void; withheld(): number };
+  setEnv?: (name: string, value: string) => void;
+}
+
+/** Whether the step fails for this verdict. A run with nothing to scan never fails. */
+export function failsStep(verdict: FindingsGateRun["verdict"], failOn: ActionFailOn): boolean {
+  if (verdict === undefined || failOn === "never") return false;
+  if (verdict === "fail") return true;
+  return verdict === "inconclusive" && failOn === "inconclusive";
+}
+
+/** The directory to scan: `working-directory` resolved inside the workspace, or an error. */
+export function scanDirectory(workspace: string, workingDirectory: string): string {
+  if (isAbsolute(workingDirectory)) {
+    throw new Error("working-directory must be relative to the workspace");
+  }
+  const root = realpathSync(workspace);
+  const target = resolve(root, workingDirectory);
+  if (!existsSync(target) || !statSync(target).isDirectory()) {
+    throw new Error(`working-directory ${workingDirectory} is not a directory in the workspace`);
+  }
+  const real = realpathSync(target);
+  if (real !== root && !real.startsWith(root + sep)) {
+    throw new Error(`working-directory ${workingDirectory} resolves outside the workspace`);
+  }
+  return real;
+}
+
+function headCommit(cwd: string): string | undefined {
+  const r = runProcess("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd);
+  const sha = r.stdout.trim();
+  return r.status === 0 && sha !== "" ? sha : undefined;
+}
+
+/** One line of counts, the same on every run whatever the visibility. */
+function countsLine(run: FindingsGateRun): string {
+  const open = countBySeverity(run.open);
+  const bySeverity = SEVERITIES.filter((s) => open[s] > 0).map((s) => `${open[s]} ${s}`);
+  return [
+    verdictLine(run),
+    `open: ${run.open.length}${bySeverity.length > 0 ? ` (${bySeverity.join(", ")})` : ""}`,
+    `new: ${run.newConcerns.length}, new high or critical: ${run.gating.length}`,
+    `suppressed: ${run.concerns.length - run.open.length}, coverage gaps: ${run.gaps.length}`,
+  ].join("\n");
+}
+
+const SEE_SARIF =
+  "They are all in the SARIF file (`findings-sarif-path`); set `details: full` to name them in the summary and annotations.";
+
+/** What the job summary says when it does not name every finding. */
+function withheldNote(detail: Exclude<FindingDetail, "all">, run: FindingsGateRun): string {
+  if (detail === "none")
+    return `The findings are not named here (\`details: counts\`). ${SEE_SARIF}`;
+  if (!run.reviewed && !run.hasBaseline) {
+    return (
+      "This repository is public (or its visibility is unknown), and there is no baseline or base " +
+      `to tell what this change introduced, so the findings are not named here. ${SEE_SARIF}`
+    );
+  }
+  return (
+    "This repository is public (or its visibility is unknown), so only the new findings " +
+    "(`findings-new-count`: introduced by the change, or not in the baseline) are named here; the " +
+    `rest, the suppressed ones and the coverage gaps are counted. ${SEE_SARIF}`
+  );
+}
+
+function annotateFindings(
+  wf: Workflow,
+  run: FindingsGateRun,
+  concerns: readonly Concern[],
+  workspace: string,
+  cwd: string,
+): void {
+  const gating = new Set(run.gating.map((c) => c.id));
+  for (const c of concerns.slice(0, MAX_ANNOTATIONS)) {
+    const file = relative(workspace, join(cwd, c.location.file)).split(sep).join("/");
+    wf.annotate({
+      level: gating.has(c.id) ? "error" : "warning",
+      title: neutralizeCapped(`${c.severity}: ${c.rule_id}`, 200),
+      // the same redaction the report and the SARIF apply: a message can quote a secret
+      message: neutralizeCapped(redactSecrets(c.evidence), 1000),
+      ...(file.startsWith("..") ? {} : { file }),
+      ...(c.location.line ? { line: c.location.line } : {}),
+    });
+  }
+  if (concerns.length > MAX_ANNOTATIONS) {
+    wf.annotate({
+      level: "notice",
+      message: `${concerns.length - MAX_ANNOTATIONS} more new findings are in the SARIF file`,
+    });
+  }
+}
+
+function setOutputs(wf: Workflow, run: FindingsGateRun, sarifPath: string | undefined): void {
+  if (!run.scanned) return;
+  wf.setOutput("findings-gate", run.verdict ?? "inconclusive");
+  if (run.failed) return;
+  wf.setOutput("findings-count", String(run.open.length));
+  wf.setOutput("findings-new-count", String(run.newConcerns.length));
+  wf.setOutput("findings-required-count", "0");
+  if (sarifPath) wf.setOutput("findings-sarif-path", sarifPath);
+}
+
+/** Run the Action. Resolves with the process exit code; never throws. */
+export async function runAction(deps: ActionDeps): Promise<number> {
+  const { env } = deps;
+  const wf = new Workflow(env, deps.stdout);
+  let inputs: ActionInputs;
+  let workspace: string;
+  let cwd: string;
+  try {
+    inputs = readInputs(env);
+    workspace = realpathSync(env.GITHUB_WORKSPACE || process.cwd());
+    cwd = scanDirectory(workspace, inputs.workingDirectory);
+  } catch (error) {
+    wf.annotate({ level: "error", message: errorMessage(error) });
+    return 1;
+  }
+
+  const payload: Payload = readPayload(env.GITHUB_EVENT_PATH);
+  const visibility = visibilityOf(payload);
+  const detail = findingDetail(visibility, inputs.details);
+  const details = detail === "all";
+  wf.info(
+    `repository visibility: ${visibility}; findings ${
+      details
+        ? "named"
+        : detail === "introduced"
+          ? "named only where this change introduces them, the rest counted,"
+          : "counted only"
+    } in the summary and annotations`,
+  );
+
+  if (inputs.installTools) {
+    try {
+      const bin = await (deps.install ?? installTools)({
+        // Not under RUNNER_TEMP or the checkout: the sandboxed shell may write there, so the
+        // scan refuses to run a program it finds in them (engineProgram)
+        root: join(env.RUNNER_TOOL_CACHE || tmpdir(), "arkwarden-scan-tools"),
+        flavor: inputs.flavor,
+        actionRoot: deps.actionRoot,
+        platform: deps.platform ?? process.platform,
+        arch: deps.arch ?? process.arch,
+        env,
+      });
+      (deps.setEnv ?? setEnvVar)("PATH", [bin, env.PATH].filter(Boolean).join(delimiter));
+      wf.info(`scanners installed in ${bin}`);
+    } catch (error) {
+      wf.annotate({ level: "error", message: `install-tools: ${errorMessage(error)}` });
+      return 1;
+    }
+  }
+
+  const pr = pullRequestOf(env.GITHUB_EVENT_NAME, payload);
+  let review: { baseSha: string; headSha: string } | undefined;
+  if (inputs.baseline === "pull-request" && pr) {
+    const headSha = headCommit(cwd) ?? pr.headSha;
+    if (!headSha) {
+      wf.annotate({ level: "error", message: "baseline: pull-request needs a git checkout" });
+      return 1;
+    }
+    review = { baseSha: pr.baseSha, headSha };
+    wf.info(
+      `judging only the findings pull request #${pr.number} introduces against ${pr.baseRef}`,
+    );
+  }
+
+  // scanner chatter goes to stderr, where the guard decides what reaches the log
+  setLogSink("stderr");
+  const guard = (deps.guard ?? guardActionStdio)(details ? "neutralise" : "withhold");
+  let run: FindingsGateRun;
+  try {
+    const reason = untrustedReason(inputs.trustTree, env.GITHUB_EVENT_NAME, payload);
+    if (reason) markTreeUntrusted(reason);
+    run = await runFindingsGate(
+      {
+        cwd,
+        flavor: inputs.flavor,
+        env,
+        ignoreBaseline: inputs.baseline === "none",
+        review,
+        countsOnly: !details,
+      },
+      deps.scan,
+    );
+  } finally {
+    guard.restore();
+  }
+  if (!details && guard.withheld() > 0) {
+    wf.info(
+      "the scanners' own log lines were withheld (public repository); set details: full to show them",
+    );
+  }
+
+  let sarifPath: string | undefined;
+  if (run.scanned && run.sarif) {
+    sarifPath = join(workspace, SARIF_FILE);
+    try {
+      writeHarnessFile(sarifPath, `${JSON.stringify(run.sarif, null, 2)}\n`, 0o644, workspace);
+    } catch (error) {
+      wf.annotate({
+        level: "error",
+        message: `could not write ${SARIF_FILE}: ${errorMessage(error)}`,
+      });
+      return 1;
+    }
+  }
+
+  setOutputs(wf, run, sarifPath);
+  wf.info(countsLine(run));
+  wf.summary(
+    renderMarkdown(
+      run,
+      detail === "all"
+        ? { details: true }
+        : {
+            details: false,
+            nameIntroduced: detail === "introduced",
+            withheldNote: withheldNote(detail, run),
+          },
+    ),
+  );
+  const introduced = detail === "introduced" ? introducedFindings(run) : [];
+  if (details) annotateFindings(wf, run, run.newConcerns, workspace, cwd);
+  else if (introduced.length > 0) annotateFindings(wf, run, introduced, workspace, cwd);
+  else if (run.scanned)
+    wf.annotate({ level: run.verdict === "fail" ? "error" : "notice", message: verdictLine(run) });
+
+  if (!failsStep(run.verdict, inputs.failOn)) return 0;
+  wf.info(`failing the step: the gate is ${run.verdict} and fail-on is ${inputs.failOn}`);
+  return 1;
+}

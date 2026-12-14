@@ -1,0 +1,206 @@
+name: Supply chain
+
+# Known vulnerabilities in the dependencies the lockfile resolves, scanned with
+# Trivy. Two jobs, with different postures:
+#
+#   pr-gate   - a hard gate. It scans the lockfile at the merge base and at the
+#               head, and fails only on a vulnerable package this branch ADDS
+#               that has an upstream fix (scripts/dep-cve-gate.ts). A threshold
+#               gate would fail every unrelated pull request until the existing
+#               backlog was triaged; this one needs no triage to be on.
+#
+#   inventory - the standing backlog. A CVE is published against a dependency
+#               we already have without any commit here, so only a scheduled
+#               scan sees it. Report-only: findings go to the job summary and
+#               the Security tab, and a scheduled run never fails on them.
+#
+# `pnpm audit --audit-level high` in ci.yml checks the same lockfile against the
+# npm advisory database on every pull request; Trivy adds a second database and
+# the base-versus-head comparison.
+
+on:
+  # every pull request starts this workflow, so the PR gate can be a required
+  # check; the `changes` job decides whether the gate itself runs
+  pull_request:
+  schedule:
+    # 07:15 UTC daily, off the top of the hour, when scheduled runs queue hardest.
+    - cron: "15 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same Trivy as eval-scan.yml installs. Dependabot bumps `uses:` refs but
+  # not this value, so bump it by hand, together with the other pins. Pinning
+  # the tool, not only the action, is what keeps a SHA-pinned setup action from
+  # installing whatever Trivy release is newest.
+  TRIVY_VERSION: v0.76.2
+
+jobs:
+  # The PR gate can only change when the lockfile does (it fails on a package
+  # the branch ADDS); the backlog is the inventory's job. Decided in-workflow
+  # rather than by a `paths:` filter, because a workflow a filter never starts
+  # leaves a required check "Expected" forever; a job skipped by its `if:`
+  # passes one. If this job fails, the gate runs anyway.
+  changes:
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the PR's merge commit and its base parent
+          persist-credentials: false
+      - id: diff
+        run: |
+          relevant=true
+          if git diff --quiet HEAD^1 HEAD -- \
+            ':(glob)pnpm-lock.yaml' \
+            ':(glob)package.json' \
+            ':(glob)scripts/dep-cve-gate.ts' \
+            ':(glob).github/workflows/supply-chain.yml'
+          then relevant=false; fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+
+  pr-gate:
+    name: No new vulnerable dependencies
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result == 'failure' || needs.changes.outputs.relevant == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # both sides of the comparison have to be present locally
+          fetch-depth: 0
+          persist-credentials: false
+      # The gate script runs with Node's own type stripping and imports nothing
+      # but node: modules, so the job needs no install.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+      - name: Verify the pinned Trivy is the one installed
+        # Captured, not piped: `cmd | head -1 | grep -q` can SIGPIPE the writer.
+        run: |
+          trivy_version="$(trivy --version)"
+          [[ "$trivy_version" == *"${TRIVY_VERSION#v}"* ]] || {
+            echo "::error::expected trivy ${TRIVY_VERSION#v}, got: ${trivy_version%%$'\n'*}"
+            exit 1
+          }
+
+      # Fetch the vulnerability database once. Both scans below skip the update,
+      # so the two sides are judged against the same database and a refresh
+      # between them cannot show up as a phantom "introduced" finding.
+      - name: Fetch the vulnerability database
+        run: trivy fs --download-db-only
+
+      # The lockfile alone, on each side: the question is only what the
+      # dependency graph contains, not what else the pull request touches.
+      #
+      # --include-dev-deps: Trivy drops pnpm dev dependencies by default, and the
+      # test and lint toolchain is as much a supply-chain surface as the runtime
+      # graph. --list-all-pkgs puts the parsed packages in the report, so the
+      # gate can refuse a scan that saw none instead of reading it as clean.
+      - name: Scan the merge base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dep-base"
+          # the base branch's lockfile as it is, without touching the worktree
+          git show "${BASE_SHA}:pnpm-lock.yaml" > "$RUNNER_TEMP/dep-base/pnpm-lock.yaml"
+          trivy fs "$RUNNER_TEMP/dep-base" --scanners vuln --format json \
+            --include-dev-deps --list-all-pkgs \
+            --skip-db-update --exit-code 0 --output "$RUNNER_TEMP/base.json"
+
+      - name: Scan this branch
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dep-head"
+          cp pnpm-lock.yaml "$RUNNER_TEMP/dep-head/pnpm-lock.yaml"
+          trivy fs "$RUNNER_TEMP/dep-head" --scanners vuln --format json \
+            --include-dev-deps --list-all-pkgs \
+            --skip-db-update --exit-code 0 --output "$RUNNER_TEMP/head.json"
+
+      # Fails only on a gating-severity vulnerability this branch introduces and
+      # for which a fix exists; an unfixable one is printed without blocking.
+      - name: Gate on newly introduced CVEs
+        run: node scripts/dep-cve-gate.ts --base "$RUNNER_TEMP/base.json" --head "$RUNNER_TEMP/head.json"
+
+  inventory:
+    name: Lockfile CVE inventory (report-only)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # only this job uploads SARIF; pr-gate stays on the read-only default
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+      - run: |
+          trivy_version="$(trivy --version)"
+          [[ "$trivy_version" == *"${TRIVY_VERSION#v}"* ]] || {
+            echo "::error::expected trivy ${TRIVY_VERSION#v}, got: ${trivy_version%%$'\n'*}"
+            exit 1
+          }
+
+      # Everything, including what has no fix: the inventory's job is to be
+      # complete. Gating belongs to pr-gate, which can name the pull request
+      # that introduced a finding; a failing scheduled run belongs to nobody.
+      #
+      # One JSON scan, rendered twice with `trivy convert`, so the zero-package
+      # guard judges the exact data the summary and the SARIF are built from.
+      # The fixtures are deliberately vulnerable Terraform and are skipped.
+      - name: Trivy lockfile scan
+        run: |
+          set -euo pipefail
+          trivy fs . --scanners vuln \
+            --skip-dirs 'node_modules,dist,coverage,fixtures' \
+            --include-dev-deps --list-all-pkgs \
+            --format json --exit-code 0 --output "$RUNNER_TEMP/inventory.json"
+          # A scan that parsed no packages reports "clean"; fail it instead.
+          packages="$(jq '[.Results[]?.Packages[]?] | length' "$RUNNER_TEMP/inventory.json")"
+          if [[ "$packages" -eq 0 ]]; then
+            echo "::error::Trivy parsed zero packages from the lockfile; the inventory would be blind"
+            exit 1
+          fi
+          echo "Trivy parsed $packages packages"
+          trivy convert --format table --severity HIGH,CRITICAL \
+            --output "$RUNNER_TEMP/inventory.txt" "$RUNNER_TEMP/inventory.json"
+          {
+            echo "## Dependency CVE inventory (HIGH/CRITICAL)"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/inventory.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/inventory.txt"
+
+      # SARIF too, so findings land in the Security tab and keep their history.
+      - name: Trivy lockfile scan (SARIF)
+        run: trivy convert --format sarif --output trivy.sarif "$RUNNER_TEMP/inventory.json"
+      - name: Upload SARIF
+        if: always() && hashFiles('trivy.sarif') != ''
+        continue-on-error: true # code scanning may be off for the repository
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-deps

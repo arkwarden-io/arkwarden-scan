@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { failsStep, runAction, scanDirectory } from "#src/action/run";
+import type { GateScan } from "#src/gate/findingsGate";
+import type { GateScanResult } from "#src/mcp/terraform/gateScan";
+import { resetTreeTrust, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
+import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { resolveToolSelection } from "#src/utils/config/toolSelection";
+import { installScanLogger, log } from "#src/utils/log";
+
+// the logger src/action/main.ts installs before it runs the Action
+installScanLogger();
+
+const RULE = "checkov:CKV_AWS_20";
+const FILE = "secret-bucket.tf";
+
+function concern(severity: Concern["severity"], extra: Partial<Concern> = {}): Concern {
+  return {
+    id: `${RULE}-${severity}`,
+    source: "checkov",
+    rule_id: RULE,
+    severity,
+    category: "security",
+    evidence: "bucket open to the world",
+    location: { file: FILE, line: 2 },
+    remediation_hint: null,
+    ...extra,
+  };
+}
+
+let root: string;
+let workspace: string;
+const state: {
+  result: GateScanResult | undefined;
+  calls: Parameters<GateScan>[];
+  chatter: string;
+} = { result: undefined, calls: [], chatter: "" };
+
+const scan: GateScan = async (ctx, review) => {
+  state.calls.push([ctx, review]);
+  if (state.chatter) log.info(state.chatter);
+  return state.result;
+};
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "action-run-"));
+  workspace = join(root, "ws");
+  mkdirSync(join(workspace, "infra"), { recursive: true });
+  writeFileSync(join(workspace, "infra", FILE), 'resource "aws_s3_bucket" "b" {}\n');
+  state.result = {
+    concerns: [concern("high")],
+    baseline: { keys: null },
+    coverage: { gaps: [], counted: [] },
+  };
+  state.calls = [];
+  state.chatter = "";
+});
+afterEach(() => {
+  resetTreeTrust();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function event(payload: unknown): string {
+  const file = join(root, `event-${Math.random()}.json`);
+  writeFileSync(file, JSON.stringify(payload));
+  return file;
+}
+
+const PRIVATE = { repository: { full_name: "o/r", visibility: "private" } };
+const PUBLIC = { repository: { full_name: "o/r", visibility: "public" } };
+
+async function act(
+  inputs: Record<string, string> = {},
+  payload: unknown = PRIVATE,
+  extra: {
+    env?: Record<string, string>;
+    install?: never;
+    setEnv?: (n: string, v: string) => void;
+  } = {},
+) {
+  const stdout: string[] = [];
+  const env: NodeJS.ProcessEnv = {
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_OUTPUT: join(root, "output"),
+    GITHUB_STEP_SUMMARY: join(root, "summary"),
+    RUNNER_TEMP: join(root, "temp"),
+    RUNNER_TOOL_CACHE: join(root, "toolcache"),
+    PATH: "/usr/bin",
+    "INPUT_INSTALL-TOOLS": "false",
+    "INPUT_WORKING-DIRECTORY": "infra",
+    ...(payload === "none" ? {} : { GITHUB_EVENT_PATH: event(payload) }),
+    ...extra.env,
+  };
+  for (const [k, v] of Object.entries(inputs)) env[`INPUT_${k.toUpperCase()}`] = v;
+  writeFileSync(env.GITHUB_OUTPUT as string, "");
+  writeFileSync(env.GITHUB_STEP_SUMMARY as string, "");
+  const code = await runAction({
+    env,
+    stdout: (t) => stdout.push(t),
+    actionRoot: root,
+    scan,
+    ...(extra.install ? { install: extra.install } : {}),
+    ...(extra.setEnv ? { setEnv: extra.setEnv } : {}),
+  });
+  const outputs: Record<string, string> = {};
+  const raw = readFileSync(env.GITHUB_OUTPUT as string, "utf8");
+  for (const m of raw.matchAll(/^([\w-]+)<<(\S+)\n([\s\S]*?)\n\2$/gm))
+    outputs[m[1] as string] = m[3] as string;
+  return {
+    code,
+    log: stdout.join(""),
+    summary: readFileSync(env.GITHUB_STEP_SUMMARY as string, "utf8"),
+    outputs,
+  };
+}
+
+describe("outputs", () => {
+  it("sets the five outputs with the meanings workflows read", async () => {
+    const r = await act();
+    expect(r.code).toBe(0);
+    expect(r.outputs).toEqual({
+      "findings-gate": "fail",
+      "findings-count": "1",
+      "findings-new-count": "1",
+      "findings-required-count": "0",
+      "findings-sarif-path": join(workspace, "arkwarden.sarif"),
+    });
+    const sarif = JSON.parse(readFileSync(join(workspace, "arkwarden.sarif"), "utf8"));
+    expect(sarif.version).toBe("2.1.0");
+    expect(JSON.stringify(sarif)).toContain("CKV_AWS_20");
+  });
+
+  it("writes SARIF paths from the repository root, as the annotations name them", async () => {
+    execFileSync("git", ["init", "-q", workspace]);
+    const r = await act();
+    const sarif = JSON.parse(readFileSync(join(workspace, "arkwarden.sarif"), "utf8"));
+    const uri = sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri;
+    expect(uri).toBe(`infra/${FILE}`);
+    expect(r.log).toContain(`file=infra/${FILE},`);
+  });
+
+  it("sets nothing when there is no Terraform, and passes", async () => {
+    state.result = undefined;
+    const r = await act({ "fail-on": "inconclusive" });
+    expect(r.code).toBe(0);
+    expect(r.outputs).toEqual({});
+    expect(r.summary).toContain("nothing was scanned");
+  });
+
+  it("sets only findings-gate when the scan failed", async () => {
+    state.result = { inconclusive: ["findings scan failed: boom"] };
+    const r = await act();
+    expect(r.outputs).toEqual({ "findings-gate": "inconclusive" });
+  });
+
+  it("counts suppressed findings out and judges against the baseline", async () => {
+    const c = concern("critical");
+    state.result = {
+      concerns: [
+        c,
+        concern("medium", {
+          id: "s",
+          suppression: { source: "inline", reason: "x", expires: null },
+        }),
+      ],
+      baseline: { keys: new Set([concernKeyOf(c)]) },
+      coverage: { gaps: [], counted: [] },
+    };
+    const r = await act();
+    expect(r.outputs).toMatchObject({
+      "findings-gate": "pass",
+      "findings-count": "1",
+      "findings-new-count": "0",
+    });
+    const ignored = await act({ baseline: "none" });
+    expect(ignored.outputs).toMatchObject({ "findings-gate": "fail", "findings-new-count": "1" });
+  });
+});
+
+describe("fail-on", () => {
+  it("never fails the step by default, so a later upload step still runs", async () => {
+    expect((await act()).code).toBe(0);
+  });
+
+  it("fails on fail, and on inconclusive only when asked", async () => {
+    expect((await act({ "fail-on": "fail" })).code).toBe(1);
+    state.result = {
+      concerns: [],
+      coverage: {
+        gaps: ["trivy did not run: trivy not installed"],
+        counted: ["trivy did not run: trivy not installed"],
+      },
+    };
+    expect((await act({ "fail-on": "fail" })).code).toBe(0);
+    const r = await act({ "fail-on": "inconclusive" });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("failing the step");
+  });
+
+  it("decides from the verdict", () => {
+    expect(failsStep(undefined, "inconclusive")).toBe(false);
+    expect(failsStep("fail", "never")).toBe(false);
+    expect(failsStep("pass", "inconclusive")).toBe(false);
+    expect(failsStep("inconclusive", "fail")).toBe(false);
+  });
+});
+
+describe("privacy", () => {
+  const leaks = (text: string) =>
+    [RULE, "CKV_AWS_20", FILE, "open to the world", "aws_s3_bucket"].filter((s) =>
+      text.includes(s),
+    );
+
+  it("names findings in the summary, the annotations and the log on a private repository", async () => {
+    state.chatter = `scanning ${FILE}`;
+    const r = await act();
+    expect(r.summary).toContain(RULE);
+    expect(r.log).toContain(
+      `::error title=high%3A checkov%3ACKV_AWS_20,file=infra/${FILE},line=2::`,
+    );
+  });
+
+  it.each([
+    ["public", PUBLIC],
+    ["unknown", { repository: { full_name: "o/r" } }],
+    ["no event file", "none"],
+  ])("gives counts only on a %s repository, and still writes the SARIF", async (_, payload) => {
+    state.chatter = `checkov: ${RULE} failed in ${FILE}`;
+    const stderr = vi.spyOn(process.stderr, "write");
+    const r = await act({}, payload);
+    expect(leaks(r.log)).toEqual([]);
+    expect(leaks(r.summary)).toEqual([]);
+    expect(r.summary).toContain("not named here");
+    expect(r.log).toContain("withheld");
+    expect(r.log).toContain("::error::arkwarden-scan: fail");
+    // nothing the scan printed reached the real stderr either
+    expect(stderr.mock.calls.map((c) => String(c[0])).join("")).not.toContain(RULE);
+    stderr.mockRestore();
+    expect(readFileSync(join(workspace, "arkwarden.sarif"), "utf8")).toContain("CKV_AWS_20");
+    expect(r.outputs["findings-count"]).toBe("1");
+  });
+
+  it("tells the scan whether its own log may name findings", async () => {
+    await act({}, PUBLIC);
+    expect(state.calls[0]?.[0].countsOnly).toBe(true);
+    await act();
+    expect(state.calls[1]?.[0].countsOnly).toBe(false);
+    await act({ details: "full" }, PUBLIC);
+    expect(state.calls[2]?.[0].countsOnly).toBe(false);
+  });
+
+  describe("on a public repository: the new findings named, the rest counted", () => {
+    const backlog = concern("critical", {
+      id: "old",
+      rule_id: "checkov:CKV_BACKLOG",
+      evidence: "the old weakness",
+      location: { file: "old.tf", line: 1 },
+    });
+    const added = concern("high", {
+      id: "new",
+      rule_id: "checkov:CKV_ADDED",
+      evidence: "the new weakness",
+      location: { file: "new.tf", line: 2 },
+    });
+    const waived = concern("medium", {
+      id: "waived",
+      rule_id: "checkov:CKV_WAIVED",
+      evidence: "the waived weakness",
+      location: { file: "waived.tf", line: 3 },
+      suppression: { source: "inline", reason: "accepted", expires: null },
+    });
+    const backlogged = (text: string) =>
+      [
+        "CKV_BACKLOG",
+        "old.tf",
+        "old weakness",
+        "CKV_WAIVED",
+        "waived.tf",
+        "waived weakness",
+      ].filter((s) => text.includes(s));
+    beforeEach(() => {
+      state.result = {
+        concerns: [backlog, added, waived],
+        baseline: { keys: new Set([concernKeyOf(backlog)]) },
+        coverage: { gaps: [], counted: [] },
+      };
+    });
+
+    it("names the findings the baseline shows are new in the summary and the annotations", async () => {
+      const r = await act({}, PUBLIC);
+      expect(r.summary).toContain("CKV_ADDED");
+      expect(r.log).toContain(
+        "::error title=high%3A checkov%3ACKV_ADDED,file=infra/new.tf,line=2::",
+      );
+      expect(backlogged(r.summary)).toEqual([]);
+      expect(backlogged(r.log)).toEqual([]);
+      expect(r.summary).toContain("only the new findings");
+      expect(r.outputs["findings-new-count"]).toBe("1");
+    });
+
+    it("names the findings a pull request introduces against its base", async () => {
+      state.result = {
+        concerns: [backlog, added],
+        delta: {
+          introduced: [{ concern: added }],
+          resolved: [],
+          unchanged: [{ concern: backlog }],
+          baseSha: "a",
+          headSha: "b",
+        },
+        coverage: { gaps: [], counted: [] },
+      } as unknown as GateScanResult;
+      const r = await act({}, PUBLIC);
+      expect(r.summary).toContain("introduced by this change");
+      expect(r.summary).toContain("CKV_ADDED");
+      expect(backlogged(r.summary + r.log)).toEqual([]);
+    });
+
+    it("counts everything with details: counts, and names everything with details: full", async () => {
+      const counted = await act({ details: "counts" }, PUBLIC);
+      expect(counted.summary + counted.log).not.toContain("CKV_ADDED");
+      expect(backlogged(counted.summary + counted.log)).toEqual([]);
+      const full = await act({ details: "full" }, PUBLIC);
+      expect(full.summary).toContain("CKV_BACKLOG");
+      expect(full.summary).toContain("CKV_ADDED");
+    });
+
+    it("withholds the scanners' chatter and counts the scan's own log", async () => {
+      state.chatter = `checkov: ${RULE} failed in ${FILE}`;
+      const r = await act({}, PUBLIC);
+      expect(r.log).toContain("withheld");
+      expect(state.calls[0]?.[0].countsOnly).toBe(true);
+    });
+  });
+
+  it("names findings on a public repository with details: full", async () => {
+    const r = await act({ details: "full" }, PUBLIC);
+    expect(r.summary).toContain(RULE);
+  });
+
+  it("gives counts only on a private repository with details: counts", async () => {
+    const r = await act({ details: "counts" });
+    expect(leaks(r.summary)).toEqual([]);
+  });
+});
+
+describe("hostile text", () => {
+  it("cannot start a workflow command from a finding or the scan's own output", async () => {
+    state.result = {
+      concerns: [
+        concern("high", {
+          rule_id: "x::warning::y",
+          evidence: "line one\n::add-mask::secret\n##[error]z",
+          location: { file: "a,b:c.tf", line: 1 },
+        }),
+      ],
+      coverage: { gaps: [], counted: [] },
+    };
+    state.chatter = "::set-env name=A::b\nok";
+    const stdout = vi.spyOn(process.stdout, "write");
+    const r = await act({ details: "full" });
+    const scanned = stdout.mock.calls.map((c) => String(c[0])).join("");
+    stdout.mockRestore();
+    for (const line of r.log.split("\n").filter(Boolean)) {
+      // each line is either plain text or one command the Action built, on one line
+      if (/^\s*::/.test(line)) expect(line).toMatch(/^::(error|warning|notice)( [^:]+)?::/);
+    }
+    expect(r.log).not.toContain("\n::add-mask::");
+    expect(r.log).not.toContain("##[");
+    expect(scanned).not.toMatch(/^\s*::set-env/m);
+  });
+
+  it("caps the annotations and points at the SARIF file", async () => {
+    state.result = {
+      concerns: Array.from({ length: 60 }, (_, i) =>
+        concern("low", { id: `c${i}`, rule_id: `r${i}` }),
+      ),
+      coverage: { gaps: [], counted: [] },
+    };
+    const r = await act();
+    expect(r.log.match(/^::warning /gm)).toHaveLength(50);
+    expect(r.log).toContain("10 more new findings are in the SARIF file");
+  });
+});
+
+describe("the working directory", () => {
+  it("scans the directory named, inside the workspace", async () => {
+    await act();
+    expect(state.calls[0]?.[0].payload.cwd).toBe(join(workspace, "infra"));
+  });
+
+  it.each([["../"], ["/etc"], ["missing"], ["link"]])("refuses %s", async (dir) => {
+    symlinkSync(root, join(workspace, "link"));
+    const r = await act({ "working-directory": dir });
+    expect(r.code).toBe(1);
+    expect(r.log).toMatch(/^::error::working-directory/m);
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it("resolves a path that stays inside", () => {
+    expect(scanDirectory(workspace, "infra/../infra")).toBe(join(workspace, "infra"));
+  });
+
+  it("refuses a bad input value", async () => {
+    const r = await act({ flavor: "max" });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("::error::input flavor");
+  });
+});
+
+describe("install-tools", () => {
+  it("installs for the flavor under RUNNER_TOOL_CACHE, not RUNNER_TEMP, and puts the tools first on PATH", async () => {
+    const install = vi.fn(async (o: { root: string; flavor: string }) => join(o.root, "bin"));
+    const set: [string, string][] = [];
+    await act({ "install-tools": "true", flavor: "full" }, PRIVATE, {
+      install: install as never,
+      setEnv: (n, v) => set.push([n, v]),
+    });
+    expect(install).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flavor: "full",
+        root: join(root, "toolcache", "arkwarden-scan-tools"),
+      }),
+    );
+    expect(set).toEqual([
+      ["PATH", `${join(root, "toolcache", "arkwarden-scan-tools", "bin")}:/usr/bin`],
+    ]);
+  });
+
+  it("fails the step when the install fails, before scanning", async () => {
+    const install = vi.fn(async () => {
+      throw new Error("trivy 0.76.2: sha256 mismatch");
+    });
+    const r = await act({ "install-tools": "true" }, PRIVATE, { install: install as never });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("::error::install-tools: trivy 0.76.2: sha256 mismatch");
+    expect(state.calls).toHaveLength(0);
+  });
+});
+
+describe("trust and review", () => {
+  const prEvent = (head: string) => ({
+    repository: { full_name: "o/r", visibility: "private" },
+    pull_request: {
+      number: 3,
+      base: { ref: "main", sha: "a".repeat(40), repo: { full_name: "o/r" } },
+      head: { sha: "b".repeat(40), repo: { full_name: head } },
+    },
+  });
+
+  it("scans a fork's pull request with the static scanners only", async () => {
+    await act({}, prEvent("fork/r"), { env: { GITHUB_EVENT_NAME: "pull_request" } });
+    expect(untrustedTreeReason()).toContain("fork");
+  });
+
+  it("trusts a pull request from the same repository", async () => {
+    await act({}, prEvent("o/r"), { env: { GITHUB_EVENT_NAME: "pull_request" } });
+    expect(untrustedTreeReason()).toBeUndefined();
+  });
+
+  it("reviews the pull request against its base with baseline: pull-request", async () => {
+    await act({ baseline: "pull-request" }, prEvent("o/r"), {
+      env: { GITHUB_EVENT_NAME: "pull_request" },
+    });
+    // not a git checkout here, so the head is the event's
+    expect(state.calls[0]?.[1]).toEqual({ baseSha: "a".repeat(40), headSha: "b".repeat(40) });
+  });
+
+  describe(".arkwarden.yml", () => {
+    const trivyRuns = () =>
+      resolveToolSelection(state.calls.at(-1)?.[0].payload ?? {}).enabled("trivy");
+    beforeEach(() => {
+      writeFileSync(
+        join(workspace, "infra", ".arkwarden.yml"),
+        "severity_threshold: medium\ntools_enabled: -trivy\nidentifier_style: snake_case\n",
+      );
+    });
+
+    it("reads the scan keys on the repository's own push", async () => {
+      await act();
+      expect(state.calls[0]?.[0].payload).toMatchObject({
+        severityThreshold: "medium",
+        identifierStyle: "snake_case",
+      });
+      expect(trivyRuns()).toBe(false);
+    });
+
+    it.each([
+      ["a fork's pull request", {}, prEvent("fork/r"), "pull_request"],
+      ["trust-tree: false", { "trust-tree": "false" }, PRIVATE, "push"],
+    ] as const)(
+      "drops the tree's gate keys on %s: a hostile -trivy does not take",
+      async (_, inputs, payload, eventName) => {
+        await act(inputs, payload, { env: { GITHUB_EVENT_NAME: eventName } });
+        expect(state.calls[0]?.[0].payload).toMatchObject({
+          severityThreshold: "low",
+          identifierStyle: "off",
+        });
+        expect(trivyRuns()).toBe(true);
+      },
+    );
+  });
+
+  it("does not review a push", async () => {
+    await act({ baseline: "pull-request" });
+    expect(state.calls[0]?.[1]).toBeUndefined();
+  });
+});

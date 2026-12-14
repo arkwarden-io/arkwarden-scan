@@ -1,0 +1,95 @@
+name: Mutation tests
+
+# Stryker mutation testing over the modules listed in stryker.config.json
+# `mutate`: the scan delta and baseline that decide what a pull request
+# introduced, the scanners' network namespace, and the trust decisions around
+# untrusted content, credentials, trigger and base-ref configuration and the
+# pull request event. A mutant that survives is a change to one of those lines
+# that no test notices. The run fails when the score drops below
+# `thresholds.break`; raise that floor as survivors are killed, never lower it.
+#
+# Too slow for every pull request: weekly, and on demand. A first local run
+# scored 77.11% over the eight modules (1,573 mutants, about 11 minutes on four
+# workers); `thresholds.break` is 72, to be confirmed against the first CI run.
+#
+# The vitest runner is patched (patches/, wired through `patchedDependencies` in
+# pnpm-workspace.yaml). Unpatched, @stryker-mutator/vitest-runner 10.0.0 builds
+# a test filter Vitest 5 never matches, so every mutant "survives" and the score
+# reads 0.00% with nothing warning. If a score ever reads 0% again, suspect the
+# patch first. `pnpm test:mutation:slow` (the command runner, which re-runs the
+# whole suite per mutant) is the cross-check that does not depend on it; scope
+# it with `--mutate <file>`.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC, off the top of the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+      # Exits non-zero when the score is below `thresholds.break`.
+      - run: pnpm test:mutation
+
+      # The score in the run summary, so a regression shows without opening the
+      # logs. Runs even when the step above failed. The script caps its output
+      # well under GitHub's 1 MiB step-summary limit.
+      - name: Mutation score summary
+        if: always()
+        run: node scripts/mutation-summary.ts reports/mutation/mutation.json >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # A failing scheduled run notifies only whoever last edited the cron line.
+  # Open an issue the first time and comment on it after, so the failure has an
+  # owner. A separate job so it also runs when `mutation` hits its timeout.
+  notify:
+    needs: mutation
+    if: ${{ always() && github.event_name == 'schedule' && needs.mutation.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Scheduled run failed: ${WORKFLOW}"
+          number="$(gh issue list --state open --search "\"${title}\" in:title" --json number,title \
+            --jq "map(select(.title == \"${title}\")) | .[0].number // empty")"
+          if [ -n "${number}" ]; then
+            gh issue comment "${number}" --body "Failed again: ${RUN_URL}"
+          else
+            gh issue create --title "${title}" \
+              --body "The scheduled \"${WORKFLOW}\" run failed: ${RUN_URL}"$'\n\n'"This issue is updated on each later failure; close it once the cause is fixed."
+          fi

@@ -1,5 +1,24 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["src/index.ts", "src/**/*.test.ts", ".github/scripts/*.mjs"],
-  "project": ["src/**/*.ts", ".github/scripts/**/*.mjs", "*.{ts,js,mjs}"]
+  "entry": [
+    "src/internal/*.ts",
+    "src/action/main.ts",
+    "src/**/*.test.ts",
+    ".github/scripts/*.mjs",
+    "scripts/*.ts",
+    "scripts/*.mjs",
+    "vitest.*.ts"
+  ],
+  "project": [
+    "src/**/*.ts",
+    ".github/scripts/**/*.mjs",
+    "scripts/**/*.ts",
+    "*.{ts,js,mjs}"
+  ],
+  "ignoreDependencies": [
+    "@stryker-mutator/command-runner"
+  ],
+  "ignore": [
+    "action/dist/**"
+  ]
 }

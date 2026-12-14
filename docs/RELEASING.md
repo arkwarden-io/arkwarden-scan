@@ -22,6 +22,16 @@ Stages on every push to `main`:
    **OIDC trusted publishing**, and moves the `vN` / `vN.M` float tags. A float tag
    only moves forward.
 
+## The first release
+
+The manifest starts at `0.0.0`, and a plain `feat` or `fix` from there would not
+give `0.1.0`. The first release is `0.1.0`: the re-created repository's first
+commit after the scaffold carries a `Release-As: 0.1.0` footer, and that is all.
+release-please reads it once, proposes `0.1.0`, and every later release derives
+from the commits as usual. There is no config line to delete afterwards, and no
+`release-as` key in `release-please-config.json`. `bootstrap-sha` names the
+commit before the scanner moved in, so the first changelog starts at that move.
+
 ## One-time setup on GitHub and npm
 
 - An environment named `npm`, limited to the `main` branch.

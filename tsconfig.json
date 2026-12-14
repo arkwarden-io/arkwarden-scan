@@ -5,6 +5,8 @@
     "module": "NodeNext",
     "target": "ESNext",
     "moduleResolution": "NodeNext",
+    // `#src/*` resolves to src/ under this condition (package.json `imports`).
+    "customConditions": ["@arkwarden/source"],
     "lib": ["ESNext"],
     "types": ["node"],
     // Source imports carry the `.ts` extension and tsc rewrites them to `.js` on
@@ -32,7 +34,8 @@
     "stripInternal": true,
     "moduleDetection": "force",
     "useUnknownInCatchVariables": true,
-    "noEmit": true
+    "noEmit": true,
+    "outDir": "./dist"
   },
   "exclude": ["dist", "coverage", "node_modules"]
 }

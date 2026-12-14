@@ -1,0 +1,183 @@
+name: Eval scan
+
+# Detection quality. `pnpm eval:scan` runs the real scanner toolchain over the
+# known-defect trees under fixtures/ and compares what it finds with
+# test/eval/baselines/ (drift) and with each tree's expected.json (accuracy).
+# The fixtures, their expected.json and the baselines are inputs: this workflow
+# reads them and never writes them back.
+#
+# Every pull request starts this workflow, so its job can be a required check;
+# the `changes` job decides whether the eval itself runs, and on demand it
+# always does.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether this PR touches what the eval measures: the scanner code, the trees
+  # it scans, the eval harness and baselines, and the dependencies. Decided
+  # in-workflow rather than by a `paths:` filter, because a workflow a filter
+  # never starts leaves a required check "Expected" forever; a job skipped by
+  # its `if:` passes one. If this job fails, the eval runs anyway.
+  changes:
+    # a release PR only bumps versions; the PRs it collects already ran this.
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the PR's merge commit and its base parent
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = "pull_request" ] && git diff --quiet HEAD^1 HEAD -- \
+            ':(glob)src/**' \
+            ':(glob)fixtures/**' \
+            ':(glob)docker/checkov-requirements.txt' \
+            ':(glob)test/eval/**' \
+            ':(glob)package.json' \
+            ':(glob)pnpm-lock.yaml' \
+            ':(glob)pnpm-workspace.yaml' \
+            ':(glob).github/workflows/eval-scan.yml'
+          then relevant=false; fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+
+  # Drift is reported, not gated: exit 1 from the harness is a warning. A
+  # baseline is what the scanners said when it was captured, so a scanner
+  # version bump can move it through no fault of the pull request in front of
+  # it. Exit 2 means the harness itself is broken (missing target or baseline)
+  # and fails the step, so an eval that stopped measuring never reads as a pass.
+  #
+  # The full toolchain runs here, at the same pins as the Docker image, which
+  # is what makes this the host to re-capture a baseline on: a host missing a
+  # scanner would silently drop that scanner's findings from it. Re-capture
+  # with `pnpm eval:scan --write-baseline` on such a host and commit the result.
+  eval-scan:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result == 'failure' || needs.changes.outputs.relevant == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      # No dependency needs a lifecycle script to run the eval, and a fork's pull
+      # request controls the lockfile, so none runs for anyone.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install terraform (pinned, checksum-verified)
+        env:
+          TF_VERSION: "1.17.3"
+          TF_SHA256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
+        run: |
+          set -euo pipefail
+          url="https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/terraform.zip" "$url"
+          echo "${TF_SHA256}  $RUNNER_TEMP/terraform.zip" | sha256sum -c -
+          sudo unzip -o -q "$RUNNER_TEMP/terraform.zip" -d /usr/local/bin
+          # Captured, not piped: `cmd | head -1 | grep -q` can SIGPIPE the writer,
+          # which `pipefail` turns into an intermittent failure.
+          tf_version="$(terraform version)"
+          [[ "$tf_version" == *"v${TF_VERSION}"* ]] || {
+            echo "::error::expected terraform v${TF_VERSION}, got: ${tf_version%%$'\n'*}"
+            exit 1
+          }
+
+      # The action verifies the release checksum itself; the version is pinned
+      # as well as the action, and checked after.
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+      - run: |
+          tflint_version="$(tflint --version)"
+          [[ "$tflint_version" == *"0.66.0"* ]] || {
+            echo "::error::expected tflint 0.66.0, got: ${tflint_version%%$'\n'*}"
+            exit 1
+          }
+
+      # A SHA-pinned setup action still installs the latest tool unless told
+      # otherwise, so the tool version is pinned too.
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+      - run: |
+          trivy_version="$(trivy --version)"
+          [[ "$trivy_version" == *"0.76.2"* ]] || {
+            echo "::error::expected trivy 0.76.2, got: ${trivy_version%%$'\n'*}"
+            exit 1
+          }
+      # Checkov and its whole dependency tree from the hash-pinned file the Action
+      # installs (src/action/toolPins.ts), as the complete set it is (--no-deps; the
+      # file's header says why), on the Python that file is resolved for.
+      - name: Install checkov (hash-pinned requirements)
+        env:
+          UV_VERSION: "0.13.14"
+          UV_SHA256: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+          CHECKOV_PYTHON: "3.13.18"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
+          tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+          UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python" ./uv venv --quiet --no-cache --managed-python \
+            --python "$CHECKOV_PYTHON" "$RUNNER_TEMP/checkov"
+          ./uv pip install --quiet --no-cache --require-hashes --no-deps \
+            --python "$RUNNER_TEMP/checkov/bin/python" -r "$GITHUB_WORKSPACE/docker/checkov-requirements.txt"
+          sudo ln -sf "$RUNNER_TEMP/checkov/bin/checkov" /usr/local/bin/checkov
+      - run: |
+          checkov_version="$(checkov --version)"
+          [[ "$checkov_version" == *"3.3.22"* ]] || {
+            echo "::error::expected checkov 3.3.22, got: ${checkov_version##*$'\n'}"
+            exit 1
+          }
+
+      # fixtures/terraform-bad is the target with a drift baseline.
+      - name: Detection drift vs the committed baseline
+        run: |
+          status=0
+          pnpm eval:scan || status=$?
+          if [ "$status" -eq 1 ]; then echo "::warning::detection drift vs the committed baseline; see the eval-scan-report artifact"
+          elif [ "$status" -ne 0 ]; then exit "$status"; fi
+
+      # These two trees carry an expected.json (what is really wrong in them)
+      # and no drift baseline: accuracy needs the first, not the second.
+      - name: Detection accuracy vs declared ground truth (multi-provider)
+        run: |
+          status=0
+          pnpm eval:scan --target fixtures/terraform-critical-multicloud || status=$?
+          if [ "$status" -eq 1 ]; then echo "::warning::multi-provider accuracy drift; see the eval-scan-report artifact"
+          elif [ "$status" -ne 0 ]; then exit "$status"; fi
+
+      - name: Cross-scanner dedup vs declared ground truth
+        run: |
+          status=0
+          pnpm eval:scan --target fixtures/terraform-dedup || status=$?
+          if [ "$status" -eq 1 ]; then echo "::warning::cross-scanner dedup drift; see the eval-scan-report artifact"
+          elif [ "$status" -ne 0 ]; then exit "$status"; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eval-scan-report
+          path: test/eval/results/
+          if-no-files-found: warn
+          retention-days: 14

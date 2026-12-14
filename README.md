@@ -20,6 +20,163 @@ It will ship as:
   ([`Dockerfile`](Dockerfile)), published from each release as
   `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats.
 
+## The command line
+
+`arkwarden-scan` scans a directory, judges the findings and exits on the verdict.
+It needs no account and makes no network calls of its own; the scanners it runs
+are the ones on `PATH`.
+
+```bash
+arkwarden-scan ./infra --trust-tree                     # gate a directory you own
+arkwarden-scan ./infra --trust-tree --sarif scan.sarif  # and keep the SARIF report
+arkwarden-scan --trust-tree --base main                 # judge only what this branch adds
+arkwarden-scan --trust-tree --write-baseline            # accept today's findings
+arkwarden-scan --format json | jq .verdict
+```
+
+The gate fails on a new high or critical finding: one that is not in
+`.arkwarden.baseline.json` (every open finding when there is no baseline), or,
+with `--base`, one the change introduced. When the scan could not look at
+everything (a scanner is missing, a root could not be validated) the verdict is
+`inconclusive`, never a pass.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | the gate passed (or `--fail-on` let the verdict through) |
+| 1 | the gate failed |
+| 2 | no verdict: bad flags, an unreadable directory or base, or an incomplete scan |
+
+Without `--trust-tree` the directory is treated as someone else's code: `terraform
+init` and `validate`, which start the providers the code names, do not run, and
+the tree's own scanner config is not read. `--flavor full` adds TFLint, and
+Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
+posts the verdict to the pipeline and the pull or merge request. On a CI host
+(GitHub Actions, GitLab CI, Azure Pipelines) with a public project, or one whose
+visibility cannot be read (a GitLab `internal` project counts as public), the
+log, and that report and thread, name only the new findings (those `--base`
+shows the change introduced, or those not in the baseline) and count the rest:
+the backlog, the suppressed findings and the coverage gaps. With neither a base
+nor a baseline everything is counted, and the scanners' own log lines are
+withheld either way; a terminal names everything. `--details full` names
+everything anyway, `--details counts` counts everything. `--format json` and
+`--format sarif` print the whole document either way. `arkwarden-scan --help`
+lists every option.
+
+## The GitHub Action
+
+```yaml
+permissions:
+  contents: read
+
+steps:
+  - uses: actions/checkout@<sha> # pin a full commit SHA
+    with:
+      persist-credentials: false
+  - id: scan
+    uses: arkwarden-io/arkwarden-scan@<sha> # pin a full commit SHA
+    with:
+      working-directory: infra
+  - if: always() && steps.scan.outputs.findings-sarif-path != ''
+    uses: github/codeql-action/upload-sarif@<sha> # needs security-events: write
+    with:
+      sarif_file: ${{ steps.scan.outputs.findings-sarif-path }}
+```
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `working-directory` | `.` | the directory to scan, inside the workspace |
+| `flavor` | `default` | `full` adds TFLint, and Betterleaks on a pull request reviewed against its base |
+| `fail-on` | `never` | `fail` or `inconclusive` fail the step; `never` only sets the outputs |
+| `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
+| `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
+| `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
+| `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request introduces) |
+
+| Output | Meaning |
+| --- | --- |
+| `findings-gate` | `pass`, `fail` or `inconclusive`; unset when there is no Terraform |
+| `findings-count` | open (unsuppressed) findings |
+| `findings-new-count` | open findings that are new against the baseline or the base |
+| `findings-required-count` | always `0` (there are no required controls) |
+| `findings-sarif-path` | absolute path of `arkwarden.sarif` in the workspace |
+
+On a public repository, or one whose visibility the event does not state,
+anyone can read the job summary, the annotations and the log. There the summary
+and the annotations name only the new findings (`findings-new-count`: those the
+pull request introduces with `baseline: pull-request`, or those not in the
+committed baseline), which the author needs to fix the change, and count the
+rest: the backlog, the suppressed findings and the coverage gaps. With no
+baseline and no base comparison nothing is known to be new, so everything is
+counted. The log gives counts only. The SARIF file always has every finding and
+stays on the runner unless a later step uploads it. `details: full` names every
+finding anyway; `details: counts` counts them all, the new ones too.
+
+With `install-tools`, the Action downloads Terraform, TFLint, Trivy and uv at
+pinned versions and checks each download against a sha256 written in
+`src/action/toolPins.ts` before unpacking it; Checkov is installed by uv from
+`docker/checkov-requirements.txt`, every package pinned by version and hash. Each
+tool's version is checked after it is installed. The opt-out expects
+`terraform`, `trivy` and `checkov` (and `tflint` for the full flavor) on `PATH`.
+
+## `.arkwarden.yml`
+
+The CLI and the Action read these scan keys from `.arkwarden.yml` (or
+`.arkwarden.yaml` / `.arkwarden.json`) in the scanned directory:
+`severity_threshold`, `tools_enabled` (applied after the flavor),
+`iac_languages`, `repeated_literal_threshold`, `identifier_style`, `naming` and
+`var_files`. An explicit flag or Action input wins over the file, and the file
+wins over the default. A value that cannot be read makes the verdict
+`inconclusive` rather than being dropped. `scan_scope` is not read: the gate
+always scans the whole tree, and `--base` or `baseline: pull-request` judges
+only what a change introduces. `tools_network` is a flag only.
+
+Every one of these keys can hide a finding, so the scanned code does not choose
+them for its own scan. On a pull or merge request they come from the base
+branch. On a tree that is not trusted (the CLI without `--trust-tree`, or
+`trust-tree: auto` deciding the event is untrusted) with no base branch to read,
+the tree's own values for them are ignored and the defaults apply: a
+`tools_enabled: -trivy` in a fork's file does not turn Trivy off.
+
+## The library
+
+`@arkwarden/scan` is a small API, and it follows semver:
+
+- **run a scan:** `runFindingsGate` scans a directory and judges the findings,
+  as the command and the Action do; `FLAVORS` and `flavorToolSelection` choose
+  the scanners, `markTreeUntrusted` keeps the tree from being executed, and
+  `resolveBaseCommitRef` with `recordCheckedOutPrBase` set up a review of a
+  change against its base;
+- **the result:** the run's findings (`Concern`, `Severity` and their helpers),
+  its verdict (`GateVerdict`, `evaluateGate`, `severityBand`) and its reports
+  (`renderMarkdown`, `renderJson`, `verdictLine`);
+- **SARIF:** `buildSarifReport` writes SARIF 2.1.0 and `parseFindingsFile`
+  reads it back;
+- **the baseline:** `loadBaseline`, `parseBaseline`, `nextBaseline`,
+  `writeBaseline` and their companions read and write
+  `.arkwarden.baseline.json`.
+
+```ts
+import { runFindingsGate, renderMarkdown } from "@arkwarden/scan";
+
+const run = await runFindingsGate({ cwd: "/path/to/terraform", severityThreshold: "low" });
+if (run.verdict !== "pass") process.stderr.write(renderMarkdown(run, { details: true }));
+```
+
+Each name is documented where it is declared, in `src/index.ts`. Importing the
+library installs no logger: the scanner logs through `@arkwarden/core`'s logger,
+so install yours with its `setLogger` to see the output (only warnings and
+errors reach stderr otherwise).
+
+`@arkwarden/core` and `@arkwarden/sandbox` are peer dependencies, so the
+scanner shares one copy of each with your own code (the logger and the sandbox
+keep process-wide state). npm and pnpm install them with the package; the
+`arkwarden-scan` command needs nothing else.
+
+The subpaths under `@arkwarden/scan/internal/` (`gate`, `baseline`, `sarif`,
+`remediation`, `types`, `terraform`, `process`, `host` and `testing`) are for
+ArkWarden's own packages; they may change in any release, with no semver
+guarantee. Don't build on them.
+
 ## Development
 
 Node 24 and pnpm 11 (enforced by `engines` and the `packageManager` pin):

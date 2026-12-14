@@ -8,6 +8,8 @@ node_modules
 # Build and test output
 dist
 coverage
+# The Action's bundle is committed: a workflow runs it from the checkout.
+!/action/dist/
 reports/
 
 # Environment files
@@ -30,3 +32,10 @@ package-lock.json
 # Terraform working artifacts (the scanner runs `terraform init` for validate)
 **/.terraform/
 **/.terraform.lock.hcl
+
+# Detection-eval reports (the baselines in test/eval/baselines/ are committed)
+test/eval/results/
+
+# Stryker mutation runs (the report goes to reports/, ignored above)
+.stryker-tmp/
+stryker.log
