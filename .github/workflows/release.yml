@@ -19,7 +19,8 @@ run-name: "Release · ${{ github.ref_name }}"
 #                        checksum, attests provenance, publishes that exact
 #                        tarball to npm through OIDC trusted publishing (a
 #                        bootstrap NPM_TOKEN is used only for the very first
-#                        publish), and moves the vN / vN.M float tags.
+#                        publish), attaches the bundled command and its checksum
+#                        to the GitHub Release, and moves the vN / vN.M float tags.
 #   5. image-build     — builds the Docker image (the Dockerfile fails the build
 #                        when a scanner resolves off its pin) with a read-only
 #                        token and hands it to `image-publish` as an artifact
@@ -183,17 +184,25 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # `--ignore-scripts`: pack must not run a lifecycle script of its own. The
-      # tarball is the exact artefact `publish` ships.
-      - name: Pack the tarball and checksum it
+      # tarball is the exact artefact `publish` ships. The bundled command and the
+      # Checkov requirements file go beside it: they are the release assets the CI
+      # templates and the image install from (docs/RELEASING.md, "Release assets").
+      - name: Pack the tarball, bundle the command and checksum them
         id: pack
         run: |
           set -euo pipefail
           mkdir release-out
           npm pack --ignore-scripts --pack-destination release-out
+          pnpm build:cli release-out
+          # The templates pin these two files' sha256 (release-pin.yml wrote the pins onto the
+          # release PR). A bundle that is not the pinned one stops the release here, before
+          # anything is published.
+          node scripts/pin-templates.mjs --check release-out
           cd release-out
           tarballs=(*.tgz)
           [ "${#tarballs[@]}" = "1" ] || { echo "expected exactly one tarball"; exit 1; }
-          sha256sum -- *.tgz > SHA256SUMS
+          # one line per file handed over; `publish` and `image-build` reject any file not listed
+          sha256sum -- *.tgz arkwarden-scan.mjs checkov-requirements.txt THIRD_PARTY_LICENSES.txt > SHA256SUMS
           cat SHA256SUMS
           echo "sums_sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -242,8 +251,13 @@ jobs:
           [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$EXPECTED_SUMS_SHA256" ] \
             || { echo "SHA256SUMS does not match the build job's checksum"; exit 1; }
           sha256sum --check --strict SHA256SUMS
+          # Every file used below is listed in SHA256SUMS (so checked above), and the artifact
+          # holds nothing else: the listed names are exactly the files beside SHA256SUMS.
+          listed="$(cut -c67- SHA256SUMS | LC_ALL=C sort)"
+          present="$(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | grep -vxF SHA256SUMS | LC_ALL=C sort)"
+          [ "$listed" = "$present" ] || { echo "SHA256SUMS does not list exactly the files in the artifact"; exit 1; }
           files=(*)
-          [ "${#files[@]}" = "2" ] || { echo "unexpected files in the artifact: ${files[*]}"; exit 1; }
+          [ "${#files[@]}" = "5" ] || { echo "unexpected files in the artifact: ${files[*]}"; exit 1; }
           tarballs=(*.tgz)
           [ "${#tarballs[@]}" = "1" ] || { echo "expected exactly one tarball"; exit 1; }
           tarball="${tarballs[0]}"
@@ -282,6 +296,7 @@ jobs:
           subject-path: |
             ${{ steps.files.outputs.tarball }}
             unpacked/package/dist/*.js
+            release-out/arkwarden-scan.mjs
       # BOOTSTRAP ONLY. A trusted publisher can only be configured on a package that
       # already exists, so the very first publish needs a token. When the NPM_TOKEN
       # secret is set it is used; when it is unset or empty NODE_AUTH_TOKEN is left
@@ -330,6 +345,23 @@ jobs:
         run: npm publish "$TARBALL" --access public
         env:
           TARBALL: ${{ steps.files.outputs.tarball }}
+      # The release assets the CI templates install from. Before the floats, so a
+      # float never points at a release the templates cannot download. A re-driven
+      # release that already has them is left alone: a rebuild is not byte-identical,
+      # and replacing an asset would change what a pinned template downloads.
+      - name: Attach the bundled command to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx 'arkwarden-scan.mjs'; then
+            echo "already attached: $TAG_NAME has its release assets"
+            exit 0
+          fi
+          cd release-out
+          gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" \
+            arkwarden-scan.mjs checkov-requirements.txt THIRD_PARTY_LICENSES.txt SHA256SUMS
       # Workflows will pin the root Action by its minor float (`@v0.1`; `@v0` also
       # exists), so the float tags must follow the newest exact version tag in
       # their line. Last step on purpose: only move them once npm is good.
