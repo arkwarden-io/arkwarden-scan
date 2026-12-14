@@ -29,9 +29,11 @@ const MAIN = {
     "buildSarifReport",
     "concernKeyOf",
     "countBySeverity",
+    "createScanSandboxHost",
     "emptySarif",
     "evaluateGate",
     "flavorToolSelection",
+    "installScanSandbox",
     "isFlavor",
     "loadBaseline",
     "loadBaselineFile",
@@ -64,6 +66,7 @@ const MAIN = {
     "GateVerdict",
     "MarkdownOptions",
     "SarifReport",
+    "ScanSandboxHostExtra",
     "Severity",
     "SeverityBand",
   ],
@@ -1034,6 +1037,8 @@ describe("the built package", () => {
   let pkg = "";
   let runtime: Record<string, string[]> = {};
   let logged: string[][] = [];
+  let hostKept = false;
+  let composedNames: string[] = [];
   const specifiers = [manifest.name, ...areas.map((a) => `${manifest.name}/internal/${a}`)];
 
   beforeAll(() => {
@@ -1059,25 +1064,34 @@ describe("the built package", () => {
       [
         'import { writeFileSync } from "node:fs";',
         'import { log, setLogger } from "@arkwarden/core/logger";',
+        'import { getSandboxHost, setSandboxHost } from "@arkwarden/sandbox/host";',
         `const specifiers = ${JSON.stringify(specifiers)};`,
         "const seen = [];",
         "const record = (level) => (...args) => seen.push([level, ...args]);",
         'setLogger({ info: record("info"), warning: record("warning"), error: record("error"), success: record("success"), debug: record("debug") });',
+        // a consumer binds its own sandbox host first: importing an entry must not bind another
+        'const consumerHost = { label: "consumer", tempDir: () => undefined, credentialEnv: { names: [], pointers: [] } };',
+        "setSandboxHost(consumerHost);",
         "const out = {};",
         "for (const s of specifiers) out[s] = Object.keys(await import(s)).sort();",
         'log.info("still the consumer\'s logger");',
         `(await import(${JSON.stringify(manifest.name)})).markTreeUntrusted("probe tree");`,
         // a file, not stdout: a logger that is not the consumer's may write there
-        'writeFileSync("probe.json", JSON.stringify({ out, seen }));',
+        `const { createScanSandboxHost } = await import(${JSON.stringify(manifest.name)});`,
+        'writeFileSync("probe.json", JSON.stringify({ out, seen, hostKept: getSandboxHost() === consumerHost, composed: createScanSandboxHost({ credentialEnv: { names: ["EXTRA_TOKEN"] } }).credentialEnv.names }));',
       ].join("\n"),
     );
     execFileSync(process.execPath, [join(pkg, "probe.mjs")], { cwd: pkg, stdio: "pipe" });
     const probed = JSON.parse(readFileSync(join(pkg, "probe.json"), "utf8")) as {
       out: Record<string, string[]>;
       seen: string[][];
+      hostKept: boolean;
+      composed: string[];
     };
     runtime = probed.out;
     logged = probed.seen;
+    hostKept = probed.hostKept;
+    composedNames = probed.composed;
   }, 120_000);
 
   afterAll(() => {
@@ -1089,6 +1103,16 @@ describe("the built package", () => {
     expect(logged[1]?.[0]).toBe("warning");
     expect(logged[1]?.[1]).toContain("probe tree");
     expect(logged).toHaveLength(2);
+  });
+
+  it("imports every entry after a consumer bound its own sandbox host, and leaves that host in place", () => {
+    // the probe would have thrown at import ("the sandbox already has a host") otherwise
+    expect(hostKept).toBe(true);
+  });
+
+  it("builds the scanner's host with a consumer's extras added, without binding it", () => {
+    expect(composedNames).toEqual(["ARKWARDEN_GITLAB_TOKEN", "EXTRA_TOKEN"]);
+    expect(hostKept).toBe(true);
   });
 
   it("imports @arkwarden/scan with its pinned values", () => {

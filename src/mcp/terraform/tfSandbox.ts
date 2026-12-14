@@ -8,8 +8,6 @@ import { runSandboxed, runSandboxedOfflineSync, sandboxMode } from "@arkwarden/s
 import { SEAL_FAILED_STATUS, shSingleQuote } from "@arkwarden/sandbox/seal";
 import { DEFAULT_MAX_BUFFER } from "@arkwarden/sandbox/shell";
 import { shellEnv } from "@arkwarden/sandbox/shellEnv";
-// this host's part of the sandbox, installed before anything here runs a command
-import "#src/mcp/sandboxHost";
 import { terraformEgressHosts } from "#src/mcp/terraform/egressHosts";
 import { egressPolicyFor, type ToolsNetworkDirective } from "#src/mcp/terraform/scannerEgress";
 import type { RunResult } from "#src/mcp/terraform/subprocess";

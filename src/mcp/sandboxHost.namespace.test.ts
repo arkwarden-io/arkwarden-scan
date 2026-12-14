@@ -87,8 +87,10 @@ afterEach(() => {
 
 async function runInSandbox(command: string, cwd: string): Promise<string> {
   vi.resetModules();
-  // this Action's host, installed on the freshly loaded sandbox: it seals the write policy
-  await import("#src/mcp/sandboxHost");
+  // this Action's host, installed on the freshly loaded sandbox, with the way an embedding host
+  // seals its own run files: the write policy
+  const { installScanSandbox } = await import("#src/mcp/sandboxHost");
+  installScanSandbox({ sealedPaths: () => [policy] });
   const network = await import("@arkwarden/sandbox/network");
   network.configureShellNetwork({ mode: "open", hosts: [] });
   const shell = await import("@arkwarden/sandbox/runner");

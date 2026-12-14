@@ -12,3 +12,9 @@ for (const name of ["GITHUB_BASE_REF", "GITHUB_HEAD_REF"]) delete process.env[na
 // that mocks a subprocess would run in one. The suites that exercise CI behaviour stub it
 // themselves.
 for (const name of ["CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI"]) delete process.env[name];
+
+// The command and the Action bind the scanner's sandbox host at start-up; importing the library
+// binds none. The suites that run a sandboxed command need one, so each worker binds it here.
+// A suite that tests the binding itself resets it.
+const { installScanSandbox } = await import("#src/mcp/sandboxHost");
+installScanSandbox();

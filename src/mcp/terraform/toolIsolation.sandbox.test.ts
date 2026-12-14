@@ -56,6 +56,8 @@ let outside: string;
 
 async function load() {
   vi.resetModules();
+  // the host the command binds at start-up, on the freshly loaded sandbox
+  (await import("#src/mcp/sandboxHost")).installScanSandbox();
   const sandbox = await import("#src/mcp/terraform/tfSandbox");
   const secrets = await import("@arkwarden/core/secrets");
   const isolationModule = await import("#src/mcp/terraform/toolIsolation");

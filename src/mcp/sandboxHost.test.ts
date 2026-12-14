@@ -1,279 +1,168 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// This Action's part of the sandbox: what it hands `setSandboxHost`, and the harness files it
-// seals or hides. The runner, the seals, the shell's environment and the credential cover are
-// `@arkwarden/sandbox`'s and are tested there; this file tests what only this host adds.
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+// This scanner's part of the sandbox: what it hands `setSandboxHost`, and what it leaves to the
+// host that embeds it. The runner, the seals, the shell's environment and the credential cover are
+// `@arkwarden/sandbox`'s and are tested there; this file tests what only this scanner adds, and
+// that nothing is bound until a process asks.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { setEnvAllowlist } from "@arkwarden/core/secrets";
-import { getSandboxHost, hostCredentialEnv } from "@arkwarden/sandbox/host";
-import { shellNetworkPolicy } from "@arkwarden/sandbox/network";
+import {
+  getSandboxHost,
+  hostCredentialEnv,
+  resetSandboxHost,
+  type SandboxHost,
+  setSandboxHost,
+} from "@arkwarden/sandbox/host";
+import { configureShellNetwork, shellNetworkPolicy } from "@arkwarden/sandbox/network";
 import { shellEnv } from "@arkwarden/sandbox/shellEnv";
 import { credentialCover } from "@arkwarden/sandbox/workspaceCredentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EVIDENCE_FILE, LEARNINGS_FILE, SUMMARY_FILE } from "#src/brand";
-import {
-  ASKPASS_DIR_PREFIX,
-  configSealPaths,
-  harnessAssets,
-  harnessPrivateDirs,
-  prepareConfigSeal,
-  sandboxHost,
-} from "#src/mcp/sandboxHost";
+import { createScanSandboxHost, installScanSandbox } from "#src/mcp/sandboxHost";
 import { defaultShellNetworkPolicy } from "#src/mcp/shellNetworkPolicy";
 
-describe("harnessAssets", () => {
-  let tempDir: string;
-  beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "iw-assets-")));
-  });
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
+beforeEach(() => {
+  resetSandboxHost();
+  configureShellNetwork({ mode: "allowlist", hosts: [], extra: [] });
+});
 
-  const touch = (...parts: string[]) => {
-    const file = join(tempDir, ...parts);
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, "x");
-    return file;
-  };
+afterEach(() => {
+  vi.unstubAllEnvs();
+  setEnvAllowlist("");
+  resetSandboxHost();
+});
 
-  it("finds the hook scripts, the flag settings, the write policy and the gate plugin", () => {
-    const gate = touch("arkwarden-pretool-gate.mjs");
-    const stop = touch("arkwarden-stop-hook.sh");
-    const settings = touch("arkwarden-claude-settings.json");
-    const policy = touch("arkwarden-write-policy.json");
-    const plugin = touch(".config", "opencode", "plugin", "arkwarden-subagent-gate.ts");
-    const mcp = touch(".claude", "mcp.json");
-    expect(new Set(harnessAssets(tempDir))).toEqual(
-      new Set([gate, stop, settings, policy, plugin, mcp]),
-    );
+describe("importing the module", () => {
+  it("binds no host and no network policy", async () => {
+    vi.resetModules();
+    const host = await import("@arkwarden/sandbox/host");
+    await import("#src/mcp/sandboxHost");
+    await import("#src/mcp/terraform/tfSandbox");
+    expect(() => host.getSandboxHost()).toThrow();
+    const network = await import("@arkwarden/sandbox/network");
+    expect(network.shellNetworkPolicy().hosts).toEqual([]);
   });
 
-  it("leaves the files the agent edits, and the run's own outputs, writable", () => {
-    touch("arkwarden-learnings.md");
-    touch("arkwarden-summary.md");
-    touch("arkwarden-evidence.json");
-    touch("arkwarden-vex.cdx.json");
-    touch("arkwarden-oscal.json");
-    expect(harnessAssets(tempDir)).toEqual([]);
-  });
-
-  it("leaves files without the product prefix, and subdirectories, alone", () => {
-    touch("notes.txt");
-    touch("pm-bin", "arkwarden-not-a-direct-child");
-    mkdirSync(join(tempDir, "arkwarden-a-directory"));
-    expect(harnessAssets(tempDir)).toEqual([]);
-  });
-
-  it("yields nothing for a temp dir that does not exist", () => {
-    expect(harnessAssets(join(tempDir, "missing"))).toEqual([]);
+  it("leaves a host the consumer bound first in place, and a host it binds afterwards", async () => {
+    vi.resetModules();
+    const host = await import("@arkwarden/sandbox/host");
+    const own: SandboxHost = {
+      label: "consumer",
+      tempDir: () => undefined,
+      credentialEnv: { names: [], pointers: [] },
+    };
+    host.setSandboxHost(own);
+    await import("#src/index");
+    await import("#src/mcp/terraform/tfSandbox");
+    expect(host.getSandboxHost()).toBe(own);
   });
 });
 
-describe("harnessPrivateDirs", () => {
-  let tempDir: string;
-  beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "iw-private-")));
-  });
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  it("finds the askpass directories, and nothing else, under the temp dir", () => {
-    const askpass = mkdtempSync(join(tempDir, ASKPASS_DIR_PREFIX));
-    mkdirSync(join(tempDir, "arkwarden-other"));
-    writeFileSync(join(tempDir, `${ASKPASS_DIR_PREFIX}file`), "x");
-    expect(harnessPrivateDirs(tempDir)).toEqual([askpass]);
-    expect(harnessPrivateDirs(join(tempDir, "missing"))).toEqual([]);
-  });
-});
-
-describe("configSealPaths and prepareConfigSeal", () => {
-  let tempDir: string;
-  beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "iw-config-")));
-  });
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
+describe("createScanSandboxHost", () => {
+  it("builds a host named after the product and binds nothing", () => {
+    const host = createScanSandboxHost();
+    expect(host.label).toBe("arkwarden");
+    expect(host.dataDirs).toEqual(["/var/lib/arkwarden"]);
+    expect(() => getSandboxHost()).toThrow();
   });
 
-  it("names every config tree either harness reads hooks, plugins or MCP settings from", () => {
-    expect(new Set(configSealPaths(tempDir))).toEqual(
-      new Set(
-        [
-          ".config/opencode",
-          ".config/claude",
-          ".config/git",
-          ".claude",
-          ".opencode",
-          ".agents",
-          ".local/share/opencode",
-          ".cache/opencode",
-          ".claude.json",
-          ".gitconfig",
-        ].map((rel) => join(tempDir, rel)),
-      ),
-    );
+  it("carries no agent harness: no sealed or hidden paths, no federation or Vertex credentials", () => {
+    const host = createScanSandboxHost();
+    expect(host.sealedPaths).toBeUndefined();
+    expect(host.hiddenPaths).toBeUndefined();
+    expect(host.credentialEnv).toEqual({ names: ["ARKWARDEN_GITLAB_TOKEN"], pointers: [] });
   });
 
-  it("creates the trees and the user configs, so each can be sealed before the harness writes", () => {
-    prepareConfigSeal(tempDir);
-    for (const path of configSealPaths(tempDir)) {
-      const isFile = path.endsWith(".claude.json") || path.endsWith(".gitconfig");
-      expect(isFile ? statSync(path).isFile() : statSync(path).isDirectory()).toBe(true);
-    }
-    expect(readFileSync(join(tempDir, ".claude.json"), "utf8").trim()).toBe("{}");
-    // an empty git config: it sets nothing, and nothing the shell writes can reach it
-    expect(readFileSync(join(tempDir, ".gitconfig"), "utf8")).toBe("");
+  it("appends a host's extras to its own lists", () => {
+    const tempDir = "/run/temp";
+    const host = createScanSandboxHost({
+      credentialEnv: {
+        names: ["ANTHROPIC_WORKSPACE_ID"],
+        pointers: ["ANTHROPIC_IDENTITY_TOKEN_FILE"],
+      },
+      dataDirs: ["/var/lib/other"],
+      sealedPaths: (dir) => [`${dir}/policy.json`],
+      hiddenPaths: (dir) => [`${dir}/askpass`],
+    });
+    expect(host.credentialEnv).toEqual({
+      names: ["ARKWARDEN_GITLAB_TOKEN", "ANTHROPIC_WORKSPACE_ID"],
+      pointers: ["ANTHROPIC_IDENTITY_TOKEN_FILE"],
+    });
+    expect(host.dataDirs).toEqual(["/var/lib/arkwarden", "/var/lib/other"]);
+    expect(host.sealedPaths?.(tempDir)).toEqual(["/run/temp/policy.json"]);
+    expect(host.hiddenPaths?.(tempDir)).toEqual(["/run/temp/askpass"]);
   });
 
-  it("never replaces what the harness already wrote", () => {
-    mkdirSync(join(tempDir, ".claude"), { recursive: true });
-    writeFileSync(join(tempDir, ".claude", "mcp.json"), "mine");
-    writeFileSync(join(tempDir, ".claude.json"), '{"a":1}');
-    prepareConfigSeal(tempDir);
-    expect(readFileSync(join(tempDir, ".claude", "mcp.json"), "utf8")).toBe("mine");
-    expect(readFileSync(join(tempDir, ".claude.json"), "utf8")).toBe('{"a":1}');
+  it("accepts a partial credential list", () => {
+    expect(
+      createScanSandboxHost({ credentialEnv: { pointers: ["X_FILE"] } }).credentialEnv,
+    ).toEqual({
+      names: ["ARKWARDEN_GITLAB_TOKEN"],
+      pointers: ["X_FILE"],
+    });
   });
 
-  it("creates nothing when the temp dir is missing", () => {
-    const missing = join(tempDir, "missing");
-    prepareConfigSeal(missing);
-    expect(() => statSync(missing)).toThrow();
-  });
-
-  it("fails closed when a tree is a symlink, and still prepares the others", () => {
-    const elsewhere = join(tempDir, "..", `${basename(tempDir)}-elsewhere`);
-    mkdirSync(elsewhere, { recursive: true });
-    try {
-      symlinkSync(elsewhere, join(tempDir, ".claude"));
-      expect(() => prepareConfigSeal(tempDir)).toThrow(/\.claude: not a real directory/);
-      // each path has its own try: the failure did not skip the ones after it
-      for (const rel of [".opencode", ".agents", join(".cache", "opencode")]) {
-        expect(statSync(join(tempDir, rel)).isDirectory()).toBe(true);
-      }
-      expect(statSync(join(tempDir, ".claude.json")).isFile()).toBe(true);
-    } finally {
-      rmSync(elsewhere, { recursive: true, force: true });
-    }
-  });
-
-  it("fails closed when a tree is reached through a symlinked parent", () => {
-    const elsewhere = join(tempDir, "..", `${basename(tempDir)}-elsewhere`);
-    mkdirSync(elsewhere, { recursive: true });
-    try {
-      symlinkSync(elsewhere, join(tempDir, ".config"));
-      expect(() => prepareConfigSeal(tempDir)).toThrow(/reached through a symlink/);
-    } finally {
-      rmSync(elsewhere, { recursive: true, force: true });
-    }
-  });
-
-  it("fails closed when a tree is a file, or the Claude config is a symlink or a directory", () => {
-    writeFileSync(join(tempDir, ".agents"), "x");
-    expect(() => prepareConfigSeal(tempDir)).toThrow(/\.agents: not a real directory/);
-    rmSync(join(tempDir, ".agents"));
-    // the failed call above still created the Claude config; start that case clean
-    rmSync(join(tempDir, ".claude.json"), { force: true });
-
-    writeFileSync(join(tempDir, "target.json"), "{}");
-    symlinkSync(join(tempDir, "target.json"), join(tempDir, ".claude.json"));
-    expect(() => prepareConfigSeal(tempDir)).toThrow(/\.claude\.json: not a real file/);
-    rmSync(join(tempDir, ".claude.json"));
-
-    mkdirSync(join(tempDir, ".claude.json"));
-    expect(() => prepareConfigSeal(tempDir)).toThrow(/\.claude\.json: not a real file/);
-  });
-
-  it("fails closed when a tree cannot be created", () => {
-    // `.cache` is a file, so `.cache/opencode` can never exist
-    writeFileSync(join(tempDir, ".cache"), "x");
-    expect(() => prepareConfigSeal(tempDir)).toThrow(/\.cache\/opencode: cannot create/);
-    expect(statSync(join(tempDir, ".claude")).isDirectory()).toBe(true);
-  });
-
-  it("seals trees that sit outside the files the agent is meant to write", () => {
-    // the allow-list (learnings, summary, evidence, ...) lives directly in the temp dir:
-    // no sealed path is that file, holds it or sits above it
-    for (const name of [LEARNINGS_FILE, SUMMARY_FILE, EVIDENCE_FILE]) {
-      const file = join(tempDir, name);
-      for (const sealed of configSealPaths(tempDir)) {
-        expect(file === sealed || file.startsWith(`${sealed}/`)).toBe(false);
-      }
-    }
+  it("can be bound by the consumer itself", () => {
+    const host = createScanSandboxHost();
+    setSandboxHost(host);
+    expect(getSandboxHost()).toBe(host);
   });
 });
 
-describe("the host it installs", () => {
+describe("installScanSandbox", () => {
   let tempDir: string;
   beforeEach(() => {
     tempDir = realpathSync(mkdtempSync(join(tmpdir(), "iw-host-")));
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
-    setEnvAllowlist("");
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("is the sandbox's host from import on, named after the product", () => {
-    expect(getSandboxHost()).toBe(sandboxHost);
-    expect(sandboxHost.label).toBe("arkwarden");
-    expect(sandboxHost.dataDirs).toEqual(["/var/lib/arkwarden"]);
+  it("binds the host, named after the product", () => {
+    installScanSandbox();
+    expect(getSandboxHost().label).toBe("arkwarden");
+    expect(getSandboxHost().dataDirs).toEqual(["/var/lib/arkwarden"]);
   });
 
   it("gives the shell this product's default allow-list, not the package's empty one", () => {
+    installScanSandbox();
     expect(shellNetworkPolicy()).toEqual(defaultShellNetworkPolicy());
     expect(shellNetworkPolicy().hosts.length).toBeGreaterThan(0);
   });
 
-  it("reads the run's temp dir from the environment, and requires it", () => {
-    vi.stubEnv("ARKWARDEN_TEMP_DIR", tempDir);
-    expect(sandboxHost.tempDir()).toBe(tempDir);
-    expect(sandboxHost.requireTempDir?.()).toBe(tempDir);
-    vi.stubEnv("ARKWARDEN_TEMP_DIR", "");
-    expect(sandboxHost.tempDir()).toBeUndefined();
-    expect(() => sandboxHost.requireTempDir?.()).toThrow(/ARKWARDEN_TEMP_DIR not set/);
-  });
-
-  it("seals the agent's config trees, created first, and the harness's assets", () => {
-    writeFileSync(join(tempDir, "arkwarden-write-policy.json"), "{}");
-    const sealed = sandboxHost.sealedPaths?.(tempDir) ?? [];
-    expect(new Set(sealed)).toEqual(
-      new Set([...configSealPaths(tempDir), join(tempDir, "arkwarden-write-policy.json")]),
+  it("refuses to replace a host that is already bound", () => {
+    installScanSandbox();
+    expect(() => installScanSandbox({ dataDirs: ["/var/lib/other"] })).toThrow(
+      /already has a host/,
     );
-    expect(statSync(join(tempDir, ".claude")).isDirectory()).toBe(true);
   });
 
-  it("refuses the launch when a config tree cannot be sealed", () => {
-    writeFileSync(join(tempDir, ".agents"), "x");
-    expect(() => sandboxHost.sealedPaths?.(tempDir)).toThrow(/\.agents: not a real directory/);
+  it("reads the run's temp dir from the environment, and requires it", () => {
+    installScanSandbox();
+    const host = getSandboxHost();
+    vi.stubEnv("ARKWARDEN_TEMP_DIR", tempDir);
+    expect(host.tempDir()).toBe(tempDir);
+    expect(host.requireTempDir?.()).toBe(tempDir);
+    vi.stubEnv("ARKWARDEN_TEMP_DIR", "");
+    expect(host.tempDir()).toBeUndefined();
+    expect(() => host.requireTempDir?.()).toThrow(/ARKWARDEN_TEMP_DIR not set/);
   });
 
-  it("hides the askpass directories", () => {
-    const askpass = mkdtempSync(join(tempDir, ASKPASS_DIR_PREFIX));
-    expect(sandboxHost.hiddenPaths?.(tempDir)).toEqual([askpass]);
+  it("creates nothing under the run's temp dir", () => {
+    installScanSandbox();
+    mkdirSync(join(tempDir, "keep"));
+    vi.stubEnv("ARKWARDEN_TEMP_DIR", tempDir);
+    expect(getSandboxHost().sealedPaths).toBeUndefined();
   });
 
-  it("keeps the federation, GitLab and Vertex credentials out of the shell, allow-listed or not", () => {
-    const names = [
-      "ANTHROPIC_FEDERATION_RULE_ID",
-      "ANTHROPIC_ORGANIZATION_ID",
-      "ANTHROPIC_IDENTITY_TOKEN_FILE",
-      "ANTHROPIC_SERVICE_ACCOUNT_ID",
-      "ANTHROPIC_WORKSPACE_ID",
-      "ARKWARDEN_GITLAB_TOKEN",
-      "VERTEX_SERVICE_ACCOUNT_JSON",
-    ];
+  it("keeps the GitLab token, and an embedding host's credentials, out of the shell, allow-listed or not", () => {
+    installScanSandbox({
+      credentialEnv: {
+        names: ["ANTHROPIC_WORKSPACE_ID"],
+        pointers: ["ANTHROPIC_IDENTITY_TOKEN_FILE"],
+      },
+    });
+    const names = ["ARKWARDEN_GITLAB_TOKEN", "ANTHROPIC_WORKSPACE_ID"];
     for (const name of names) vi.stubEnv(name, "canary-host-credential");
     vi.stubEnv("TF_IN_AUTOMATION", "1");
     setEnvAllowlist(names.join("\n"));
@@ -285,7 +174,8 @@ describe("the host it installs", () => {
     expect(shellEnv("inherit").TF_IN_AUTOMATION).toBe("1");
   });
 
-  it("hides the federation token file, on top of the generic pointers", () => {
+  it("hides what an embedding host's credential pointers name, on top of the generic ones", () => {
+    installScanSandbox({ credentialEnv: { pointers: ["ANTHROPIC_IDENTITY_TOKEN_FILE"] } });
     const cover = credentialCover(hostCredentialEnv().pointers);
     expect(cover.isCredentialPointerName("ANTHROPIC_IDENTITY_TOKEN_FILE")).toBe(true);
     expect(cover.isCredentialPointerName("GOOGLE_APPLICATION_CREDENTIALS")).toBe(true);
@@ -295,11 +185,11 @@ describe("the host it installs", () => {
   });
 
   it("words a refused host with where its users opt in", () => {
-    const refused = sandboxHost.egressRefusedMessage;
+    const refused = createScanSandboxHost().egressRefusedMessage;
     expect(refused?.("attacker.example", "not-allowed")).toMatch(
       /refused attacker\.example \(not-allowed\)\. .*shell_network_allow in \.arkwarden\.yml/,
     );
     expect(refused?.("github.com", "not-allowed")).toMatch(/shell_network_restore input/);
-    expect(sandboxHost.networkOptOutHint).toMatch(/shell_network: open/);
+    expect(createScanSandboxHost().networkOptOutHint).toMatch(/shell_network: open/);
   });
 });
