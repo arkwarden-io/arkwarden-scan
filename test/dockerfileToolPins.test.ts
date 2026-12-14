@@ -100,7 +100,10 @@ describe("the image runs the arkwarden-scan command", () => {
   const code = executable(dockerfile);
 
   it("contains the release bundle and nothing resolved at build time", () => {
-    expect(code).toContain("COPY dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/");
+    // --chmod: the release build hands the bundle over as an artifact, which drops the executable bit.
+    expect(code).toContain(
+      "COPY --chmod=0755 dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/",
+    );
     expect(code).toContain(
       "ln -s /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs /usr/local/bin/arkwarden-scan",
     );
