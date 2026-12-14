@@ -29,10 +29,10 @@ export default defineConfig({
       // A ratchet: raise these as coverage grows, never lower them to turn a red
       // run green. The red run is the signal.
       thresholds: {
-        statements: 90,
-        branches: 84,
-        functions: 93,
-        lines: 92,
+        statements: 93,
+        branches: 86,
+        functions: 95,
+        lines: 95,
       },
     },
   },
