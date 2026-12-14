@@ -146,7 +146,7 @@ RUN ARCH="$(dpkg --print-architecture)" \
 # GitHub Release (the CI templates install that same file). Every dependency is inside it, so
 # nothing is resolved at build time. A symlink keeps it a module: node decides ESM from the
 # real path's `.mjs`.
-COPY dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs
+COPY --chmod=0755 dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs
 COPY dist-cli/THIRD_PARTY_LICENSES.txt /usr/share/licenses/arkwarden-scan/THIRD_PARTY_LICENSES.txt
 RUN ln -s /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs /usr/local/bin/arkwarden-scan
 
