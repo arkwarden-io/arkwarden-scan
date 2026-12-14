@@ -34,8 +34,13 @@ text is copied into the image from the release asset that installs the tool.
 | Terraform | `TF_VERSION` | Business Source License 1.1 (Change License: MPL 2.0) | `/usr/share/licenses/terraform/LICENSE.txt` |
 | TFLint | `TFLINT_VERSION` | MPL-2.0, and BUSL-1.1 for files in its `terraform` package; its release binaries are bound by both | none: the release zip carries no licence file (see below) |
 | Trivy | `TRIVY_VERSION` | Apache-2.0 | `/usr/share/licenses/trivy/LICENSE` |
+| Betterleaks | `BETTERLEAKS_VERSION` | MIT | `/usr/share/licenses/betterleaks/LICENSE` |
 | Checkov | `CHECKOV_VERSION` | Apache-2.0 | `/usr/share/licenses/checkov/LICENSE` |
 | Node.js | `NODE_VERSION` | MIT, plus the licences of the third-party code it bundles, listed in the same file | `/usr/share/licenses/node/LICENSE` |
+
+The `arkwarden-scan` command in the image is the release's single bundled file, with the
+licence and notice files of every package inside it in
+`/usr/share/licenses/arkwarden-scan/THIRD_PARTY_LICENSES.txt`.
 
 Checkov's Python dependencies (pinned in
 [`docker/checkov-requirements.txt`](docker/checkov-requirements.txt)) are installed

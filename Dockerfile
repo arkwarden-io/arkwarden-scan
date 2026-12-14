@@ -1,8 +1,11 @@
-# ArkWarden Scan toolchain image: Node and the scanners ArkWarden Scan runs (Terraform,
-# TFLint, Trivy, Checkov), each at a pinned version.
+# ArkWarden Scan image: the `arkwarden-scan` command (the bundled release file, every npm
+# dependency inside it) with Node and the scanners it runs (Terraform, TFLint, Trivy, Checkov,
+# Betterleaks), each at a pinned version. The entrypoint is the command, run as a non-root user.
 #
-# CI builds this image (.github/workflows/docker.yml) so the version assertion at the end
-# runs on every change to its inputs. Nothing pushes or publishes it.
+# Build it after `pnpm build:cli dist-cli`: the image copies that bundle. CI builds it
+# (.github/workflows/docker.yml) so the version assertion at the end runs on every change to
+# its inputs, and builds nothing else. release.yml pushes it to ghcr.io only on a release and
+# only when the repository variable PUBLISH_IMAGE is `true` (docs/RELEASING.md says why).
 #
 # Pinned by digest (the :26.04 tag is for humans, the @sha256 is the authoritative pin) so a
 # re-tagged or compromised upstream image cannot be substituted. Bump both together:
@@ -12,8 +15,9 @@ FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da0
 ENV DEBIAN_FRONTEND=noninteractive
 
 # What the installers below and the scanners need, and nothing else: curl, unzip and xz-utils
-# fetch and unpack the release assets, python3 runs Checkov, and git is what `terraform init`
-# uses for git module sources and what a scan compares a base ref with.
+# fetch and unpack the release assets, python3 runs Checkov, git is what `terraform init`
+# uses for git module sources and what a scan compares a base ref with. There is no sudo in the
+# image (see the end of this file).
 RUN apt-get update -qq \
     && apt-get install -qq -y --no-install-recommends \
         ca-certificates \
@@ -81,6 +85,11 @@ ARG TFLINT_SHA256_ARM64=1105a0a5ddee7cdac7957a3475571a946b839192ea1bc0c722c6c468
 ARG TRIVY_VERSION=v0.76.2
 ARG TRIVY_SHA256_AMD64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 ARG TRIVY_SHA256_ARM64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+# Betterleaks (MIT) is the secret scanner of `--flavor full`; src/action/toolPins.ts pins the
+# same release and hashes (test/dockerfileToolPins.test.ts keeps them equal).
+ARG BETTERLEAKS_VERSION=2.0.0-rc.1
+ARG BETTERLEAKS_SHA256_AMD64=ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404
+ARG BETTERLEAKS_SHA256_ARM64=88e96e09b0c44dd45c2991173340e035850a700040f8fa894cb53f745b4cb56b
 ARG CHECKOV_VERSION=3.3.22
 
 # The CI templates download this same uv release to install Checkov from the same requirements
@@ -114,6 +123,17 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && mkdir -p /usr/share/licenses/trivy \
     && tar -xzf /tmp/trivy.tar.gz -C /usr/share/licenses/trivy LICENSE \
     && rm /tmp/trivy.tar.gz \
+    && case "${ARCH}" in \
+        amd64) BETTERLEAKS_ASSET="x64"; BETTERLEAKS_SHA256="${BETTERLEAKS_SHA256_AMD64}" ;; \
+        arm64) BETTERLEAKS_ASSET="arm64"; BETTERLEAKS_SHA256="${BETTERLEAKS_SHA256_ARM64}" ;; \
+        *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_${BETTERLEAKS_ASSET}.tar.gz" -o /tmp/betterleaks.tar.gz \
+    && echo "${BETTERLEAKS_SHA256}  /tmp/betterleaks.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/betterleaks.tar.gz -C /usr/local/bin betterleaks \
+    && mkdir -p /usr/share/licenses/betterleaks \
+    && tar -xzf /tmp/betterleaks.tar.gz -C /usr/share/licenses/betterleaks LICENSE \
+    && rm /tmp/betterleaks.tar.gz \
     && UV_PYTHON_DOWNLOADS=never uv venv --quiet --python /usr/bin/python3 /opt/checkov \
     && uv pip install --quiet --no-cache --no-deps --require-hashes --python /opt/checkov/bin/python -r /tmp/checkov-requirements.txt \
     && rm /tmp/checkov-requirements.txt /usr/local/bin/uv \
@@ -121,6 +141,14 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && mkdir -p /usr/share/licenses/checkov \
     && cp /opt/checkov/lib/python3*/site-packages/checkov-"${CHECKOV_VERSION}".dist-info/licenses/LICENSE \
         /usr/share/licenses/checkov/LICENSE
+
+# The command: the bundle `pnpm build:cli dist-cli` writes, which the release also attaches to its
+# GitHub Release (the CI templates install that same file). Every dependency is inside it, so
+# nothing is resolved at build time. A symlink keeps it a module: node decides ESM from the
+# real path's `.mjs`.
+COPY dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs
+COPY dist-cli/THIRD_PARTY_LICENSES.txt /usr/share/licenses/arkwarden-scan/THIRD_PARTY_LICENSES.txt
+RUN ln -s /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs /usr/local/bin/arkwarden-scan
 
 # Fail the BUILD if any tool resolved to something other than its pin. Installers fail *open*
 # (an unrecognised version argument silently yields latest), so without this the pins could
@@ -130,4 +158,35 @@ RUN node --version | grep -qxF "v${NODE_VERSION}" \
     && terraform version | head -1 | grep -qxF "Terraform v${TF_VERSION}" \
     && tflint --version | head -1 | grep -qxF "TFLint version ${TFLINT_VERSION#v}" \
     && trivy --version | head -1 | grep -qxF "Version: ${TRIVY_VERSION#v}" \
-    && checkov --version | tail -1 | grep -qxF "${CHECKOV_VERSION}"
+    && betterleaks version | head -1 | grep -qxF "${BETTERLEAKS_VERSION}" \
+    && checkov --version | tail -1 | grep -qxF "${CHECKOV_VERSION}" \
+    && arkwarden-scan --version | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'
+
+# The command runs as an unprivileged user, and the image has no sudo and no sudoers entry.
+#
+# Why no sudo: the sandbox around `terraform validate` and the scanners (@arkwarden/sandbox, and
+# scannerNetns.ts) runs through `sudo env ... unshare ... bash -c <a generated script>` and
+# `sudo unshare --net -- setpriv ... env -i ... <scanner>`: arbitrary programs, arguments and
+# environment as root, which no sudoers rule can restrict to fixed argument shapes, so offering it
+# would make the user no different from root (`NOPASSWD: ALL`). Root itself is no alternative: the
+# sandbox refuses to run as root (its seals could be undone from inside), so root would run the
+# providers `terraform init` loads from an untrusted tree with no sandbox at all.
+#
+# What follows: the static scanners and the native rules run as normal. `terraform init` and
+# `validate` on a tree, and the scanners that read the tree's own config, run only where the
+# container lets the user create namespaces itself (the sandbox's unprivileged `unshare` path);
+# elsewhere they are reported as not run, which makes the verdict inconclusive, never a pass. For
+# a full gate of a tree you do not control, use the GitHub Action or the CI templates, which run on
+# a runner user with sudo.
+#
+# The one thing the engine would otherwise ask sudo for at run time, its fenced data directory
+# (`mkdir`, `chown`, `chmod 700` of /var/lib/arkwarden), is made here, owned by the user.
+#
+# Mount the tree to scan at /workspace:
+# `docker run --rm -v "$PWD:/workspace" <image> /workspace`.
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin arkwarden \
+    && install -d -m 0700 -o arkwarden -g arkwarden /var/lib/arkwarden \
+    && install -d -m 0755 -o arkwarden -g arkwarden /workspace
+USER arkwarden
+WORKDIR /workspace
+ENTRYPOINT ["arkwarden-scan"]

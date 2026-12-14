@@ -34,6 +34,7 @@ const TF = dockerArg("TF_VERSION");
 const TFLINT = dockerArg("TFLINT_VERSION");
 const TRIVY = dockerArg("TRIVY_VERSION");
 const CHECKOV = dockerArg("CHECKOV_VERSION");
+const BETTERLEAKS = dockerArg("BETTERLEAKS_VERSION");
 /** The uv release the image copies its binary from (the tag before the digest). */
 const UV = /^COPY --from=ghcr\.io\/astral-sh\/uv:(\S+)@sha256:/m.exec(dockerfile)?.[1] ?? "";
 /** The Python the requirements file is compiled for (`--python-version` in its header). */
@@ -79,6 +80,7 @@ describe("the Dockerfile's pins", () => {
       `grep -qxF "Terraform v\${TF_VERSION}"`,
       `grep -qxF "TFLint version \${TFLINT_VERSION#v}"`,
       `grep -qxF "Version: \${TRIVY_VERSION#v}"`,
+      `grep -qxF "\${BETTERLEAKS_VERSION}"`,
       `grep -qxF "\${CHECKOV_VERSION}"`,
     ]) {
       expect(assertion, expected).toContain(expected);
@@ -94,6 +96,53 @@ describe("the Dockerfile's pins", () => {
   });
 });
 
+describe("the image runs the arkwarden-scan command", () => {
+  const code = executable(dockerfile);
+
+  it("contains the release bundle and nothing resolved at build time", () => {
+    expect(code).toContain("COPY dist-cli/arkwarden-scan.mjs /usr/local/lib/arkwarden-scan/");
+    expect(code).toContain(
+      "ln -s /usr/local/lib/arkwarden-scan/arkwarden-scan.mjs /usr/local/bin/arkwarden-scan",
+    );
+    expect(code).not.toMatch(/\b(?:npm|npx|pnpm|yarn|corepack)\b/);
+    expect(read(".dockerignore")).toContain("!dist-cli/arkwarden-scan.mjs");
+  });
+
+  it("starts the command as a non-root user, and asserts it is there", () => {
+    const lines = code.split("\n");
+    expect(lines).toContain('ENTRYPOINT ["arkwarden-scan"]');
+    const user = lines.findIndex((l) => /^USER \S+$/.test(l));
+    expect(user).toBeGreaterThan(-1);
+    expect(lines[user]).not.toMatch(/^USER (?:root|0)\b/);
+    // nothing after USER switches back to root
+    expect(lines.slice(user + 1).filter((l) => /^USER /.test(l))).toHaveLength(0);
+    expect(code).toMatch(/arkwarden-scan --version \| grep -qxE/);
+  });
+
+  it("has no route back to root: no sudo, no sudoers rule, the data dir made at build time", () => {
+    // the comments say why; the instructions below must not undo it
+    expect(code).not.toMatch(/\bsudo\b|sudoers|NOPASSWD/);
+    expect(code).not.toMatch(/apt-get install[^\n]*(?:\\\n[^\n]*)*\n?\s*(?:sudo|doas)\b/);
+    expect(code).toContain("install -d -m 0700 -o arkwarden -g arkwarden /var/lib/arkwarden");
+    const workflow = executable(read(".github/workflows/docker.yml"));
+    expect(workflow).toContain("NOPASSWD");
+    expect(workflow).toContain("! command -v sudo");
+  });
+
+  it("pins the same Betterleaks release and hashes as the Action", () => {
+    const pins = read("src/action/toolPins.ts");
+    expect(/const BETTERLEAKS = "([^"]+)"/.exec(pins)?.[1]).toBe(BETTERLEAKS);
+    const hashes = pins
+      .slice(pins.indexOf("betterleaks: {"))
+      .match(/sha256: "([0-9a-f]{64})"/g)
+      ?.map((m) => /"(.*)"/.exec(m)?.[1]);
+    expect(hashes).toEqual([
+      dockerArg("BETTERLEAKS_SHA256_AMD64"),
+      dockerArg("BETTERLEAKS_SHA256_ARM64"),
+    ]);
+  });
+});
+
 describe("the image installs nothing by piping a remote script into a shell", () => {
   // Every download is a release asset at a pinned version with a pinned sha256, never `curl | sh`.
   const code = executable(dockerfile);
@@ -103,15 +152,15 @@ describe("the image installs nothing by piping a remote script into a shell", ()
   });
 
   it("pins a 64-hex sha256 for each architecture of node, terraform, tflint and trivy", () => {
-    for (const tool of ["NODE", "TF", "TFLINT", "TRIVY"]) {
+    for (const tool of ["NODE", "TF", "TFLINT", "TRIVY", "BETTERLEAKS"]) {
       for (const arch of ["AMD64", "ARM64"]) {
         expect(dockerArg(`${tool}_SHA256_${arch}`), `${tool}_SHA256_${arch}`).toMatch(
           /^[0-9a-f]{64}$/,
         );
       }
     }
-    expect(code.match(/curl -fsSL/g)).toHaveLength(4);
-    expect(code.match(/sha256sum -c -/g)).toHaveLength(4);
+    expect(code.match(/curl -fsSL/g)).toHaveLength(5);
+    expect(code.match(/sha256sum -c -/g)).toHaveLength(5);
   });
 
   it("takes no checksum from the host that serves the asset (no SHA256SUMS / checksums.txt fetch)", () => {
@@ -126,6 +175,7 @@ describe("every tool the image installs ships its licence", () => {
     TF: "terraform",
     TFLINT: "tflint",
     TRIVY: "trivy",
+    BETTERLEAKS: "betterleaks",
     CHECKOV: "checkov",
   };
   // Release assets with no licence file in them; THIRD_PARTY_NOTICES.md says where the text is.
@@ -407,6 +457,10 @@ describe("the release publishes the assets the templates download", () => {
     expect(job("publish")).toContain(listing);
     expect(job("publish")).toContain("grep -vxF SHA256SUMS");
     expect(job("publish")).toContain('[ "$' + '{#files[@]}" = "5" ]');
+    const imageBuild = job("image-build");
+    expect(imageBuild).toContain(listing);
+    expect(imageBuild).toContain("grep -vxF SHA256SUMS");
+    expect(imageBuild).toContain("for f in arkwarden-scan.mjs THIRD_PARTY_LICENSES.txt");
   });
 
   it("attaches every asset from the publish job, which builds nothing", () => {
@@ -453,6 +507,9 @@ describe("the image is pushed from the release workflow only", () => {
     expect(build).not.toMatch(/packages: write|id-token|docker push/);
     expect(publish).toContain("docker push");
     expect(publish).toContain("packages: write");
+    // the owner has not cleared publishing an image with Terraform (BUSL-1.1) inside: nothing
+    // is pushed unless the repository variable says so
+    expect(publish.split("\n    steps:")[0]).toContain("vars.PUBLISH_IMAGE == 'true'");
     expect(publish).not.toMatch(/docker (?:buildx )?build\b|actions\/checkout/);
     // never `latest`: the version and the vN / vN.M floats only
     expect(executable(text)).not.toMatch(/:latest\b/);

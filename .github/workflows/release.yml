@@ -21,13 +21,17 @@ run-name: "Release · ${{ github.ref_name }}"
 #                        bootstrap NPM_TOKEN is used only for the very first
 #                        publish), attaches the bundled command and its checksum
 #                        to the GitHub Release, and moves the vN / vN.M float tags.
-#   5. image-build     — builds the Docker image (the Dockerfile fails the build
-#                        when a scanner resolves off its pin) with a read-only
-#                        token and hands it to `image-publish` as an artifact
-#                        whose checksum and image id go through job outputs.
-#   6. image-publish   — no build: checks the checksum and image id, pushes the
-#                        image to ghcr.io/arkwarden-io/arkwarden-scan as X.Y.Z and
-#                        the vN / vN.M floats, and attests its provenance.
+#   5. image-build     — builds the Docker image around the bundled command that
+#                        `build` made (the Dockerfile fails the build when a
+#                        scanner resolves off its pin) with a read-only token and
+#                        hands it to `image-publish` as an artifact whose checksum
+#                        and image id go through job outputs.
+#   6. image-publish   — only when the repository variable PUBLISH_IMAGE is
+#                        `true` (an image with Terraform, BUSL-1.1, inside is not
+#                        cleared to publish yet; docs/RELEASING.md): no build,
+#                        checks the checksum and image id, pushes the image to
+#                        ghcr.io/arkwarden-io/arkwarden-scan as X.Y.Z and the vN /
+#                        vN.M floats, and attests its provenance.
 #
 # Stages 2 to 6 are no-ops on ordinary pushes: they are `if:`-gated on
 # release_created, so the everyday cost of this workflow is one release-please job.
@@ -415,7 +419,7 @@ jobs:
   # passed that assertion. The tarball's checksum and the image id go through
   # job OUTPUTS, which the artifact store does not control.
   image-build:
-    needs: [release-please, verify]
+    needs: [release-please, verify, build]
     if: >-
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||
@@ -433,6 +437,31 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      # The image holds the very bundle `build` made and `publish` attests, not a rebuild.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-out
+          path: release-out
+      - name: Take the bundled command from the build job's checked files
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          set -euo pipefail
+          cd release-out
+          [ -n "$EXPECTED_SUMS_SHA256" ] || { echo "build published no checksum"; exit 1; }
+          [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$EXPECTED_SUMS_SHA256" ] \
+            || { echo "SHA256SUMS does not match the build job's checksum"; exit 1; }
+          sha256sum --check --strict SHA256SUMS
+          # The two files copied below are listed in SHA256SUMS (so checked above), and the
+          # artifact holds nothing else.
+          listed="$(cut -c67- SHA256SUMS | LC_ALL=C sort)"
+          present="$(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | grep -vxF SHA256SUMS | LC_ALL=C sort)"
+          [ "$listed" = "$present" ] || { echo "SHA256SUMS does not list exactly the files in the artifact"; exit 1; }
+          for f in arkwarden-scan.mjs THIRD_PARTY_LICENSES.txt; do
+            grep -qxF "$f" <<<"$listed" || { echo "SHA256SUMS does not list $f"; exit 1; }
+          done
+          mkdir ../dist-cli
+          cp arkwarden-scan.mjs THIRD_PARTY_LICENSES.txt ../dist-cli/
       - name: Build the image and save it
         id: image
         env:
@@ -456,7 +485,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # IMAGE PUBLISH. Holds `packages: write` and the attestation capability, so it
+  # IMAGE PUBLISH. Skipped unless the repository variable PUBLISH_IMAGE is `true`: the image
+  # redistributes Terraform (BUSL-1.1), and whether a published image may do that is the
+  # owner's open decision (THIRD_PARTY_NOTICES.md, docs/RELEASING.md). Holds `packages: write` and the attestation capability, so it
   # builds nothing and runs no repository code: it checks that the artifact is
   # the image `image-build` saved, pushes it and attests the pushed digest.
   #
@@ -468,6 +499,7 @@ jobs:
   image-publish:
     needs: [release-please, verify, image-build]
     if: >-
+      vars.PUBLISH_IMAGE == 'true' &&
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||
         github.event_name == 'workflow_dispatch'
