@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.0...v0.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **docker:** make the arkwarden-scan command executable in the image whatever mode the bundle arrives with ([#13](https://github.com/arkwarden-io/arkwarden-scan/issues/13)) ([0ed4ad3](https://github.com/arkwarden-io/arkwarden-scan/commit/0ed4ad3fc27fe48e0ca8ea67fabd6c4b0e02997eff1ecbfeec0108abec9453fe))
+
 ## 0.1.0 (2026-12-14)
 
 
