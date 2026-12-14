@@ -103,3 +103,19 @@ It runs verify, build and publish at that tag using the workflow from `main`.
 `verify` refuses anything that is not a `vX.Y.Z` tag reachable from `main` with a
 GitHub Release. The publish is idempotent: a version npm already has is skipped,
 and the float tags move only when the tag you re-drive is the newest in its line.
+
+## The Docker image
+
+`image-build` builds the image on every release, around the bundled command the
+`build` job made, so a broken Dockerfile or an off-pin tool fails the release.
+`image-publish` pushes it to `ghcr.io/arkwarden-io/arkwarden-scan` (`X.Y.Z`, `vN`,
+`vN.M`) **only when the repository variable `PUBLISH_IMAGE` is `true`**. It is unset
+on purpose: the image has Terraform (BUSL-1.1) baked in, and whether publishing that
+counts as redistribution the licence allows is the owner's open decision
+(`THIRD_PARTY_NOTICES.md`). Until it is made, a release builds the image and
+publishes nothing to ghcr; the image runs as an unprivileged user with no sudo (the
+sandbox's `sudo` calls run arbitrary programs as root, which no sudoers rule can
+limit, so none is offered; the Dockerfile says what that costs), and `docker.yml`
+fails if the image has sudo or a `NOPASSWD` rule. Set the variable (Settings, Secrets and variables,
+Actions, Variables) when the answer is yes, and re-drive a release's image with the
+`workflow_dispatch` lever above.

@@ -56,3 +56,20 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+
+  # The Dockerfile's base image (`FROM ubuntu:…@sha256:…`) and uv image (`COPY --from=…`). The
+  # tool pins inside it are ARGs and stay hand-maintained (test/dockerfileToolPins.test.ts).
+  # The `node:…@sha256` image in templates/gitlab-ci.yml is not a Dockerfile, so Dependabot does
+  # not read it: bump it by hand with the Node major.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    cooldown:
+      default-days: 7

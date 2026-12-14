@@ -1,4 +1,7 @@
-# The image copies only docker/checkov-requirements.txt; send nothing else to the
-# build (node_modules, coverage, .git and any local .env stay out of the context).
+# The image copies docker/checkov-requirements.txt and the command's bundle (`pnpm build:cli
+# dist-cli`); send nothing else to the build (node_modules, coverage, .git and any local .env
+# stay out of the context).
 *
 !docker/
+!dist-cli/arkwarden-scan.mjs
+!dist-cli/THIRD_PARTY_LICENSES.txt
