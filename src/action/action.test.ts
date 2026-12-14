@@ -81,7 +81,7 @@ describe("the inputs", () => {
     expect(readInputs({})).toEqual({
       workingDirectory: ".",
       flavor: "default",
-      failOn: "never",
+      failOn: "fail",
       installTools: true,
       trustTree: "auto",
       details: "auto",

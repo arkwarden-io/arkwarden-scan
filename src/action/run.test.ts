@@ -121,7 +121,7 @@ async function act(
 
 describe("outputs", () => {
   it("sets the five outputs with the meanings workflows read", async () => {
-    const r = await act();
+    const r = await act({ "fail-on": "never" });
     expect(r.code).toBe(0);
     expect(r.outputs).toEqual({
       "findings-gate": "fail",
@@ -144,12 +144,40 @@ describe("outputs", () => {
     expect(r.log).toContain(`file=infra/${FILE},`);
   });
 
-  it("sets nothing when there is no Terraform, and passes", async () => {
+  it("sets nothing when the workspace has no Terraform and no directory was named, and passes", async () => {
     state.result = undefined;
-    const r = await act({ "fail-on": "inconclusive" });
+    const r = await act({ "fail-on": "inconclusive", "working-directory": "." });
     expect(r.code).toBe(0);
     expect(r.outputs).toEqual({});
     expect(r.summary).toContain("nothing was scanned");
+  });
+
+  it("calls a named working-directory that holds no Terraform inconclusive, with the outputs set", async () => {
+    state.result = undefined;
+    const r = await act();
+    expect(r.outputs).toEqual({
+      "findings-gate": "inconclusive",
+      "findings-count": "0",
+      "findings-new-count": "0",
+      "findings-required-count": "0",
+    });
+    expect(r.log).toMatch(
+      /::warning::nothing was scanned: no Terraform in working-directory infra/,
+    );
+    expect(r.summary).toContain("nothing was scanned");
+    // the default fail-on does not fail on an inconclusive gate; fail-on: inconclusive does
+    expect(r.code).toBe(0);
+    const strict = await act({ "fail-on": "inconclusive" });
+    expect(strict.code).toBe(1);
+    expect(strict.log).toContain("the gate is inconclusive and fail-on is inconclusive");
+    expect((await act({ "fail-on": "never" })).code).toBe(0);
+  });
+
+  it("treats a named directory that is the workspace itself as no directory named", async () => {
+    state.result = undefined;
+    const r = await act({ "fail-on": "inconclusive", "working-directory": "./" });
+    expect(r.outputs).toEqual({});
+    expect(r.code).toBe(0);
   });
 
   it("sets only findings-gate when the scan failed", async () => {
@@ -183,8 +211,14 @@ describe("outputs", () => {
 });
 
 describe("fail-on", () => {
-  it("never fails the step by default, so a later upload step still runs", async () => {
-    expect((await act()).code).toBe(0);
+  it("fails the step on a new high or critical finding by default", async () => {
+    const r = await act();
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("the gate is fail and fail-on is fail");
+  });
+
+  it("fails nothing with never, so a later upload step still runs", async () => {
+    expect((await act({ "fail-on": "never" })).code).toBe(0);
   });
 
   it("fails on fail, and on inconclusive only when asked", async () => {

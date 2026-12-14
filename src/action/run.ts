@@ -62,7 +62,10 @@ export interface ActionDeps {
   setEnv?: (name: string, value: string) => void;
 }
 
-/** Whether the step fails for this verdict. A run with nothing to scan never fails. */
+/**
+ * Whether the step fails for this verdict. A run with nothing to scan (no verdict) never fails;
+ * {@link gateVerdict} gives one to a run that was pointed at a directory and found nothing there.
+ */
 export function failsStep(verdict: FindingsGateRun["verdict"], failOn: ActionFailOn): boolean {
   if (verdict === undefined || failOn === "never") return false;
   if (verdict === "fail") return true;
@@ -151,8 +154,30 @@ function annotateFindings(
   }
 }
 
-function setOutputs(wf: Workflow, run: FindingsGateRun, sarifPath: string | undefined): void {
-  if (!run.scanned) return;
+/**
+ * The verdict the step is judged by. A run that scanned nothing has none, unless the workflow
+ * named the directory (`working-directory` other than the workspace): then Terraform that moved
+ * out from under it must not pass as a clean scan, so the gate is `inconclusive`.
+ */
+function gateVerdict(run: FindingsGateRun, nothingScannedIsInconclusive: boolean) {
+  if (run.scanned) return run.verdict;
+  return nothingScannedIsInconclusive ? "inconclusive" : undefined;
+}
+
+function setOutputs(
+  wf: Workflow,
+  run: FindingsGateRun,
+  sarifPath: string | undefined,
+  nothingScannedIsInconclusive: boolean,
+): void {
+  if (!run.scanned) {
+    if (!nothingScannedIsInconclusive) return;
+    wf.setOutput("findings-gate", "inconclusive");
+    wf.setOutput("findings-count", "0");
+    wf.setOutput("findings-new-count", "0");
+    wf.setOutput("findings-required-count", "0");
+    return;
+  }
   wf.setOutput("findings-gate", run.verdict ?? "inconclusive");
   if (run.failed) return;
   wf.setOutput("findings-count", String(run.open.length));
@@ -266,7 +291,16 @@ export async function runAction(deps: ActionDeps): Promise<number> {
     }
   }
 
-  setOutputs(wf, run, sarifPath);
+  // a directory the workflow named that holds no Terraform: nothing was checked, which is not a pass
+  const namedDirectory = cwd !== workspace;
+  const nothingScanned = !run.scanned && namedDirectory;
+  setOutputs(wf, run, sarifPath, nothingScanned);
+  if (nothingScanned) {
+    wf.annotate({
+      level: "warning",
+      message: `nothing was scanned: no Terraform in working-directory ${inputs.workingDirectory}, so the gate is inconclusive`,
+    });
+  }
   wf.info(countsLine(run));
   wf.summary(
     renderMarkdown(
@@ -286,7 +320,8 @@ export async function runAction(deps: ActionDeps): Promise<number> {
   else if (run.scanned)
     wf.annotate({ level: run.verdict === "fail" ? "error" : "notice", message: verdictLine(run) });
 
-  if (!failsStep(run.verdict, inputs.failOn)) return 0;
-  wf.info(`failing the step: the gate is ${run.verdict} and fail-on is ${inputs.failOn}`);
+  const verdict = gateVerdict(run, nothingScanned);
+  if (!failsStep(verdict, inputs.failOn)) return 0;
+  wf.info(`failing the step: the gate is ${verdict} and fail-on is ${inputs.failOn}`);
   return 1;
 }

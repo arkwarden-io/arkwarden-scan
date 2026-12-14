@@ -11,7 +11,9 @@ branding:
 inputs:
   working-directory:
     description: >-
-      Directory to scan, relative to the workspace. It must resolve inside the workspace.
+      Directory to scan, relative to the workspace. It must resolve inside the workspace. When it
+      names a directory other than the workspace and no Terraform is found there, the gate is
+      inconclusive and the outputs are set (counts 0); with the workspace itself, nothing is set.
     required: false
     default: "."
   flavor:
@@ -22,12 +24,13 @@ inputs:
     default: default
   fail-on:
     description: >-
-      Which verdict fails the step. 'never' (the default) only sets the outputs and leaves the
-      decision to the workflow, so steps after this one (a SARIF upload) still run. 'fail' fails
-      the step on a new high or critical finding. 'inconclusive' also fails it when the scan did
-      not cover everything.
+      Which verdict fails the step. 'fail' (the default) fails the step on a new high or critical
+      finding. 'inconclusive' also fails it when the scan did not cover everything, or when a
+      working-directory you named holds no Terraform. 'never' only sets the outputs and leaves the
+      decision to the workflow. Give a step that uploads the SARIF file 'if: always()', so it still
+      runs after a failing scan.
     required: false
-    default: never
+    default: fail
   install-tools:
     description: >-
       Install Terraform, TFLint, Trivy and Checkov (and Betterleaks for flavor full) at pinned

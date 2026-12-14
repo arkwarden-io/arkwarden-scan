@@ -815,7 +815,7 @@ function readInputs(env) {
 	return {
 		workingDirectory: input(env, "working-directory") || ".",
 		flavor,
-		failOn: choice(env, "fail-on", ACTION_FAIL_ON, "never"),
+		failOn: choice(env, "fail-on", ACTION_FAIL_ON, "fail"),
 		installTools: bool(env, "install-tools", true),
 		trustTree,
 		details: choice(env, "details", DETAILS, "auto"),
@@ -86041,7 +86041,10 @@ function renderMarkdown(run, options) {
 */
 /** At most this many findings become annotations; the SARIF file has the rest. */
 const MAX_ANNOTATIONS = 50;
-/** Whether the step fails for this verdict. A run with nothing to scan never fails. */
+/**
+* Whether the step fails for this verdict. A run with nothing to scan (no verdict) never fails;
+* {@link gateVerdict} gives one to a run that was pointed at a directory and found nothing there.
+*/
 function failsStep(verdict, failOn) {
 	if (verdict === void 0 || failOn === "never") return false;
 	if (verdict === "fail") return true;
@@ -86101,8 +86104,24 @@ function annotateFindings(wf, run, concerns, workspace, cwd) {
 		message: `${concerns.length - MAX_ANNOTATIONS} more new findings are in the SARIF file`
 	});
 }
-function setOutputs(wf, run, sarifPath) {
-	if (!run.scanned) return;
+/**
+* The verdict the step is judged by. A run that scanned nothing has none, unless the workflow
+* named the directory (`working-directory` other than the workspace): then Terraform that moved
+* out from under it must not pass as a clean scan, so the gate is `inconclusive`.
+*/
+function gateVerdict(run, nothingScannedIsInconclusive) {
+	if (run.scanned) return run.verdict;
+	return nothingScannedIsInconclusive ? "inconclusive" : void 0;
+}
+function setOutputs(wf, run, sarifPath, nothingScannedIsInconclusive) {
+	if (!run.scanned) {
+		if (!nothingScannedIsInconclusive) return;
+		wf.setOutput("findings-gate", "inconclusive");
+		wf.setOutput("findings-count", "0");
+		wf.setOutput("findings-new-count", "0");
+		wf.setOutput("findings-required-count", "0");
+		return;
+	}
 	wf.setOutput("findings-gate", run.verdict ?? "inconclusive");
 	if (run.failed) return;
 	wf.setOutput("findings-count", String(run.open.length));
@@ -86199,7 +86218,13 @@ async function runAction(deps) {
 			return 1;
 		}
 	}
-	setOutputs(wf, run, sarifPath);
+	const namedDirectory = cwd !== workspace;
+	const nothingScanned = !run.scanned && namedDirectory;
+	setOutputs(wf, run, sarifPath, nothingScanned);
+	if (nothingScanned) wf.annotate({
+		level: "warning",
+		message: `nothing was scanned: no Terraform in working-directory ${inputs.workingDirectory}, so the gate is inconclusive`
+	});
 	wf.info(countsLine(run));
 	wf.summary(renderMarkdown(run, detail === "all" ? { details: true } : {
 		details: false,
@@ -86213,8 +86238,9 @@ async function runAction(deps) {
 		level: run.verdict === "fail" ? "error" : "notice",
 		message: verdictLine(run)
 	});
-	if (!failsStep(run.verdict, inputs.failOn)) return 0;
-	wf.info(`failing the step: the gate is ${run.verdict} and fail-on is ${inputs.failOn}`);
+	const verdict = gateVerdict(run, nothingScanned);
+	if (!failsStep(verdict, inputs.failOn)) return 0;
+	wf.info(`failing the step: the gate is ${verdict} and fail-on is ${inputs.failOn}`);
 	return 1;
 }
 // src/action/main.ts

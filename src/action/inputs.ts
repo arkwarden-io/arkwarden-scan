@@ -67,7 +67,7 @@ export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {
   return {
     workingDirectory: input(env, "working-directory") || ".",
     flavor,
-    failOn: choice(env, "fail-on", ACTION_FAIL_ON, "never"),
+    failOn: choice(env, "fail-on", ACTION_FAIL_ON, "fail"),
     installTools: bool(env, "install-tools", true),
     trustTree,
     details: choice(env, "details", DETAILS, "auto"),

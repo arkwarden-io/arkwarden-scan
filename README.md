@@ -96,11 +96,15 @@ steps:
       sarif_file: ${{ steps.scan.outputs.findings-sarif-path }}
 ```
 
+The step fails on a new high or critical finding, so the upload step above runs
+under `if: always()`. Set `fail-on: never` to only set the outputs and decide in
+the workflow.
+
 | Input | Default | What it does |
 | --- | --- | --- |
 | `working-directory` | `.` | the directory to scan, inside the workspace |
 | `flavor` | `default` | `full` adds TFLint, and Betterleaks on a pull request reviewed against its base |
-| `fail-on` | `never` | `fail` or `inconclusive` fail the step; `never` only sets the outputs |
+| `fail-on` | `fail` | `fail` fails the step on a new high or critical finding; `inconclusive` also fails it when the scan did not cover everything or a `working-directory` you named holds no Terraform; `never` only sets the outputs |
 | `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
@@ -108,7 +112,7 @@ steps:
 
 | Output | Meaning |
 | --- | --- |
-| `findings-gate` | `pass`, `fail` or `inconclusive`; unset when there is no Terraform |
+| `findings-gate` | `pass`, `fail` or `inconclusive`; unset when the workspace itself has no Terraform, `inconclusive` (with the counts at `0`) when a `working-directory` you named has none |
 | `findings-count` | open (unsuppressed) findings |
 | `findings-new-count` | open findings that are new against the baseline or the base |
 | `findings-required-count` | always `0` (there are no required controls) |
