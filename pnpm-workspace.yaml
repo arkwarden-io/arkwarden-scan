@@ -17,3 +17,12 @@
 # Live third-party entries: none.
 minimumReleaseAgeExclude:
   - '@arkwarden/*'
+
+# @stryker-mutator/vitest-runner 10.0.0 joins suite and test names with a space
+# when it filters each mutant's tests, while Vitest 5 matches the filter against
+# names joined with " > ". Unpatched, no test matches, every mutant "survives"
+# and the score reads 0%. The patch changes the two joins. pnpm refuses to
+# install a patch that no longer applies, which is the reminder to drop it once
+# the runner is bumped past the fix.
+patchedDependencies:
+  '@stryker-mutator/vitest-runner@10.0.0': patches/@stryker-mutator__vitest-runner@10.0.0.patch

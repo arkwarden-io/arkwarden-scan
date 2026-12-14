@@ -6,8 +6,22 @@ Checkov, native rules, Betterleaks), shipped as the npm package `@arkwarden/scan
 (engine and the `arkwarden-scan` CLI in one package) and a GitHub Action at the
 repository root. Node **24**, pnpm **11** (`engines`, `.nvmrc`, `packageManager`).
 
-**Status: scaffold.** The scanner is moving here from `arkwarden-refactor` and no
-code has moved yet. Until it does, `src/index.ts` is a placeholder.
+**Status: moving in.** The scanner code comes from `arkwarden-refactor` with its
+history. The library's public API is `src/index.ts` (`@arkwarden/scan`), and it
+follows semver: run a scan, its findings and verdict, SARIF, and the baseline,
+about forty names, each declared there with its docblock. Keep it small: a name
+joins it only for an outside user who runs a scan and uses the result.
+
+Everything else arkwarden-refactor imports is under `@arkwarden/scan/internal/*`:
+`gate`, `baseline`, `sarif`, `remediation`, `types`, `terraform`, `process`,
+`host` and `testing` (test seams: resets of the scanner's process-wide state),
+each a file in `src/internal/`, mapped in `package.json` `exports`. They are
+for ArkWarden's own packages and may change in any release, with no semver
+guarantee; each file's header says so. A name goes there only when
+arkwarden-refactor imports it. `test/exports.test.ts` pins every name of every
+entry, so a change there is an API change made on purpose. Scan publishes
+findings, the gate and SARIF: no assessment, scorecard or compliance mapping,
+and no small generic helpers.
 
 **This repository is public.** Never write the name, contents or plans of a
 private repository in code, docs, commits or a PR.
@@ -91,6 +105,10 @@ unreleased change, temporarily point the specifier at
   around it.
 - When scripting over package names, `@arkwarden/([a-z]+)` silently skips
   `policy-spec` and `report-contract`: use `([a-z-]+)`.
+- `@arkwarden/core` and `@arkwarden/sandbox` are **peer dependencies** (with
+  the same range in `devDependencies` for the tests), so a consumer and the
+  scanner share one logger and one sandbox state. Move both ranges together.
+  The Action bundle carries its own copy and needs neither installed.
 
 ## Working rules
 

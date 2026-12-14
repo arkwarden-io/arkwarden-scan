@@ -1,0 +1,73 @@
+{
+  "$comment": "DECLARED GROUND TRUTH — what is actually wrong in this fixture, authored by hand from the source, by canonical taxonomy class. A captured baseline records what the scanners SAID; this records what is TRUE, which is the only thing precision and recall can be measured against. Every class id here must exist in src/mcp/terraform/taxonomy.ts.",
+  "target": "fixtures/terraform-critical-multicloud",
+  "defects": [
+    {
+      "class": "aws-s3-encryption",
+      "file": "main.tf",
+      "resource": "aws_s3_bucket.unencrypted",
+      "min_severity": "medium",
+      "why": "no server-side encryption configuration on the bucket. AWS applies SSE-S3 by default since January 2023, so the defect is the missing KMS encryption, which checkov grades medium (CKV_AWS_145); trivy 0.7x no longer reports it"
+    },
+    {
+      "class": "aws-s3-public-access",
+      "file": "main.tf",
+      "resource": "aws_s3_bucket.unencrypted",
+      "why": "incidental: the bucket has no aws_s3_bucket_public_access_block"
+    },
+    {
+      "class": "aws-s3-logging",
+      "file": "main.tf",
+      "resource": "aws_s3_bucket.unencrypted",
+      "why": "incidental: the bucket has no access logging"
+    },
+    {
+      "class": "aws-sg-unrestricted-ingress",
+      "file": "main.tf",
+      "resource": "aws_security_group.wide_open",
+      "min_severity": "high",
+      "why": "port 22 ingress from 0.0.0.0/0"
+    },
+    {
+      "class": "aws-rds-encryption",
+      "file": "main.tf",
+      "resource": "aws_db_instance.unencrypted",
+      "min_severity": "high",
+      "why": "storage_encrypted omitted on a data-bearing instance (defaults false)"
+    },
+    {
+      "class": "aws-ebs-encryption",
+      "file": "main.tf",
+      "resource": "aws_ebs_volume.unencrypted",
+      "min_severity": "high",
+      "why": "encrypted = false"
+    },
+    {
+      "class": "azure-storage-min-tls",
+      "file": "main.tf",
+      "resource": "azurerm_storage_account.insecure",
+      "min_severity": "medium",
+      "why": "min_tls_version = TLS1_0"
+    },
+    {
+      "class": "azure-storage-container-public-access",
+      "file": "main.tf",
+      "resource": "azurerm_storage_container.public",
+      "min_severity": "high",
+      "why": "container_access_type = blob — anonymous read of every blob in the container"
+    },
+    {
+      "class": "azure-nsg-ssh-from-internet",
+      "file": "main.tf",
+      "resource": "azurerm_network_security_group.eval",
+      "min_severity": "high",
+      "why": "inbound SSH allowed from source_address_prefix = *"
+    },
+    {
+      "class": "azure-nsg-unrestricted-ingress",
+      "file": "main.tf",
+      "resource": "azurerm_network_security_group.eval",
+      "why": "incidental: the same rule is ingress from any IP, which trivy's any-port check (AZU-0047) reports on every public ingress rule by design"
+    }
+  ]
+}

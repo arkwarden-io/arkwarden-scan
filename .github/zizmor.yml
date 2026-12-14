@@ -27,6 +27,14 @@ rules:
     ignore:
       - cla.yml
 
+  # action-selftest.yml runs the Action from this checkout (`uses: ./`) on purpose: the
+  # test is of the code under review, never a published ref. Newer zizmor proposes a
+  # self-repository form instead; the local path stays until GitHub documents that form.
+  # Scoped to that one workflow.
+  self-repository:
+    ignore:
+      - action-selftest.yml
+
   # Every action, first-party or not, must be pinned to a full commit SHA.
   # `policies` REPLACES the default policy set rather than extending it, so the
   # `*: hash-pin` catch-all is what puts actions/* under the SHA-pinning rule too.
@@ -34,3 +42,14 @@ rules:
     config:
       policies:
         "*": hash-pin
+
+  # supply-chain.yml gives setup-trivy its version as `env.TRIVY_VERSION`, which
+  # zizmor cannot resolve, so it reports the interpolation (at low confidence) as
+  # a possibly unpinned tool. It is pinned: TRIVY_VERSION is a literal declared at
+  # the top of that workflow, and each install is followed by a step that fails
+  # unless `trivy --version` reports exactly that version. Writing the literal at
+  # both call sites would make two copies of one pin. Scoped to that one file, so
+  # an unpinned tool anywhere else still fails the build.
+  unpinned-tools:
+    ignore:
+      - supply-chain.yml

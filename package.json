@@ -28,6 +28,9 @@
   ],
   "type": "module",
   "main": "./dist/index.js",
+  "bin": {
+    "arkwarden-scan": "./dist/cli/main.js"
+  },
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
@@ -35,11 +38,65 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./internal/baseline": {
+      "types": "./dist/internal/baseline.d.ts",
+      "import": "./dist/internal/baseline.js",
+      "default": "./dist/internal/baseline.js"
+    },
+    "./internal/gate": {
+      "types": "./dist/internal/gate.d.ts",
+      "import": "./dist/internal/gate.js",
+      "default": "./dist/internal/gate.js"
+    },
+    "./internal/host": {
+      "types": "./dist/internal/host.d.ts",
+      "import": "./dist/internal/host.js",
+      "default": "./dist/internal/host.js"
+    },
+    "./internal/process": {
+      "types": "./dist/internal/process.d.ts",
+      "import": "./dist/internal/process.js",
+      "default": "./dist/internal/process.js"
+    },
+    "./internal/remediation": {
+      "types": "./dist/internal/remediation.d.ts",
+      "import": "./dist/internal/remediation.js",
+      "default": "./dist/internal/remediation.js"
+    },
+    "./internal/sarif": {
+      "types": "./dist/internal/sarif.d.ts",
+      "import": "./dist/internal/sarif.js",
+      "default": "./dist/internal/sarif.js"
+    },
+    "./internal/terraform": {
+      "types": "./dist/internal/terraform.d.ts",
+      "import": "./dist/internal/terraform.js",
+      "default": "./dist/internal/terraform.js"
+    },
+    "./internal/testing": {
+      "types": "./dist/internal/testing.d.ts",
+      "import": "./dist/internal/testing.js",
+      "default": "./dist/internal/testing.js"
+    },
+    "./internal/types": {
+      "types": "./dist/internal/types.d.ts",
+      "import": "./dist/internal/types.js",
+      "default": "./dist/internal/types.js"
+    },
     "./package.json": "./package.json"
+  },
+  "imports": {
+    "#src/*": {
+      "@arkwarden/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "build:action": "node scripts/build-action.mjs",
     "clean": "rm -rf dist coverage",
+    "eval:scan": "node --conditions=@arkwarden/source test/eval/run.ts",
     "format": "biome format --write .",
     "knip": "knip",
     "lint": "biome check .",
@@ -49,16 +106,40 @@
     "lock": "pnpm install --no-frozen-lockfile",
     "test": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:mutation": "stryker run",
+    "test:mutation:slow": "stryker run stryker.command.config.json",
     "test:run": "vitest run",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@actions/core": "^3.0.1",
+    "@arkwarden/attest": "^0.3.1",
+    "@arkwarden/nomenclature": "^0.1.6",
+    "arg": "^5.0.2",
+    "arktype": "2.2.10",
+    "picocolors": "^1.1.1",
+    "table": "^6.10.2",
+    "verkit": "0.5.0",
+    "yaml": "^2.9.1"
+  },
   "devDependencies": {
+    "@arkwarden/core": "^0.3.2",
+    "@arkwarden/sandbox": "^0.3.2",
     "@biomejs/biome": "2.6.9",
+    "@fast-check/vitest": "^0.5.0",
+    "@stryker-mutator/core": "10.0.0",
+    "@stryker-mutator/vitest-runner": "10.0.0",
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^5.1.2",
+    "fast-check": "^4.10.2",
     "knip": "~6.51.1",
+    "rolldown": "1.4.0",
     "typescript": "7.0.2",
     "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "@arkwarden/core": "^0.3.2",
+    "@arkwarden/sandbox": "^0.3.2"
   },
   "engines": {
     "node": ">=24",

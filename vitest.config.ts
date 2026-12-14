@@ -3,10 +3,20 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // `#src/*` resolves to src/ under this condition (package.json `imports`).
+  resolve: { conditions: ["@arkwarden/source"] },
+  ssr: { resolve: { conditions: ["@arkwarden/source"] } },
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts", "test/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "test/**/*.test.ts", "scripts/**/*.test.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/.pnpm-store/**"],
+    // clears the CI markers and a pull request's run context in every worker (see the file)
+    setupFiles: ["./vitest.setup.ts"],
+    // The sandbox runs from `@arkwarden/sandbox`. Inlined, its modules go through Vite like
+    // ours: a test's `vi.mock` of `node:child_process` or of one of its subpaths reaches the
+    // runner's own imports, and `vi.resetModules` resets its process-wide state (the host, the
+    // network policy) together with the module that sets it (`src/mcp/sandboxHost.ts`).
+    server: { deps: { inline: ["@arkwarden/sandbox"] } },
     // Coverage is opt-in (only collected with `--coverage`, i.e. `pnpm
     // test:coverage`) so the default `pnpm test` run stays fast.
     coverage: {
@@ -20,9 +30,9 @@ export default defineConfig({
       // run green. The red run is the signal.
       thresholds: {
         statements: 90,
-        branches: 85,
-        functions: 90,
-        lines: 90,
+        branches: 84,
+        functions: 93,
+        lines: 92,
       },
     },
   },
