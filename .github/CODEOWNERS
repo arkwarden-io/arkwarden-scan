@@ -1,0 +1,14 @@
+# Code owners for ArkWarden Scan. Owners are requested for review automatically
+# on any PR that touches matching paths, and (with branch protection) their
+# approval can be required before merge.
+#
+# Owner is the maintainer's personal handle. Replace @IgnatG below if
+# ownership ever moves to an org team.
+
+# Default owners for everything in the repo.
+*                       @IgnatG
+
+# Release and CI surfaces.
+/.github/workflows/     @IgnatG
+/release-please-config.json @IgnatG
+/pnpm-workspace.yaml    @IgnatG

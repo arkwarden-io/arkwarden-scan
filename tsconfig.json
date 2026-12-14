@@ -1,0 +1,38 @@
+{
+  // Type-checks everything (sources, tests, configs) and emits nothing. The
+  // published build is tsconfig.build.json, which narrows this to src/ minus tests.
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ESNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ESNext"],
+    "types": ["node"],
+    // Source imports carry the `.ts` extension and tsc rewrites them to `.js` on
+    // emit, as in arkwarden-refactor and arkwarden-packages, so a module can move
+    // between the trees without its import specifiers being rewritten by hand.
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    // Node's strip-only TypeScript loader must be able to run this source: no
+    // enums, no parameter properties, no namespaces.
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noUncheckedSideEffectImports": true,
+    "declaration": true,
+    "verbatimModuleSyntax": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noUncheckedIndexedAccess": true,
+    "forceConsistentCasingInFileNames": true,
+    "stripInternal": true,
+    "moduleDetection": "force",
+    "useUnknownInCatchVariables": true,
+    "noEmit": true
+  },
+  "exclude": ["dist", "coverage", "node_modules"]
+}

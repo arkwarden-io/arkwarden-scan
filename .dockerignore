@@ -1,0 +1,4 @@
+# The image copies only docker/checkov-requirements.txt; send nothing else to the
+# build (node_modules, coverage, .git and any local .env stay out of the context).
+*
+!docker/

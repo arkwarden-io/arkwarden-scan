@@ -1,0 +1,4 @@
+# pinact config for the SHA-pinning check in workflow-lint.yml (pinact-action).
+# Every `uses:` must be pinned to a full commit SHA; the comment carries the
+# exact tag label pinact resolves for the SHA. No action is exempt.
+version: 3

@@ -1,0 +1,142 @@
+# ArkWarden Scan findings gate for GitLab CI (GitLab.com).
+#
+# Runs `arkwarden-scan` on every merge request pipeline and on the default branch: Terraform fmt
+# and validate, TFLint, Trivy and Checkov, as one set of findings with one verdict (pass, fail or
+# inconclusive). The job's result is the gate. With `--report-to gitlab` the verdict is also
+# reported to the pipeline and the merge request. The SARIF log is kept as the job artifact
+# arkwarden-scan.sarif, which only members with the Developer role or higher can download
+# (`artifacts:access`, GitLab 16.11 or later). No model, no API key, no writes to the repository.
+#
+# Set up: see docs/gitlab.md. In short:
+#   1. Add this file to the repository as .gitlab-ci.yml, or copy the job into yours. Keep the
+#      `rules:` in the file that GitLab reads as the pipeline: a rule that only lives in an
+#      `include` does not start merge request pipelines.
+#   2. Settings, Merge requests, Merge checks: turn on "Pipelines must succeed".
+#   3. Optional: a summary thread on the merge request needs a token that can post notes
+#      (CI_JOB_TOKEN cannot). Store it as the CI/CD variable ARKWARDEN_GITLAB_TOKEN, masked and
+#      hidden; docs/gitlab.md says how to scope it. Without it the scan runs the same and the job
+#      result still gates.
+#
+# Opt-in, off by default: draw the SARIF as an ArkWarden Blastmap (see the end of this file).
+
+arkwarden-scan:
+  # Pinned by digest (the tag is for humans); bump both together.
+  image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+  variables:
+    # Exact versions, and the SHA-256 of each download (linux amd64): the same pins as the Azure
+    # Pipelines template. The release PR moves the ArkWarden Scan pin to each new release.
+    ARKWARDEN_SCAN_VERSION: "0.0.0" # x-release-please-version
+    TERRAFORM_VERSION: "1.17.3"
+    TERRAFORM_SHA256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
+    TFLINT_VERSION: "0.66.0"
+    TFLINT_SHA256: "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
+    TRIVY_VERSION: "0.76.2"
+    TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+    # Checkov's version and its dependencies' hashes are in the requirements file ArkWarden Scan
+    # ships. uv installs them, into a venv on the Python that file is resolved for.
+    UV_VERSION: "0.13.14"
+    UV_SHA256: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+    CHECKOV_PYTHON_VERSION: "3.13.18"
+    # The default is a shallow clone of the pipeline's commit, which is all the scan needs.
+    GIT_DEPTH: "1"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    # A committed SARIF file must never be published as this job's output.
+    - rm -f arkwarden-scan.sarif
+    - |
+      set -euo pipefail
+      apt-get update -qq
+      # sudo and iproute2: the sandbox that runs `terraform validate` and the scanners (below).
+      apt-get install -y -qq --no-install-recommends unzip sudo iproute2
+      tmp="$(mktemp -d)"
+      cd "$tmp"
+      curl -sSfLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+      echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum --check --strict
+      unzip -q terraform.zip terraform -d /usr/local/bin
+      curl -sSfLo tflint.zip "https://github.com/terraform-linters/tflint/releases/download/v${TFLINT_VERSION}/tflint_linux_amd64.zip"
+      echo "${TFLINT_SHA256}  tflint.zip" | sha256sum --check --strict
+      unzip -q tflint.zip tflint -d /usr/local/bin
+      curl -sSfLo trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+      echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum --check --strict
+      tar -xzf trivy.tar.gz -C /usr/local/bin trivy
+      # Optional: secret detection with Betterleaks v2 (MIT). Uncomment to install it.
+      # v=2.0.0-rc.1
+      # curl -sSfLo betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${v}/betterleaks_${v}_linux_x64.tar.gz"
+      # echo "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404  betterleaks.tar.gz" | sha256sum --check --strict
+      # tar -xzf betterleaks.tar.gz -C /usr/local/bin betterleaks
+      npm install --global --ignore-scripts "@arkwarden/scan@${ARKWARDEN_SCAN_VERSION}"
+      # Checkov from the requirements file in the package just installed, so it is the Checkov of
+      # that ArkWarden Scan release: every dependency pinned by sha256, installed as the complete
+      # set it is (--no-deps; the file's header says why). The Python goes to /opt/python, which
+      # the `node` user below can read.
+      curl -sSfLo uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+      echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
+      tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+      UV_PYTHON_INSTALL_DIR=/opt/python ./uv venv --quiet --no-cache --managed-python --python "${CHECKOV_PYTHON_VERSION}" /opt/checkov
+      ./uv pip install --quiet --no-cache --require-hashes --no-deps --python /opt/checkov/bin/python \
+        -r "$(npm root -g)/@arkwarden/scan/docker/checkov-requirements.txt"
+      ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov
+      # The job runs as root, and the sandbox refuses root: a root command could undo its seals.
+      # So the scan runs as the image's `node` user, which owns the checkout and may use sudo to
+      # build the sandbox, as on a GitHub-hosted runner.
+      echo 'node ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/arkwarden
+      chmod 0440 /etc/sudoers.d/arkwarden
+      cd "$CI_PROJECT_DIR"
+      chown -R node:node "$CI_PROJECT_DIR"
+  script:
+    # --trust-tree: run `terraform init` and `validate` on the checkout (they load the providers it
+    # names) and let the scanners read the tree's own config. It gives a merge request nothing it
+    # lacks already: a merge request pipeline runs the .gitlab-ci.yml of its source branch
+    # (docs/gitlab.md, "Who controls the pipeline").
+    - setpriv --reuid=node --regid=node --init-groups env HOME=/home/node arkwarden-scan "$CI_PROJECT_DIR" --trust-tree --sarif "$CI_PROJECT_DIR/arkwarden-scan.sarif" --report-to gitlab
+  artifacts:
+    # `always`: a failed gate is the case the log is for.
+    when: always
+    # The SARIF names every finding, its file and its line. `developer`: only members with the
+    # Developer role or higher can download it, through the UI or the API, so on a public project
+    # an anonymous reader, a guest or a reporter cannot. Needs GitLab 16.11 or later: on an older
+    # GitLab, keep this template to private projects or delete this `artifacts:` block (the job's
+    # result still gates). Never drop `access` alone.
+    access: developer
+    expire_in: 30 days
+    paths:
+      - arkwarden-scan.sarif
+
+# OPT-IN: draw the scan as an ArkWarden Blastmap, one standalone HTML file that places each finding
+# on your architecture and traces how it spreads. Needs an architecture file in the repository
+# (blastmap.arch.json below; see the Blastmap docs for the format). Uncomment the job. It runs no
+# scanner, holds no token and needs no network beyond the one pinned download.
+#
+# The map names every finding, its file and its component. Its artifact is kept to Developers as
+# the SARIF is; keep this job to private projects all the same.
+#
+# Blastmap reads ArkWarden's SARIF per scanner from the release after 0.2.1; 0.2.1 reads it as one
+# tool.
+# arkwarden-blastmap:
+#   image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+#   needs:
+#     - job: arkwarden-scan
+#       artifacts: true
+#   rules:
+#     # `always`: draw the map when the gate fails too, which is when it is most useful.
+#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#       when: always
+#     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+#       when: always
+#   variables:
+#     BLASTMAP_VERSION: "0.2.1"
+#     BLASTMAP_SHA256: "df26b0830f9d571acf2fc3ccdb5e2cf5a64585b4e153c77d75d557d2a14089c8"
+#     GIT_DEPTH: "1"
+#   script:
+#     - rm -rf blastmap && mkdir blastmap
+#     - curl -sSfLo "$CI_BUILDS_DIR/arkwarden-blastmap.mjs" "https://github.com/arkwarden-io/arkwarden-blastmap/releases/download/v${BLASTMAP_VERSION}/arkwarden-blastmap.mjs"
+#     - echo "${BLASTMAP_SHA256}  $CI_BUILDS_DIR/arkwarden-blastmap.mjs" | sha256sum --check --strict
+#     - node "$CI_BUILDS_DIR/arkwarden-blastmap.mjs" import blastmap.arch.json arkwarden-scan.sarif --source "$CI_PROJECT_DIR" -o blastmap/blastmap.blast.json
+#     - node "$CI_BUILDS_DIR/arkwarden-blastmap.mjs" build blastmap/blastmap.blast.json -o blastmap/blastmap.html
+#   artifacts:
+#     access: developer
+#     expire_in: 1 week
+#     paths:
+#       - blastmap/

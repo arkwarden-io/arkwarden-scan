@@ -1,0 +1,32 @@
+# macOS settings file
+.DS_Store
+
+# Dependencies
+node_modules
+.pnpm-store/
+
+# Build and test output
+dist
+coverage
+reports/
+
+# Environment files
+.env
+.env.*
+
+# Local agent and editor settings
+.claude/
+.vscode/
+
+# npm and yarn debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Never committed: pnpm-lock.yaml is this repo's lockfile.
+npm-shrinkwrap.json
+package-lock.json
+
+# Terraform working artifacts (the scanner runs `terraform init` for validate)
+**/.terraform/
+**/.terraform.lock.hcl

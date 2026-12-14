@@ -1,0 +1,41 @@
+name: Docker build
+
+# The Dockerfile asserts at build time that node, terraform, tflint, trivy and
+# checkov resolved to their pins (its last RUN). Building it here whenever the
+# image's inputs change makes a stale pin or a changed installer fail the pull
+# request, not the release. This workflow only builds: the image is pushed from
+# release.yml, on a release, and from nowhere else.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - .github/workflows/docker.yml
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `docker build` fails the job when the version assertion in the Dockerfile
+      # does not hold. Nothing is pushed.
+      - run: docker build --tag arkwarden-scan:check .

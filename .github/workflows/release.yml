@@ -1,0 +1,527 @@
+name: release
+
+run-name: "Release · ${{ github.ref_name }}"
+
+# Conventional-Commits-driven releases, in gated stages on every push to main:
+#
+#   1. release-please  — reads the Conventional Commit subjects since the last
+#                        release, opens/refreshes a "chore(main): release X.Y.Z"
+#                        PR that bumps package.json + CHANGELOG.md. When THAT PR
+#                        is merged (itself a push to main), the same job instead
+#                        cuts the tag and the GitHub Release, and reports
+#                        release_created=true.
+#   2. verify          — only on a real release. Asserts the tag matches
+#                        package.json; the tests run on the PRs and on main (ci.yml).
+#   3. build           — install, build and pack with a read-only token; hands the
+#                        tarball to `publish` as an artifact whose checksum goes
+#                        through a job output.
+#   4. publish         — no install, no build, the only job with OIDC: checks the
+#                        checksum, attests provenance, publishes that exact
+#                        tarball to npm through OIDC trusted publishing (a
+#                        bootstrap NPM_TOKEN is used only for the very first
+#                        publish), and moves the vN / vN.M float tags.
+#   5. image-build     — builds the Docker image (the Dockerfile fails the build
+#                        when a scanner resolves off its pin) with a read-only
+#                        token and hands it to `image-publish` as an artifact
+#                        whose checksum and image id go through job outputs.
+#   6. image-publish   — no build: checks the checksum and image id, pushes the
+#                        image to ghcr.io/arkwarden-io/arkwarden-scan as X.Y.Z and
+#                        the vN / vN.M floats, and attests its provenance.
+#
+# Stages 2 to 6 are no-ops on ordinary pushes: they are `if:`-gated on
+# release_created, so the everyday cost of this workflow is one release-please job.
+#
+# Versioning is derived, never typed: the version comes from the commit types
+# (feat → minor, fix → patch, `!`/BREAKING CHANGE → major; below 1.0.0 a feat
+# bumps the patch and a breaking change the minor, per bump-minor-pre-major and
+# bump-patch-for-minor-pre-major in release-please-config.json).
+# pr-validation.yml enforces Conventional Commit PR titles, and squash-merge makes
+# that title the commit subject, so the input this workflow reads is the thing
+# that check validates.
+
+on:
+  push:
+    branches: [main]
+  # Recovery lever: verify + publish an ALREADY-TAGGED version whose automated
+  # run was interrupted (release-please tagged but publish failed). A version npm
+  # or the registry already has is skipped. Does not run release-please.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to verify and publish, e.g. v0.1.0"
+        required: true
+
+# Least-privilege by default: no token scope at the workflow level, each job
+# requests exactly what it needs.
+permissions: {}
+
+# Never cancel a release mid-flight: an interrupted publish can leave a tag
+# without an npm version. (ci.yml uses the opposite policy.)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # THE RELEASE LEDGER. Runs on every push to main and is idempotent: on a normal
+  # commit it keeps the pending release PR up to date, and only the merge of that
+  # PR produces a tag. It is the only job here that authors commits.
+  #
+  # RELEASE_PLEASE_TOKEN (a PAT) makes the release PR trigger ci.yml and
+  # pr-validation.yml like any other PR. Without it this falls back to
+  # GITHUB_TOKEN, whose PRs trigger no workflows, so the release PR carries no
+  # checks (the push to main after the merge still runs ci.yml).
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # bump commit on the release branch, tag + GitHub Release
+      pull-requests: write # open, refresh and label the release PR
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }} # commit the release was tagged at
+    steps:
+      # Step-level guard (not job-level): a skipped JOB makes every dependent
+      # job's `needs` context unreliable, so on workflow_dispatch this job
+      # succeeds as a no-op with empty outputs instead.
+      - id: release
+        if: github.event_name == 'push'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          # Manifest mode. The single root package lives at "." in
+          # release-please-config.json, which is why the outputs above are
+          # unprefixed: a non-root path would emit `<path>--release_created`.
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # RELEASE STATE CHECK. The test suite is NOT re-run here: every change reached
+  # main through ci.yml, and the merge of the release PR runs it again on main.
+  verify:
+    needs: release-please
+    if: >-
+      needs.release-please.outputs.release_created == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      # The commit that passed every check below. `build` builds exactly this
+      # SHA, never the tag or branch NAME, so what is verified is what ships.
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tag, not the branch: main may already have moved on. On dispatch
+          # `tag` is free text, so it is resolved under refs/tags/. Full history
+          # for the main ancestry check below.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || needs.release-please.outputs.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag matches package.json
+        run: |
+          set -euo pipefail
+          tag="${TAG_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          [ "$tag" = "$pkg" ] || { echo "tag $tag != package.json $pkg"; exit 1; }
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+      # The recovery dispatch re-drives a release that already happened, so the
+      # ref it names must be one: a version tag, reachable from main, with the
+      # GitHub Release release-please created.
+      - name: Require a released tag on main (dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG_NAME"; exit 1; }
+          git rev-parse --verify --quiet "refs/tags/${TAG_NAME}^{commit}" >/dev/null \
+            || { echo "$TAG_NAME is not a tag"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "$TAG_NAME is not on main"; exit 1; }
+          gh release view "$TAG_NAME" >/dev/null \
+            || { echo "no GitHub Release for $TAG_NAME"; exit 1; }
+        env:
+          TAG_NAME: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pin the verified commit
+        id: pin
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # BUILD. Everything that runs third-party code (dependency install scripts, the
+  # build) lives HERE, in a job with read-only token scopes and no `npm`
+  # environment. Any step of a job holding `id-token: write` can mint a token that
+  # carries this repo, this workflow and the npm environment, so a compromised
+  # dependency must never share a job with that permission. The checksum of the
+  # handed-over files goes through a job OUTPUT, a channel the artifact store does
+  # not control, so a tampered artifact fails the check in `publish`.
+  build:
+    needs: [release-please, verify]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.pack.outputs.sums_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          # No dependency cache: a cache any pull-request run can populate must not
+          # feed the code that produces the published tarball.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # `--ignore-scripts`: pack must not run a lifecycle script of its own. The
+      # tarball is the exact artefact `publish` ships.
+      - name: Pack the tarball and checksum it
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir release-out
+          npm pack --ignore-scripts --pack-destination release-out
+          cd release-out
+          tarballs=(*.tgz)
+          [ "${#tarballs[@]}" = "1" ] || { echo "expected exactly one tarball"; exit 1; }
+          sha256sum -- *.tgz > SHA256SUMS
+          cat SHA256SUMS
+          echo "sums_sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-out
+          path: release-out/
+          if-no-files-found: error
+          retention-days: 7
+
+  # PUBLISH. Holds the npm OIDC and attestation capability, so it runs NO
+  # dependency install, NO build and NO repository code: it checks the checksums
+  # of what `build` handed over, attests those exact bytes and publishes that
+  # exact tarball. Keep it that way.
+  publish:
+    needs: [release-please, verify, build]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    # Protected environment: main only. NPM_TOKEN (first publish only) lives here,
+    # and the npm trusted publisher requires this environment.
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # move the float tags
+      id-token: write # npm OIDC trusted publishing AND the provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-out
+          path: release-out
+      # The artifact store is not trusted to be what `build` uploaded: the manifest
+      # must hash to the value `build` published as a job output, every listed file
+      # must match it, and nothing may sit beside the listed files.
+      - name: Verify the handed-over files against the build's checksums
+        id: files
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          set -euo pipefail
+          cd release-out
+          [ -n "$EXPECTED_SUMS_SHA256" ] || { echo "build published no checksum"; exit 1; }
+          [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$EXPECTED_SUMS_SHA256" ] \
+            || { echo "SHA256SUMS does not match the build job's checksum"; exit 1; }
+          sha256sum --check --strict SHA256SUMS
+          files=(*)
+          [ "${#files[@]}" = "2" ] || { echo "unexpected files in the artifact: ${files[*]}"; exit 1; }
+          tarballs=(*.tgz)
+          [ "${#tarballs[@]}" = "1" ] || { echo "expected exactly one tarball"; exit 1; }
+          tarball="${tarballs[0]}"
+          echo "tarball=${PWD}/${tarball}" >> "$GITHUB_OUTPUT"
+          # Unpack the verified tarball so the attestation covers the very bytes
+          # npm will serve, not a second build of them.
+          mkdir ../unpacked
+          tar -xzf "$tarball" -C ../unpacked --no-same-owner
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          # Required for OIDC: it writes the npm config that points npm at the
+          # registry whose trusted-publisher config we are authenticating against.
+          registry-url: "https://registry.npmjs.org"
+      # npm's OIDC exchange landed in 11.5.1. This is an assertion rather than an
+      # install: `npm i -g npm@latest` would smuggle an unpinned package into the
+      # one job that holds the publish credential.
+      - name: Assert npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          node -e '
+            const have = process.argv[1];
+            const [a, b] = [have, "11.5.1"].map((v) => v.split(".").map((n) => parseInt(n, 10)));
+            const ok = a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] >= b[2])));
+            if (!ok) {
+              console.error(`npm ${have} is too old for OIDC trusted publishing (need >= 11.5.1)`);
+              process.exit(1);
+            }
+            console.log(`npm ${have} supports OIDC trusted publishing`);
+          ' "$(npm --version)"
+      # GitHub artifact attestations are free on public repos only, so this step
+      # is gated on visibility rather than failing every release of a private copy.
+      - if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.files.outputs.tarball }}
+            unpacked/package/dist/*.js
+      # BOOTSTRAP ONLY. A trusted publisher can only be configured on a package that
+      # already exists, so the very first publish needs a token. When the NPM_TOKEN
+      # secret is set it is used; when it is unset or empty NODE_AUTH_TOKEN is left
+      # alone and npm authenticates through OIDC. It has to be written conditionally:
+      # an EMPTY NODE_AUTH_TOKEN is still a value, and npm would use it instead of
+      # falling back to OIDC. Delete the secret once the trusted publisher is set up.
+      - name: Use NPM_TOKEN when it is set
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "::add-mask::$NPM_TOKEN"
+            echo "NODE_AUTH_TOKEN=$NPM_TOKEN" >> "$GITHUB_ENV"
+            echo "Publishing with NPM_TOKEN (bootstrap)"
+          else
+            echo "NPM_TOKEN is not set: publishing through OIDC trusted publishing"
+          fi
+      # Recovery idempotency: when the dispatch lever re-runs a partially published
+      # release (npm succeeded, a later step failed), a republish would fail the job
+      # before the remaining steps get their second chance. Skip the publish when
+      # npm already has this exact version; never skip on a first attempt.
+      - name: Check whether npm already has this version
+        id: npm_state
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./unpacked/package/package.json').name")"
+          ver="$(node -p "require('./unpacked/package/package.json').version")"
+          if [ "$(npm view "${name}@${ver}" version 2>/dev/null || true)" = "$ver" ]; then
+            echo "already published: ${name}@${ver}"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+      # On a public repo `--provenance` is technically redundant (trusted
+      # publishing generates provenance) but is passed so a publish that CANNOT
+      # produce provenance fails loudly instead of shipping an unattested tarball.
+      # npm does not support provenance from a private source repository.
+      - name: Publish to npm (with provenance)
+        if: github.event.repository.visibility == 'public' && steps.npm_state.outputs.published != 'true'
+        run: npm publish "$TARBALL" --provenance --access public
+        env:
+          TARBALL: ${{ steps.files.outputs.tarball }}
+      - name: Publish to npm (no provenance, private source repo)
+        if: github.event.repository.visibility != 'public' && steps.npm_state.outputs.published != 'true'
+        run: npm publish "$TARBALL" --access public
+        env:
+          TARBALL: ${{ steps.files.outputs.tarball }}
+      # Workflows will pin the root Action by its minor float (`@v0.1`; `@v0` also
+      # exists), so the float tags must follow the newest exact version tag in
+      # their line. Last step on purpose: only move them once npm is good.
+      #
+      # A float only moves FORWARD. The recovery dispatch can re-drive an older
+      # tag; moving `v0`/`v0.N` to it would roll every consumer back. So each float
+      # moves only when the released tag is the highest released x.y.z tag in that
+      # scope.
+      #
+      # Done through the refs API rather than `git tag -f && git push -f`: a push
+      # needs the runner token persisted in .git/config for the whole job. PATCH
+      # moves an existing float tag, POST creates it the first time.
+      - name: Move the major + minor float tags (never backwards)
+        env:
+          # GITHUB_TOKEN can only move a ref to the branch HEAD; on a recovery
+          # dispatch the tag commit is usually not head any more, so the PAT
+          # fallback covers that. The normal merge-triggered path works either way.
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ver="${TAG_NAME#v}"
+          major="${ver%%.*}"
+          minor="${ver#*.}"
+          minor="${minor%%.*}"
+          # Every released x.y.z tag, plus this one in case the listing lags.
+          released="$( { gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed -n 's#^refs/tags/##p'; echo "$TAG_NAME"; } \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV)"
+          move_if_newest() {
+            float="$1"
+            newest="$(printf '%s\n' "$released" | grep -E "$2" | sort -V | tail -n 1 || true)"
+            if [ "$newest" != "$TAG_NAME" ]; then
+              echo "→ $float stays: $TAG_NAME is not the newest in its line (newest: ${newest:-none})"
+              return 0
+            fi
+            echo "→ $float -> $SHA"
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${float}" \
+              -f sha="$SHA" -F force=true >/dev/null \
+            || gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${float}" -f sha="$SHA" >/dev/null
+          }
+          move_if_newest "v${major}" "^v${major}\.[0-9]+\.[0-9]+$"
+          move_if_newest "v${major}.${minor}" "^v${major}\.${minor}\.[0-9]+$"
+
+  # IMAGE BUILD. The Docker build runs third-party code (the release downloads,
+  # Checkov's install), so like `build` it runs with a read-only token and holds
+  # no registry or OIDC capability. The Dockerfile's last RUN fails the build
+  # when a tool resolves off its pin, so an image that reaches the artifact has
+  # passed that assertion. The tarball's checksum and the image id go through
+  # job OUTPUTS, which the artifact store does not control.
+  image-build:
+    needs: [release-please, verify]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tar_sha256: ${{ steps.image.outputs.tar_sha256 }}
+      image_id: ${{ steps.image.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Build the image and save it
+        id: image
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+          REVISION: ${{ needs.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/arkwarden-io/arkwarden-scan" \
+            --label "org.opencontainers.image.version=${TAG_NAME#v}" \
+            --label "org.opencontainers.image.revision=${REVISION}" \
+            --tag arkwarden-scan:release .
+          mkdir image-out
+          docker save --output image-out/image.tar arkwarden-scan:release
+          echo "image_id=$(docker image inspect --format '{{.Id}}' arkwarden-scan:release)" >> "$GITHUB_OUTPUT"
+          echo "tar_sha256=$(sha256sum image-out/image.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-out
+          path: image-out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # IMAGE PUBLISH. Holds `packages: write` and the attestation capability, so it
+  # builds nothing and runs no repository code: it checks that the artifact is
+  # the image `image-build` saved, pushes it and attests the pushed digest.
+  #
+  # Tags: the version (`0.1.0`) and the floats the Action uses (`v0`, `v0.1`);
+  # no `latest`. A float moves only when this is the newest released tag in its
+  # line, so the recovery dispatch never rolls a float back. A version the
+  # registry already has is left alone: a rebuild is not byte-identical, and
+  # overwriting a published version would change what a pinned user pulls.
+  image-publish:
+    needs: [release-please, verify, image-build]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # list the release tags that decide the floats
+      packages: write # push to ghcr.io
+      id-token: write # the provenance attestation
+      attestations: write
+    env:
+      IMAGE: ghcr.io/arkwarden-io/arkwarden-scan
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-out
+          path: image-out
+      - name: Verify and load the handed-over image
+        env:
+          EXPECTED_TAR_SHA256: ${{ needs.image-build.outputs.tar_sha256 }}
+          EXPECTED_IMAGE_ID: ${{ needs.image-build.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          [ -n "$EXPECTED_TAR_SHA256" ] && [ -n "$EXPECTED_IMAGE_ID" ] \
+            || { echo "image-build published no checksum or image id"; exit 1; }
+          files=(image-out/*)
+          [ "${files[*]}" = "image-out/image.tar" ] || { echo "unexpected files in the artifact: ${files[*]}"; exit 1; }
+          [ "$(sha256sum image-out/image.tar | cut -d' ' -f1)" = "$EXPECTED_TAR_SHA256" ] \
+            || { echo "image.tar does not match the image-build job's checksum"; exit 1; }
+          docker load --input image-out/image.tar
+          [ "$(docker image inspect --format '{{.Id}}' arkwarden-scan:release)" = "$EXPECTED_IMAGE_ID" ] \
+            || { echo "the loaded image is not the one image-build saved"; exit 1; }
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Push the version and the float tags (never backwards)
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG_NAME#v}"
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release version: $TAG_NAME"; exit 1; }
+          if docker manifest inspect "${IMAGE}:${ver}" >/dev/null 2>&1; then
+            echo "already published: ${IMAGE}:${ver}; nothing is pushed or attested"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          major="${ver%%.*}"
+          minor="${ver#*.}"
+          minor="${minor%%.*}"
+          # Every released x.y.z tag, plus this one in case the listing lags.
+          released="$( { gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed -n 's#^refs/tags/##p'; echo "$TAG_NAME"; } \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV)"
+          tags=("$ver")
+          add_if_newest() {
+            newest="$(printf '%s\n' "$released" | grep -E "$2" | sort -V | tail -n 1 || true)"
+            if [ "$newest" = "$TAG_NAME" ]; then
+              tags+=("$1")
+            else
+              echo "→ $1 stays: $TAG_NAME is not the newest in its line (newest: ${newest:-none})"
+            fi
+          }
+          add_if_newest "v${major}" "^v${major}\.[0-9]+\.[0-9]+$"
+          add_if_newest "v${major}.${minor}" "^v${major}\.${minor}\.[0-9]+$"
+          for tag in "${tags[@]}"; do
+            docker tag arkwarden-scan:release "${IMAGE}:${tag}"
+            docker push --quiet "${IMAGE}:${tag}"
+            echo "→ pushed ${IMAGE}:${tag}"
+          done
+          # What the registry now serves at the version tag is what gets attested.
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${ver}" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no registry digest for ${IMAGE}:${ver}"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # Free on public repositories only, as for the npm tarball's attestation.
+      - if: steps.push.outputs.digest != '' && github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io

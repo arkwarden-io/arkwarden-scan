@@ -1,0 +1,19 @@
+# pnpm 11 settings (pnpm reads these from pnpm-workspace.yaml, not package.json).
+
+# pnpm blocks dependency build/postinstall scripts by default. Approve one here
+# only when the toolchain needs it, with the reason beside it. None is needed yet.
+
+# pnpm 11 defaults minimumReleaseAge to 1440 min (24h): a published version must
+# be public for 24h before pnpm will install it (supply-chain soak). A version
+# committed while still <24h old trips the gate, so it gets an exact-version
+# exemption here after review, and the entry is deleted in the next change that
+# touches this file. Dead entries are worse than none: they make the list look
+# reviewed while exempting nothing.
+#
+# Our own @arkwarden/* packages are excluded from the gate outright, not per
+# version: they come from our own release pipeline and public scope, and a
+# release exists to be consumed as soon as it is published.
+#
+# Live third-party entries: none.
+minimumReleaseAgeExclude:
+  - '@arkwarden/*'

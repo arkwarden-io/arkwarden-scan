@@ -1,0 +1,60 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "src/**/*.ts",
+      "test/**/*.ts",
+      "scripts/**/*.{ts,mjs}",
+      ".github/scripts/**/*.mjs",
+      "*.ts",
+      "*.js",
+      "*.mjs",
+      "!dist",
+      "!node_modules"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noNonNullAssertion": "off",
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "@arkwarden/attest": "Import the module by its subpath (e.g. '@arkwarden/attest/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/ci": "Import the module by its subpath (e.g. '@arkwarden/ci/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/core": "Import the module by its subpath (e.g. '@arkwarden/core/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/crosswalk": "Import the module by its subpath (e.g. '@arkwarden/crosswalk/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/models": "Import the module by its subpath (e.g. '@arkwarden/models/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/policy-spec": "Import the module by its subpath (e.g. '@arkwarden/policy-spec/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/report-contract": "Import the module by its subpath (e.g. '@arkwarden/report-contract/<module>'), not the barrel. See AGENTS.md.",
+              "@arkwarden/sandbox": "Import the module by its subpath (e.g. '@arkwarden/sandbox/glob'), not the barrel. See AGENTS.md."
+            }
+          }
+        }
+      },
+      "suspicious": {
+        "noExplicitAny": "off"
+      },
+      "nursery": {
+        "noExtendNative": "error"
+      }
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  }
+}

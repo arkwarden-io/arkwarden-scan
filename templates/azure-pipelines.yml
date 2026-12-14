@@ -1,0 +1,212 @@
+# ArkWarden Scan findings gate for Azure Pipelines (Azure Repos).
+#
+# Runs `arkwarden-scan` on every pull request build and on main: Terraform fmt and validate,
+# TFLint, Trivy and Checkov, as one set of findings with one verdict (pass, fail or
+# inconclusive). The step's result is the gate. With `--report-to azure-devops` the verdict is
+# also reported to the run and, on a pull request build, to the pull request. The SARIF log is
+# published as the pipeline artifact `CodeAnalysisLogs` only on a private project, or when the
+# run asks for it (`publishSarif`, below). No model, no API key, no stored secret, no writes to the
+# repository.
+#
+# Set up: see docs/azure-devops.md. In short:
+#   1. Add this file to the repository and create a pipeline from it.
+#   2. Branch policy on main: add this pipeline as a required Build validation policy.
+#   3. Give the project Build Service "Contribute to pull requests" on the repository, so the
+#      report can reach the pull request.
+#   4. Require review: a pull request build runs the pull request's own copy of this file, so the
+#      gate holds only with the reviewer policies in docs/azure-devops.md ("Who controls the
+#      pipeline").
+#
+# Opt-in, off by default: draw the SARIF as an ArkWarden Blastmap (see the end of this file).
+
+# The SARIF log names every finding, its file and its line, and on a public project anyone who
+# can read the run can download its artifacts. So by default (`auto`) it is published only when
+# the project is private: the job reads the project's visibility with its own token, and a
+# visibility it cannot read counts as public. `always` publishes it on any project, `never` on
+# none. The value can be chosen when a run is queued.
+parameters:
+  - name: publishSarif
+    displayName: Publish the SARIF log as a pipeline artifact
+    type: string
+    default: auto
+    values: [auto, always, never]
+
+trigger:
+  branches:
+    include: [main]
+
+# Pull request builds come from the Build validation policy, not from a `pr:` trigger
+# (Azure Repos ignores `pr:`).
+
+pool:
+  vmImage: ubuntu-24.04
+
+variables:
+  # Exact versions, and the SHA-256 of each download (linux amd64). The release PR moves the
+  # ArkWarden Scan pin to each new release.
+  ARKWARDEN_SCAN_VERSION: "0.0.0" # x-release-please-version
+  TERRAFORM_VERSION: "1.17.3"
+  TERRAFORM_SHA256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
+  TFLINT_VERSION: "0.66.0"
+  TFLINT_SHA256: "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
+  TRIVY_VERSION: "0.76.2"
+  TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+  # Checkov's version and its dependencies' hashes are in the requirements file ArkWarden Scan
+  # ships. uv installs them, into a venv on the Python that file is resolved for.
+  UV_VERSION: "0.13.14"
+  UV_SHA256: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+  CHECKOV_PYTHON_VERSION: "3.13.18"
+  # Opt-in Blastmap stage (the end of this file).
+  # BLASTMAP_VERSION: "0.2.1"
+  # BLASTMAP_SHA256: "df26b0830f9d571acf2fc3ccdb5e2cf5a64585b4e153c77d75d557d2a14089c8"
+
+stages:
+  - stage: scan
+    jobs:
+      - job: gate
+        steps:
+          - checkout: self
+            persistCredentials: false
+            fetchDepth: 1
+
+          - task: NodeTool@0
+            inputs:
+              versionSpec: "24.x"
+
+          # For `publishSarif: auto`: the project's visibility, read from the repository (its
+          # project's `visibility`) with the job token, before anything else runs. `private` and
+          # `organization` are private; anything else, a failed read included, is public. The
+          # variable is read-only, so no later step can change it. This step never fails the job.
+          - ${{ if eq(parameters.publishSarif, 'auto') }}:
+              - script: |
+                  set -o pipefail
+                  visibility="$(curl -sSf --max-time 30 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN:-}" \
+                    "${SYSTEM_COLLECTIONURI%/}/${SYSTEM_TEAMPROJECTID}/_apis/git/repositories/${BUILD_REPOSITORY_ID}?api-version=7.1" \
+                    | node -e 'let s = ""; process.stdin.on("data", (d) => { s += d; }).on("end", () => { try { const v = JSON.parse(s).project.visibility; if (typeof v === "string") process.stdout.write(v); } catch {} });')" \
+                    || visibility=""
+                  case "$visibility" in
+                    private | organization) private=true ;;
+                    public) private=false ;;
+                    *) private=false visibility=unknown ;;
+                  esac
+                  echo "Project visibility: $visibility. The SARIF log is published: $private."
+                  echo "##vso[task.setvariable variable=ARKWARDEN_PROJECT_PRIVATE;isreadonly=true]$private"
+                displayName: Read the project's visibility
+                env:
+                  SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+          - script: |
+              set -euo pipefail
+              bin="$(Agent.TempDirectory)/bin"
+              mkdir -p "$bin"
+              cd "$(Agent.TempDirectory)"
+              curl -sSfLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+              echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum --check --strict
+              unzip -q terraform.zip terraform -d "$bin"
+              curl -sSfLo tflint.zip "https://github.com/terraform-linters/tflint/releases/download/v${TFLINT_VERSION}/tflint_linux_amd64.zip"
+              echo "${TFLINT_SHA256}  tflint.zip" | sha256sum --check --strict
+              unzip -q tflint.zip tflint -d "$bin"
+              curl -sSfLo trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+              echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum --check --strict
+              tar -xzf trivy.tar.gz -C "$bin" trivy
+              npm install --global --ignore-scripts "@arkwarden/scan@${ARKWARDEN_SCAN_VERSION}"
+              # Checkov from the requirements file in the package just installed, so it is the
+              # Checkov of that ArkWarden Scan release: every dependency pinned by sha256,
+              # installed as the complete set it is (--no-deps; the file's header says why).
+              curl -sSfLo uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+              echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
+              tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+              venv="$(Agent.TempDirectory)/checkov"
+              UV_PYTHON_INSTALL_DIR="$(Agent.TempDirectory)/python" ./uv venv --quiet --no-cache --managed-python --python "${CHECKOV_PYTHON_VERSION}" "$venv"
+              ./uv pip install --quiet --no-cache --require-hashes --no-deps --python "$venv/bin/python" \
+                -r "$(npm root -g)/@arkwarden/scan/docker/checkov-requirements.txt"
+              ln -s "$venv/bin/checkov" "$bin/checkov"
+              echo "##vso[task.prependpath]$bin"
+            displayName: Install the scanners and ArkWarden Scan
+
+          # Optional: secret detection with Betterleaks v2 (MIT). Uncomment to install it.
+          # - script: |
+          #     set -euo pipefail
+          #     v=2.0.0-rc.1
+          #     cd "$(Agent.TempDirectory)"
+          #     curl -sSfLo betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${v}/betterleaks_${v}_linux_x64.tar.gz"
+          #     echo "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404  betterleaks.tar.gz" | sha256sum --check --strict
+          #     tar -xzf betterleaks.tar.gz -C "$(Agent.TempDirectory)/bin" betterleaks
+          #   displayName: Install Betterleaks
+
+          # --trust-tree: run `terraform init` and `validate` on the checkout (they load the
+          # providers it names) and let the scanners read the tree's own config. It gives a pull
+          # request nothing it lacks already: its build runs the pull request's own copy of this
+          # file (docs/azure-devops.md, "Who controls the pipeline").
+          - script: >
+              arkwarden-scan "$(Build.SourcesDirectory)"
+              --trust-tree
+              --sarif "$(Build.ArtifactStagingDirectory)/arkwarden-scan.sarif"
+              --report-to azure-devops
+            displayName: ArkWarden Scan findings gate
+            name: arkwarden
+            env:
+              # The job token, mapped explicitly so it is visible here. Used only to report to the
+              # pull request; the scanners never see it.
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+          # `CodeAnalysisLogs` is the artifact name the SARIF SAST Scans Tab extension reads.
+          # Published only as `publishSarif` says (the top of this file): never unconditionally.
+          - task: PublishPipelineArtifact@1
+            displayName: Publish the SARIF log
+            condition: >-
+              and(succeededOrFailed(), or(eq('${{ parameters.publishSarif }}', 'always'),
+              and(eq('${{ parameters.publishSarif }}', 'auto'),
+              eq(variables['ARKWARDEN_PROJECT_PRIVATE'], 'true'))))
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/arkwarden-scan.sarif
+              artifact: CodeAnalysisLogs
+
+  # OPT-IN: draw the scan as an ArkWarden Blastmap, one standalone HTML file that places each
+  # finding on your architecture and traces how it spreads. Needs an architecture file in the
+  # repository (blastmap.arch.json below; see the Blastmap docs for the format). Uncomment this
+  # stage and the two BLASTMAP_* variables above. It runs no scanner, holds no token and needs no
+  # network beyond the one pinned download.
+  #
+  # The map names every finding, its file and its component. On a public project anyone who can
+  # read the run can download the artifact, so keep this stage to private projects. It reads the
+  # `CodeAnalysisLogs` artifact, which the scan publishes only as `publishSarif` says.
+  #
+  # Blastmap reads ArkWarden's SARIF per scanner from the release after 0.2.1; 0.2.1 reads it as
+  # one tool.
+  # - stage: blastmap
+  #   dependsOn: scan
+  #   condition: succeededOrFailed()
+  #   jobs:
+  #     - job: map
+  #       steps:
+  #         - checkout: self
+  #           persistCredentials: false
+  #           fetchDepth: 1
+  #
+  #         - task: NodeTool@0
+  #           inputs:
+  #             versionSpec: "24.x"
+  #
+  #         - task: DownloadPipelineArtifact@2
+  #           inputs:
+  #             buildType: current
+  #             artifact: CodeAnalysisLogs
+  #             path: $(Agent.TempDirectory)/sarif
+  #
+  #         - script: |
+  #             set -euo pipefail
+  #             cd "$(Agent.TempDirectory)"
+  #             curl -sSfLo arkwarden-blastmap.mjs "https://github.com/arkwarden-io/arkwarden-blastmap/releases/download/v${BLASTMAP_VERSION}/arkwarden-blastmap.mjs"
+  #             echo "${BLASTMAP_SHA256}  arkwarden-blastmap.mjs" | sha256sum --check --strict
+  #             out="$(Build.ArtifactStagingDirectory)/blastmap"
+  #             mkdir -p "$out"
+  #             node arkwarden-blastmap.mjs import "$(Build.SourcesDirectory)/blastmap.arch.json" sarif/arkwarden-scan.sarif \
+  #               --source "$(Build.SourcesDirectory)" -o "$out/blastmap.blast.json"
+  #             node arkwarden-blastmap.mjs build "$out/blastmap.blast.json" -o "$out/blastmap.html"
+  #           displayName: Draw the Blastmap
+  #
+  #         - task: PublishPipelineArtifact@1
+  #           inputs:
+  #             targetPath: $(Build.ArtifactStagingDirectory)/blastmap
+  #             artifact: blastmap

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "./dist",
+    // emit dist/index.js and dist/index.d.ts, not dist/src/...
+    "rootDir": "./src",
+    // No source or declaration maps: they would point at ../src/*.ts, which is
+    // not in the published `files`, so every map in the tarball would dangle.
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

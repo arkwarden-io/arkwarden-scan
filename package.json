@@ -1,0 +1,68 @@
+{
+  "name": "@arkwarden/scan",
+  "version": "0.0.0",
+  "description": "Deterministic, model-free infrastructure-as-code scanner: Terraform fmt and validate, TFLint, Trivy, Checkov, native rules and secret detection behind one CLI, library and GitHub Action.",
+  "keywords": [
+    "checkov",
+    "iac",
+    "scanner",
+    "security",
+    "terraform",
+    "tflint",
+    "trivy"
+  ],
+  "homepage": "https://github.com/arkwarden-io/arkwarden-scan#readme",
+  "bugs": {
+    "url": "https://github.com/arkwarden-io/arkwarden-scan/issues"
+  },
+  "license": "AGPL-3.0-or-later",
+  "author": "Gabriel Ignat",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arkwarden-io/arkwarden-scan.git"
+  },
+  "files": [
+    "dist/",
+    "docker/checkov-requirements.txt",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist coverage",
+    "format": "biome format --write .",
+    "knip": "knip",
+    "lint": "biome check .",
+    "lint:ci": "biome ci .",
+    "lint:fix": "biome check --write .",
+    "lint:rules": "biome lint .",
+    "lock": "pnpm install --no-frozen-lockfile",
+    "test": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:run": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "^24.19.4",
+    "@vitest/coverage-v8": "^5.1.2",
+    "knip": "~6.51.1",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24",
+    "pnpm": ">=11"
+  },
+  "packageManager": "pnpm@11.22.0"
+}
