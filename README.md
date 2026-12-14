@@ -181,9 +181,16 @@ if (run.verdict !== "pass") process.stderr.write(renderMarkdown(run, { details: 
 ```
 
 Each name is documented where it is declared, in `src/index.ts`. Importing the
-library installs no logger: the scanner logs through `@arkwarden/core`'s logger,
-so install yours with its `setLogger` to see the output (only warnings and
-errors reach stderr otherwise).
+library installs nothing process-wide: no logger and no sandbox host. The
+scanner logs through `@arkwarden/core`'s logger, so install yours with its
+`setLogger` to see the output (only warnings and errors reach stderr
+otherwise). Terraform and the scanners run in `@arkwarden/sandbox`, which keeps
+one host per process, so bind it once before the first scan: call
+`installScanSandbox()` if nothing else in your process does, or, if you bind a
+host of your own, build it from `createScanSandboxHost(extra)` (your credential
+variables, secret directories, sealed and hidden paths are appended to the
+scanner's) and pass it to `setSandboxHost`. The `arkwarden-scan` command and
+the Action bind it themselves.
 
 `@arkwarden/core` and `@arkwarden/sandbox` are peer dependencies, so the
 scanner shares one copy of each with your own code (the logger and the sandbox

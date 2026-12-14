@@ -35,15 +35,5 @@ export const CONFIG_FILE_YAML = `.${PRODUCT_SLUG}.yaml`;
 export const CONFIG_FILE_JSON = `.${PRODUCT_SLUG}.json`;
 /** Committed baseline of accepted pre-existing findings. */
 export const BASELINE_FILE = `.${PRODUCT_SLUG}.baseline.json`;
-/** Repo-committed reviewer learnings file seeded by the server. */
-export const LEARNINGS_FILE = `${PRODUCT_SLUG}-learnings.md`;
-/** Rolling PR summary snapshot file. */
-export const SUMMARY_FILE = `${PRODUCT_SLUG}-summary.md`;
-/** Signed evidence bundle. */
-export const EVIDENCE_FILE = `${PRODUCT_SLUG}-evidence.json`;
 /** SARIF report. */
 export const SARIF_FILE = `${PRODUCT_SLUG}.sarif`;
-/** CycloneDX VEX document. */
-export const VEX_FILE = `${PRODUCT_SLUG}-vex.cdx.json`;
-/** OSCAL Assessment Results document. */
-export const OSCAL_FILE = `${PRODUCT_SLUG}-oscal.json`;

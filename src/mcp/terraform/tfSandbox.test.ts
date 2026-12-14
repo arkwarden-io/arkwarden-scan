@@ -57,8 +57,10 @@ class FakeProc extends EventEmitter {
   kill = vi.fn(() => true);
 }
 
-async function load() {
+async function load(extra?: import("#src/mcp/sandboxHost").ScanSandboxHostExtra) {
   vi.resetModules();
+  // the host the command binds at start-up, on the freshly loaded sandbox
+  (await import("#src/mcp/sandboxHost")).installScanSandbox(extra);
   const network = await import("@arkwarden/sandbox/network");
   const subprocess = await import("#src/mcp/terraform/subprocess");
   const sandbox = await import("#src/mcp/terraform/tfSandbox");
@@ -179,7 +181,7 @@ describe("terraform init in CI", () => {
     await network.resetShellNetwork();
   });
 
-  it("gives it none of the federation variables, even ones the workflow allow-listed, and hides the token file", async () => {
+  it("gives it none of the credential variables an embedding host names, even ones the workflow allow-listed, and hides the file a pointer names", async () => {
     const names = [
       "ANTHROPIC_FEDERATION_RULE_ID",
       "ANTHROPIC_ORGANIZATION_ID",
@@ -195,7 +197,12 @@ describe("terraform init in CI", () => {
     setEnvAllowlist(names.join("\n"));
     try {
       probes({ unshare: 0, netns: 0 });
-      const { network, subprocess } = await load();
+      const { network, subprocess } = await load({
+        credentialEnv: {
+          names: names.filter((name) => !name.endsWith("_FILE")),
+          pointers: ["ANTHROPIC_IDENTITY_TOKEN_FILE"],
+        },
+      });
       finishNext("ok");
       await subprocess.runTfAsync(["init"], "/work/repo");
       const { env, args } = spawned();

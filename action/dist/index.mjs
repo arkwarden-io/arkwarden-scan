@@ -23921,18 +23921,8 @@ const CONFIG_FILE_YAML = `.${PRODUCT_SLUG}.yaml`;
 const CONFIG_FILE_JSON = `.${PRODUCT_SLUG}.json`;
 /** Committed baseline of accepted pre-existing findings. */
 const BASELINE_FILE = `.${PRODUCT_SLUG}.baseline.json`;
-/** Repo-committed reviewer learnings file seeded by the server. */
-const LEARNINGS_FILE = `${PRODUCT_SLUG}-learnings.md`;
-/** Rolling PR summary snapshot file. */
-const SUMMARY_FILE = `${PRODUCT_SLUG}-summary.md`;
-/** Signed evidence bundle. */
-const EVIDENCE_FILE = `${PRODUCT_SLUG}-evidence.json`;
 /** SARIF report. */
 const SARIF_FILE = `${PRODUCT_SLUG}.sarif`;
-/** CycloneDX VEX document. */
-const VEX_FILE = `${PRODUCT_SLUG}-vex.cdx.json`;
-/** OSCAL Assessment Results document. */
-const OSCAL_FILE = `${PRODUCT_SLUG}-oscal.json`;
 // src/utils/redact.ts
 /**
 * Secret redaction for every log sink.
@@ -35110,360 +35100,6 @@ function shellEnv(mode) {
 	const hostNames = new Set(host.names.map((name) => name.toUpperCase()));
 	return Object.fromEntries(Object.entries(resolveEnv(mode)).filter(([name]) => !isPublishCredentialName(name) && !isCredentialPointerName(name) && !hostNames.has(name.toUpperCase())));
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.2/node_modules/@arkwarden/sandbox/dist/allowList.js
-/**
-* The syntax of a network allow-list: what an entry may be, how a written list is read, and the
-* policy a sandboxed command's network follows. Pure, with no imports, so a host's
-* configuration reader and its documentation can use it without starting anything. Which hosts
-* a product allows by default, and where its users write their own, stay with the product; the
-* mechanism that enforces a policy is `network.ts` and `egressProxy.ts`.
-*/
-const LABEL = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
-new RegExp(`^(\\*\\.)?${LABEL}(\\.${LABEL})+$`);
-// src/mcp/shellNetworkPolicy.ts
-/**
-* the registries the shell reaches by default: the Python wheel host and the Terraform / OpenTofu
-* registries. `registry.npmjs.org` is not one, nor is its alias `registry.yarnpkg.com` (`yarn publish`
-* uses it): a repo that installs from npm or yarn adds the one it needs. `pypi.org` is not one either
-* (see `WITHHELD_SHELL_NETWORK_HOSTS`).
-*/
-const NON_GITHUB_SHELL_NETWORK_HOSTS = [
-	"files.pythonhosted.org",
-	"registry.terraform.io",
-	"releases.hashicorp.com",
-	"registry.opentofu.org"
-];
-/**
-* the GitHub hosts of the defaults: the shell gets all of them, the engine's Terraform only what
-* its tree names. They are the read-only download hosts. `github.com` is not one (`git push`
-* and the web write endpoints take any token the attacker supplies), nor is `api.github.com`
-* (comments, issues, gists): see `WITHHELD_SHELL_NETWORK_HOSTS` and `shell_network_allow`.
-*/
-const GITHUB_SHELL_NETWORK_HOSTS = [
-	"codeload.github.com",
-	"objects.githubusercontent.com",
-	"release-assets.githubusercontent.com"
-];
-/**
-* Hosts that are NOT in the defaults because text injected into the agent could steer the shell to
-* write to them with a token the attacker supplies: `github.com` (`git push` of the checkout) and
-* `pypi.org` (a package publish). A workflow puts one back with the `shell_network_restore` action
-* input; `.arkwarden.yml` cannot, so an entry naming one in `shell_network_allow` is ignored.
-*/
-const WITHHELD_SHELL_NETWORK_HOSTS = ["github.com", "pypi.org"];
-/**
-* Hosts the shell may reach with no configuration: what the package managers and
-* Terraform / OpenTofu need to install and `init`. Exact hostnames, or `*.host`
-* for every subdomain of host.
-*
-*  - npm and yarn: neither registry is a default. `registry.npmjs.org` takes
-*    publishes with any token, and `registry.yarnpkg.com` is the same registry under
-*    another name; a repo that installs with npm, yarn or pnpm, or has corepack
-*    fetch pnpm, adds the host with `shell_network_allow`.
-*  - pip: the file host its wheels come from. The index, `pypi.org`, is withheld
-*    (`WITHHELD_SHELL_NETWORK_HOSTS`), so a `pip install` needs the workflow's `shell_network_restore`.
-*  - Terraform / OpenTofu: service discovery and the provider listing
-*    (`registry.*`) and the HashiCorp provider binaries (`releases.hashicorp.com`).
-*  - GitHub (`GITHUB_SHELL_NETWORK_HOSTS`): the archive and release-asset download hosts, for
-*    what the shell's own tools fetch. `github.com` (a `git push` goes there) and `api.github.com`
-*    are NOT defaults: `github.com` comes back only with the workflow's `shell_network_restore`,
-*    the REST API with `shell_network_allow`. `terraform init` still reaches `github.com` where
-*    the tree's own module sources and providers name it (`terraform/egressHosts.ts`).
-*
-* Every one of these is read-only to an unauthenticated client, and the shell's
-* environment carries no GitHub or registry token (`shellEnv`). That limits what
-* the allow-list can be used for; it does NOT make the hosts incapable of taking
-* data. An allow-list limits destinations, not what is done at them: an
-* authenticated upload to an allowed service (a `git push`, a PyPI publish, or
-* an opted-in GitHub API write or `npm` publish) would still go through with a token the agent
-* obtained, so the shell is never given one.
-*
-* THE ENGINE'S TERRAFORM DOES NOT GET THE GITHUB HOSTS BY DEFAULT. `init` and
-* `plan` run `*.tf` the agent wrote, with the cloud credentials of a plan in the
-* environment, and a token the attacker supplies (carried in injected issue or
-* PR text) needs no token from the shell to write to `api.github.com`. So `init` gets
-* only the GitHub hosts the tree's own `module` sources and providers name (see
-* `terraform/egressHosts.ts`), and never `api.github.com`, and `plan` gets no GitHub
-* host at all; a host the repo itself lists in `shell_network_allow` stays allowed for
-* the shell and for `init`.
-*
-* A host that accepts anonymous writes (a paste site, a public bucket) is never
-* a default. Neither is the Go module proxy (`proxy.golang.org`,
-* `sum.golang.org`): it fetches ANY module path from ANY origin on a client's
-* behalf, so a module path can carry data out to a server the repo does not
-* control. A repo that runs Go or Terratest adds those two hosts itself, with
-* `shell_network_allow`.
-*/
-const DEFAULT_SHELL_NETWORK_HOSTS = [...NON_GITHUB_SHELL_NETWORK_HOSTS, ...GITHUB_SHELL_NETWORK_HOSTS];
-/** the allow-list as it is until a run configures it: the defaults only. */
-function defaultShellNetworkPolicy() {
-	return {
-		mode: "allowlist",
-		hosts: [...DEFAULT_SHELL_NETWORK_HOSTS],
-		extra: []
-	};
-}
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/env.js
-/**
-* A directory path held in `envVar`, or undefined when unset. Unlike
-* {@link readEnv} this does NOT trim: a path may legitimately end in a space on
-* POSIX, and the value is produced by the host, not by a user typing into YAML.
-*/
-function readEnvDir(envVar) {
-	return process.env[envVar] || void 0;
-}
-/**
-* A directory path held in `envVar`, throwing when it isn't set — the single
-* home for the guard that call sites otherwise re-implement with drifting
-* messages.
-*
-* `context` names the caller (typically a tool name) and `hint` is the
-* host-specific tail of the message, e.g.
-* `requireEnvDir("ARKWARDEN_TEMP_DIR", { context: "checkout_pr", hint: "must run in arkwarden action context" })`
-* ⇒ `"ARKWARDEN_TEMP_DIR not set - checkout_pr must run in arkwarden action context"`.
-*/
-function requireEnvDir(envVar, options) {
-	const dir = readEnvDir(envVar);
-	if (!dir) {
-		const context = options?.context;
-		const hint = options?.hint;
-		throw new Error(context && hint ? `${envVar} not set - ${context} ${hint}` : `${envVar} not set`);
-	}
-	return dir;
-}
-// src/utils/env.ts
-/**
-* Typed accessors for process env.
-*
-* Provider API-key names live in `@arkwarden/models/catalog`; the Cloud
-* host/allowlist in `cloudFetchCore.ts`.
-*/
-/** The action's shared temp dir env var, created by `createTempDirectory()` in setup.ts. */
-const TEMP_DIR_ENV = `${ENV_PREFIX}TEMP_DIR`;
-/** The action's shared temp dir, or undefined outside an ArkWarden action run. */
-function readTempDir() {
-	return readEnvDir(TEMP_DIR_ENV);
-}
-/**
-* The action's shared temp dir, throwing when it isn't set. Pass `context` (a
-* tool name) to keep the "must run in arkwarden action context" hint the
-* checkout/commit tools surface.
-*/
-function getTempDir(context) {
-	return requireEnvDir(TEMP_DIR_ENV, {
-		context,
-		hint: `must run in ${PRODUCT_SLUG} action context`
-	});
-}
-// src/utils/federationEnvNames.ts
-/**
-* The environment variables Claude Code reads to authenticate with Anthropic's workload
-* identity federation: it swaps a CI job's OIDC token (read from a file) for a short-lived
-* Anthropic access token, so no `ANTHROPIC_API_KEY` is stored.
-* https://platform.claude.com/docs/en/manage-claude/wif-reference
-*
-* Names only, with no imports: the sandbox's credential lists (`sandboxHost.ts`), the plan
-* env filter, the read denies, the credential detection and the session that mints the token
-* all name these variables. What the run makes of them is `utils/agent/federationEnv.ts`.
-*/
-const FEDERATION_RULE_ID_ENV = "ANTHROPIC_FEDERATION_RULE_ID";
-const FEDERATION_ORGANIZATION_ID_ENV = "ANTHROPIC_ORGANIZATION_ID";
-/** Names the file Claude Code re-reads on every token exchange. A pointer to a credential. */
-const FEDERATION_TOKEN_FILE_ENV = "ANTHROPIC_IDENTITY_TOKEN_FILE";
-/** Every federation variable: none of them belongs in the environment of a tool the agent drives. */
-const FEDERATION_ENV_NAMES = [
-	FEDERATION_RULE_ID_ENV,
-	FEDERATION_ORGANIZATION_ID_ENV,
-	FEDERATION_TOKEN_FILE_ENV,
-	"ANTHROPIC_SERVICE_ACCOUNT_ID",
-	"ANTHROPIC_WORKSPACE_ID"
-];
-// src/mcp/sandboxHost.ts
-/**
-* Files in the run's temp dir that carry the product prefix but are the agent's to edit, or
-* outputs of the run: every other `<slug>-*` file there is a harness asset.
-*/
-const AGENT_OWNED_FILES = /* @__PURE__ */ new Set([
-	LEARNINGS_FILE,
-	SUMMARY_FILE,
-	EVIDENCE_FILE,
-	VEX_FILE,
-	OSCAL_FILE
-]);
-const realFs = { readdir: (path) => readdirSync(path, { withFileTypes: true }) };
-/**
-* The harness's own files under the run's temp dir: the PreToolUse gate, the Stop hook, the
-* flag settings and write policy (`<slug>-*` in the directory itself), the OpenCode gate
-* plugin (`<slug>-*` in `.config/opencode/plugin`) and the Claude MCP config. Whatever
-* exists when a shell starts; a missing directory yields nothing.
-*/
-function harnessAssets(tempDir, fs = realFs) {
-	const out = [];
-	const addPrefixed = (dir, skip) => {
-		let entries;
-		try {
-			entries = fs.readdir(dir);
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			if (!entry.isFile() || !entry.name.startsWith(`arkwarden-`)) continue;
-			if (skip.has(entry.name)) continue;
-			out.push(join(dir, entry.name));
-		}
-	};
-	addPrefixed(tempDir, AGENT_OWNED_FILES);
-	addPrefixed(join(tempDir, ".config", "opencode", "plugin"), /* @__PURE__ */ new Set());
-	addPrefixed(join(tempDir, ".claude"), /* @__PURE__ */ new Set());
-	try {
-		const mcp = join(tempDir, ".claude", "mcp.json");
-		if (statSync(mcp).isFile()) out.push(mcp);
-	} catch {}
-	return out;
-}
-/** The prefix of the private directory, under the run's temp dir, the git askpass server writes
-*  its scripts into. */
-const ASKPASS_DIR_PREFIX = `${PRODUCT_SLUG}-askpass-`;
-/**
-* The harness's private directories under the run's temp dir (the git askpass server's), whose
-* contents no sandboxed command may see: a script there embeds the port and the live code that
-* fetch an installation token, and the agent runs as the same user, so mode 0700 does not keep
-* it out. Read-only would not help either; `hideCommands` (`@arkwarden/sandbox/seal`) covers each with an empty tmpfs.
-* The engine's own git runs outside the namespace and still finds the scripts.
-*/
-function harnessPrivateDirs(tempDir, fs = realFs) {
-	let entries;
-	try {
-		entries = fs.readdir(tempDir);
-	} catch {
-		return [];
-	}
-	return entries.filter((entry) => entry.isDirectory() && entry.name.startsWith(ASKPASS_DIR_PREFIX)).map((entry) => join(tempDir, entry.name));
-}
-/**
-* The config trees under the agent's HOME (the run's temp dir, see `agentHomeEnv`) that
-* either harness reads config, hooks, plugins, skills or MCP settings from, or installs
-* code into, with the run's full environment. They are sealed whole: sealing the files
-* that exist is not enough, because the shell could create a new one (an opencode plugin,
-* a `.claude/settings.json` with hooks) and the unsandboxed agent would run it.
-*
-*   - `.config/opencode`: opencode.json, `plugin/` (the gate), agents, commands
-*   - `.config/claude`: `XDG_CONFIG_HOME/claude`, which the harness creates for Claude
-*   - `.config/git`: the XDG git config, read by every `git` the agent CLI runs with this HOME
-*   - `.claude`: Claude's user settings, hooks, agents, commands, skills, `mcp.json`
-*     (opencode reads its skills and CLAUDE.md from here too)
-*   - `.opencode`, `.agents`: the skill directories both harnesses auto-scan
-*   - `.local/share/opencode`: opencode's data directory, whose `bin` it executes
-*   - `.cache/opencode`: opencode's cache, whose `node_modules` it imports provider code from
-*
-* Writable allow-list inside them: none. What the agent writes during a run (the learnings,
-* summary and evidence files, see AGENT_OWNED_FILES) sits directly in the temp dir, which
-* is not sealed, and the harnesses write their own session state from OUTSIDE the
-* namespace, which a read-only bind inside it does not touch.
-*/
-const CONFIG_SEAL_DIRS = [
-	[".config", "opencode"],
-	[".config", "claude"],
-	[".config", "git"],
-	[".claude"],
-	[".opencode"],
-	[".agents"],
-	[
-		".local",
-		"share",
-		"opencode"
-	],
-	[".cache", "opencode"]
-];
-/**
-* Files directly under the agent's HOME that are sealed whole, with what to create them
-* holding: Claude's own user config, which can name MCP servers (and so commands to run),
-* and git's user config, whose `core.fsmonitor`, `core.pager` or `alias.*` runs a program in
-* every `git` the agent CLI starts with this HOME.
-*/
-const CONFIG_SEAL_FILES = [{
-	name: ".claude.json",
-	initial: "{}\n"
-}, {
-	name: ".gitconfig",
-	initial: ""
-}];
-/** The config trees and files under `tempDir` to seal. They need not exist yet. */
-function configSealPaths(tempDir) {
-	return [...CONFIG_SEAL_DIRS.map((parts) => join(tempDir, ...parts)), ...CONFIG_SEAL_FILES.map(({ name }) => join(tempDir, name))];
-}
-/**
-* Create the config trees (and the Claude and git user configs, empty) before a shell starts, so each
-* can be sealed even when the harness has not written anything there, then check every one:
-* a real directory (a regular file for the user configs) whose real path is where it
-* should be under the temp dir, never a symlink and never reached through one. Each path
-* is created and checked on its own, so one failure cannot skip the rest. Never replaces
-* anything. Throws when any path is wrong or cannot be created, so the shell is refused
-* rather than started with an agent config tree the command could write: a path that is
-* not sealed is one the unsandboxed agent would run code from. Does nothing when the temp
-* dir itself is missing (there is nothing there to protect).
-*/
-function prepareConfigSeal(tempDir) {
-	let base;
-	try {
-		if (!statSync(tempDir).isDirectory()) return;
-		base = realpathSync(tempDir);
-	} catch {
-		return;
-	}
-	const problems = [];
-	const check = (path, want, create) => {
-		try {
-			create();
-		} catch (err) {
-			if (err.code !== "EEXIST") {
-				problems.push(`${path}: cannot create (${err.message})`);
-				return;
-			}
-		}
-		try {
-			const info = lstatSync(path);
-			const right = want === "dir" ? info.isDirectory() : info.isFile();
-			if (info.isSymbolicLink() || !right) problems.push(`${path}: not a real ${want === "dir" ? "directory" : "file"}`);
-			else if (realpathSync(path) !== join(base, relative(tempDir, path))) problems.push(`${path}: reached through a symlink`);
-		} catch (err) {
-			problems.push(`${path}: ${err.message}`);
-		}
-	};
-	for (const parts of CONFIG_SEAL_DIRS) {
-		const dir = join(tempDir, ...parts);
-		check(dir, "dir", () => mkdirSync(dir, { recursive: true }));
-	}
-	for (const { name, initial } of CONFIG_SEAL_FILES) {
-		const file = join(tempDir, name);
-		check(file, "file", () => writeFileSync(file, initial, { flag: "wx" }));
-	}
-	if (problems.length > 0) throw new Error(`the agent's config cannot be sealed in ${tempDir}: ${problems.join("; ")}`);
-}
-setSandboxHost({
-	label: PRODUCT_SLUG,
-	tempDir: readTempDir,
-	requireTempDir: () => getTempDir(),
-	dataDirs: [`/var/lib/${PRODUCT_SLUG}`],
-	sealedPaths(tempDir) {
-		prepareConfigSeal(tempDir);
-		return [...configSealPaths(tempDir), ...harnessAssets(tempDir)];
-	},
-	hiddenPaths: (tempDir) => harnessPrivateDirs(tempDir),
-	credentialEnv: {
-		names: [
-			...FEDERATION_ENV_NAMES,
-			"ARKWARDEN_GITLAB_TOKEN",
-			"VERTEX_SERVICE_ACCOUNT_JSON"
-		],
-		pointers: [FEDERATION_TOKEN_FILE_ENV]
-	},
-	networkOptOutHint: "Set `shell_network: open` in the repo config to run it with unrestricted network access instead.",
-	egressRefusedMessage: (host, reason) => `» shell network: refused ${displayHost(host)} (${reason}). ${WITHHELD_SHELL_NETWORK_HOSTS.includes(host) ? "If the run needs it, the workflow sets the shell_network_restore input (it cannot come from a file in the checkout)" : `If the run needs it, add the host under shell_network_allow in ${CONFIG_FILE} on the base branch`}`,
-	scopedEgressStartedMessage: (hostCount) => `» shell network: a command that runs the tree's own code gets ${hostCount} allow-listed hosts (GitHub only where its modules and providers name it)`,
-	openNetworkMessage: `» shell network: ${CONFIG_FILE} sets shell_network: open, so the sandboxed shell has unrestricted network access and anything it can read can be sent out of the run`
-});
-configureShellNetwork(defaultShellNetworkPolicy());
 // node_modules/.pnpm/@arkwarden+sandbox@0.3.2/node_modules/@arkwarden/sandbox/dist/pathMatch.js
 /**
 * The path handling that sits around the glob compiler, written once.
@@ -36543,6 +36179,99 @@ function parseModuleInterfaceSites(hcl) {
 		outputs
 	};
 }
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.2/node_modules/@arkwarden/sandbox/dist/allowList.js
+/**
+* The syntax of a network allow-list: what an entry may be, how a written list is read, and the
+* policy a sandboxed command's network follows. Pure, with no imports, so a host's
+* configuration reader and its documentation can use it without starting anything. Which hosts
+* a product allows by default, and where its users write their own, stay with the product; the
+* mechanism that enforces a policy is `network.ts` and `egressProxy.ts`.
+*/
+const LABEL = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+new RegExp(`^(\\*\\.)?${LABEL}(\\.${LABEL})+$`);
+// src/mcp/shellNetworkPolicy.ts
+/**
+* the registries the shell reaches by default: the Python wheel host and the Terraform / OpenTofu
+* registries. `registry.npmjs.org` is not one, nor is its alias `registry.yarnpkg.com` (`yarn publish`
+* uses it): a repo that installs from npm or yarn adds the one it needs. `pypi.org` is not one either
+* (see `WITHHELD_SHELL_NETWORK_HOSTS`).
+*/
+const NON_GITHUB_SHELL_NETWORK_HOSTS = [
+	"files.pythonhosted.org",
+	"registry.terraform.io",
+	"releases.hashicorp.com",
+	"registry.opentofu.org"
+];
+/**
+* the GitHub hosts of the defaults: the shell gets all of them, the engine's Terraform only what
+* its tree names. They are the read-only download hosts. `github.com` is not one (`git push`
+* and the web write endpoints take any token the attacker supplies), nor is `api.github.com`
+* (comments, issues, gists): see `WITHHELD_SHELL_NETWORK_HOSTS` and `shell_network_allow`.
+*/
+const GITHUB_SHELL_NETWORK_HOSTS = [
+	"codeload.github.com",
+	"objects.githubusercontent.com",
+	"release-assets.githubusercontent.com"
+];
+/**
+* Hosts that are NOT in the defaults because text injected into the agent could steer the shell to
+* write to them with a token the attacker supplies: `github.com` (`git push` of the checkout) and
+* `pypi.org` (a package publish). A workflow puts one back with the `shell_network_restore` action
+* input; `.arkwarden.yml` cannot, so an entry naming one in `shell_network_allow` is ignored.
+*/
+const WITHHELD_SHELL_NETWORK_HOSTS = ["github.com", "pypi.org"];
+/**
+* Hosts the shell may reach with no configuration: what the package managers and
+* Terraform / OpenTofu need to install and `init`. Exact hostnames, or `*.host`
+* for every subdomain of host.
+*
+*  - npm and yarn: neither registry is a default. `registry.npmjs.org` takes
+*    publishes with any token, and `registry.yarnpkg.com` is the same registry under
+*    another name; a repo that installs with npm, yarn or pnpm, or has corepack
+*    fetch pnpm, adds the host with `shell_network_allow`.
+*  - pip: the file host its wheels come from. The index, `pypi.org`, is withheld
+*    (`WITHHELD_SHELL_NETWORK_HOSTS`), so a `pip install` needs the workflow's `shell_network_restore`.
+*  - Terraform / OpenTofu: service discovery and the provider listing
+*    (`registry.*`) and the HashiCorp provider binaries (`releases.hashicorp.com`).
+*  - GitHub (`GITHUB_SHELL_NETWORK_HOSTS`): the archive and release-asset download hosts, for
+*    what the shell's own tools fetch. `github.com` (a `git push` goes there) and `api.github.com`
+*    are NOT defaults: `github.com` comes back only with the workflow's `shell_network_restore`,
+*    the REST API with `shell_network_allow`. `terraform init` still reaches `github.com` where
+*    the tree's own module sources and providers name it (`terraform/egressHosts.ts`).
+*
+* Every one of these is read-only to an unauthenticated client, and the shell's
+* environment carries no GitHub or registry token (`shellEnv`). That limits what
+* the allow-list can be used for; it does NOT make the hosts incapable of taking
+* data. An allow-list limits destinations, not what is done at them: an
+* authenticated upload to an allowed service (a `git push`, a PyPI publish, or
+* an opted-in GitHub API write or `npm` publish) would still go through with a token the agent
+* obtained, so the shell is never given one.
+*
+* THE ENGINE'S TERRAFORM DOES NOT GET THE GITHUB HOSTS BY DEFAULT. `init` and
+* `plan` run `*.tf` the agent wrote, with the cloud credentials of a plan in the
+* environment, and a token the attacker supplies (carried in injected issue or
+* PR text) needs no token from the shell to write to `api.github.com`. So `init` gets
+* only the GitHub hosts the tree's own `module` sources and providers name (see
+* `terraform/egressHosts.ts`), and never `api.github.com`, and `plan` gets no GitHub
+* host at all; a host the repo itself lists in `shell_network_allow` stays allowed for
+* the shell and for `init`.
+*
+* A host that accepts anonymous writes (a paste site, a public bucket) is never
+* a default. Neither is the Go module proxy (`proxy.golang.org`,
+* `sum.golang.org`): it fetches ANY module path from ANY origin on a client's
+* behalf, so a module path can carry data out to a server the repo does not
+* control. A repo that runs Go or Terratest adds those two hosts itself, with
+* `shell_network_allow`.
+*/
+const DEFAULT_SHELL_NETWORK_HOSTS = [...NON_GITHUB_SHELL_NETWORK_HOSTS, ...GITHUB_SHELL_NETWORK_HOSTS];
+/** the allow-list as it is until a run configures it: the defaults only. */
+function defaultShellNetworkPolicy() {
+	return {
+		mode: "allowlist",
+		hosts: [...DEFAULT_SHELL_NETWORK_HOSTS],
+		extra: []
+	};
+}
 // src/mcp/treeSnapshot.ts
 const fsIo = {
 	walk: walkFilesBySuffixDetailed,
@@ -37000,6 +36729,58 @@ function egressEnvFor(tool, directive, extraHosts = []) {
 		NO_PROXY: allowed,
 		no_proxy: allowed
 	};
+}
+// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/env.js
+/**
+* A directory path held in `envVar`, or undefined when unset. Unlike
+* {@link readEnv} this does NOT trim: a path may legitimately end in a space on
+* POSIX, and the value is produced by the host, not by a user typing into YAML.
+*/
+function readEnvDir(envVar) {
+	return process.env[envVar] || void 0;
+}
+/**
+* A directory path held in `envVar`, throwing when it isn't set — the single
+* home for the guard that call sites otherwise re-implement with drifting
+* messages.
+*
+* `context` names the caller (typically a tool name) and `hint` is the
+* host-specific tail of the message, e.g.
+* `requireEnvDir("ARKWARDEN_TEMP_DIR", { context: "checkout_pr", hint: "must run in arkwarden action context" })`
+* ⇒ `"ARKWARDEN_TEMP_DIR not set - checkout_pr must run in arkwarden action context"`.
+*/
+function requireEnvDir(envVar, options) {
+	const dir = readEnvDir(envVar);
+	if (!dir) {
+		const context = options?.context;
+		const hint = options?.hint;
+		throw new Error(context && hint ? `${envVar} not set - ${context} ${hint}` : `${envVar} not set`);
+	}
+	return dir;
+}
+// src/utils/env.ts
+/**
+* Typed accessors for process env.
+*
+* Provider API-key names live in `@arkwarden/models/catalog`; the Cloud
+* host/allowlist in `cloudFetchCore.ts`.
+*/
+/** The action's shared temp dir env var, created by `createTempDirectory()` in setup.ts. */
+const TEMP_DIR_ENV = `${ENV_PREFIX}TEMP_DIR`;
+/** The action's shared temp dir, or undefined outside an ArkWarden action run. */
+function readTempDir() {
+	return readEnvDir(TEMP_DIR_ENV);
+}
+/**
+* The action's shared temp dir, throwing when it isn't set. Pass `context` (a
+* tool name) to keep the "must run in arkwarden action context" hint the
+* checkout/commit tools surface.
+*/
+function getTempDir(context) {
+	return requireEnvDir(TEMP_DIR_ENV, {
+		context,
+		hint: `must run in ${PRODUCT_SLUG} action context`
+	});
 }
 // src/mcp/workspaceTool.ts
 /**
@@ -86243,9 +86024,43 @@ async function runAction(deps) {
 	wf.info(`failing the step: the gate is ${verdict} and fail-on is ${inputs.failOn}`);
 	return 1;
 }
+// src/mcp/sandboxHost.ts
+/**
+* This scanner's part of the sandbox, with `extra` added (see the header). Builds a host and
+* binds nothing: pass it to `setSandboxHost` once, or call {@link installScanSandbox}.
+*/
+function createScanSandboxHost(extra = {}) {
+	const { sealedPaths, hiddenPaths } = extra;
+	return {
+		label: PRODUCT_SLUG,
+		tempDir: readTempDir,
+		requireTempDir: () => getTempDir(),
+		dataDirs: [`/var/lib/${PRODUCT_SLUG}`, ...extra.dataDirs ?? []],
+		...sealedPaths ? { sealedPaths: (tempDir) => sealedPaths(tempDir) } : {},
+		...hiddenPaths ? { hiddenPaths: (tempDir) => hiddenPaths(tempDir) } : {},
+		credentialEnv: {
+			names: ["ARKWARDEN_GITLAB_TOKEN", ...extra.credentialEnv?.names ?? []],
+			pointers: [...extra.credentialEnv?.pointers ?? []]
+		},
+		networkOptOutHint: "Set `shell_network: open` in the repo config to run it with unrestricted network access instead.",
+		egressRefusedMessage: (host, reason) => `» shell network: refused ${displayHost(host)} (${reason}). ${WITHHELD_SHELL_NETWORK_HOSTS.includes(host) ? "If the run needs it, the workflow sets the shell_network_restore input (it cannot come from a file in the checkout)" : `If the run needs it, add the host under shell_network_allow in ${CONFIG_FILE} on the base branch`}`,
+		scopedEgressStartedMessage: (hostCount) => `» shell network: a command that runs the tree's own code gets ${hostCount} allow-listed hosts (GitHub only where its modules and providers name it)`,
+		openNetworkMessage: `» shell network: ${CONFIG_FILE} sets shell_network: open, so the sandboxed shell has unrestricted network access and anything it can read can be sent out of the run`
+	};
+}
+/**
+* Bind this scanner's sandbox host and its shell network defaults to the process, once, before
+* any sandboxed command. The command line and the Action call it at start-up. A second call
+* with a different `extra` throws (the sandbox keeps one host per process).
+*/
+function installScanSandbox(extra = {}) {
+	setSandboxHost(createScanSandboxHost(extra));
+	configureShellNetwork(defaultShellNetworkPolicy());
+}
 // src/action/main.ts
 /** The Action's entry point, bundled into `action/dist/index.mjs`. */
 installScanLogger();
+installScanSandbox();
 const actionRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 process.exitCode = await runAction({
 	env: liveEnv(),

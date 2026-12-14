@@ -15,10 +15,15 @@
  * if (run.verdict !== "pass") process.stderr.write(renderMarkdown(run, { details: true }));
  * ```
  *
- * Importing it installs no logger. The scanner logs through `@arkwarden/core`'s
- * logger: install one with that package's `setLogger` to see its output (it
- * receives the text as the scanner wrote it; redacting it is its job). With
- * none, only warnings and errors are written, to stderr.
+ * Importing it installs no logger and binds no sandbox host. The scanner logs
+ * through `@arkwarden/core`'s logger: install one with that package's `setLogger`
+ * to see its output (it receives the text as the scanner wrote it; redacting it
+ * is its job). With none, only warnings and errors are written, to stderr.
+ *
+ * Terraform and the scanners run in `@arkwarden/sandbox`, which keeps one host per
+ * process. A process with no host of its own calls {@link installScanSandbox} once
+ * before the first scan; one that binds its own builds it from
+ * {@link createScanSandboxHost}, so the scanner's part is not lost.
  */
 
 import {
@@ -44,6 +49,11 @@ import {
   renderMarkdown as renderMarkdownOf,
   verdictLine as verdictLineOf,
 } from "#src/gate/report";
+import {
+  createScanSandboxHost as createSandboxHost,
+  installScanSandbox as installSandbox,
+  type ScanSandboxHostExtra as ScanSandboxHostExtraShape,
+} from "#src/mcp/sandboxHost";
 import {
   type BaselineDelta as BaselineDeltaShape,
   type BaselineFile as BaselineFileShape,
@@ -135,6 +145,26 @@ export const resolveBaseCommitRef: typeof resolveBaseCommit = resolveBaseCommit;
  * suppressions and settings from the base rather than from the change itself.
  */
 export const recordCheckedOutPrBase: typeof recordPrBase = recordPrBase;
+
+// --- the sandbox --------------------------------------------------------------
+
+/** What a host that embeds the scanner adds to its sandbox host: credential variables, secret directories, sealed and hidden paths. Each list is appended to the scanner's own. */
+export type ScanSandboxHostExtra = ScanSandboxHostExtraShape;
+
+/**
+ * The scanner's part of the sandbox as a host object, with `extra` added, and nothing bound.
+ * A process that binds its own host passes this to `setSandboxHost` from `@arkwarden/sandbox/host`
+ * (once, with `configureShellNetwork` for the shell's allow-list), so Terraform and the scanners
+ * keep the credential list and the network wording they were written for.
+ */
+export const createScanSandboxHost: typeof createSandboxHost = createSandboxHost;
+
+/**
+ * Bind the scanner's sandbox host and its shell network defaults to this process, once, before
+ * the first scan. The command and the Action do it at start-up; call it from a library only when
+ * nothing else binds a host (the sandbox keeps one per process, and a second, different host throws).
+ */
+export const installScanSandbox: typeof installSandbox = installSandbox;
 
 // --- findings ----------------------------------------------------------------
 
