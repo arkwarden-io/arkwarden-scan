@@ -48,6 +48,48 @@ commit before the scanner moved in, so the first changelog starts at that move.
 - `cla.yml` needs a `cla-signatures` branch to exist (unprotected); its header
   comment has the commands.
 
+## Release assets
+
+Each GitHub Release carries the files the CI templates install from, so a template
+runs the dependency tree this repository's lockfile resolved and its tests ran
+against, not whatever is newest in range that day:
+
+- `arkwarden-scan.mjs`: the `arkwarden-scan` command as one file with every
+  dependency inside it (`pnpm build:cli <dir>`), licences in
+  `THIRD_PARTY_LICENSES.txt`.
+- `checkov-requirements.txt`: the hashed Checkov requirements the templates install
+  Checkov from.
+- `SHA256SUMS`: the sha256 of every release file, the npm tarball included.
+
+The templates do not take a hash from the release they download: each carries
+`ARKWARDEN_SCAN_SHA256` and `CHECKOV_REQUIREMENTS_SHA256`, written by this repository
+before the release exists, so replacing the assets on the release does not replace
+the hash they are checked against. How the pin gets there:
+
+1. The bundle build is reproducible: the same tree gives the same bytes wherever it
+   is built (`scripts/build-cli.mjs`; the version is written in from `package.json`).
+2. When release-please opens or refreshes the release PR,
+   `.github/workflows/release-pin.yml` builds the bundle from that PR's tree in a
+   read-only job with no secret and writes both hashes into both templates
+   (`scripts/pin-templates.mjs --write`). A second job, which runs nothing from the
+   repository, takes only those two files from the first, commits them with hooks
+   off and pushes one commit to the PR branch; the token is on that push step alone.
+   Review that commit with the PR; with `RELEASE_PLEASE_TOKEN` set it also triggers
+   the PR's checks.
+3. Merging the PR runs `release.yml`, whose `build` job builds the bundle again and
+   runs `scripts/pin-templates.mjs --check`: a bundle that is not the pinned one
+   (a changed dependency, a changed tree) stops the release before anything is
+   published.
+
+The `build` job makes the assets, the `publish` job attests the bundle and attaches
+them before the float tags move. The version pin (`ARKWARDEN_SCAN_VERSION`) is moved
+by the release PR itself.
+
+Until the first release, the templates carry the placeholder `0.0.0`
+(`x-release-please-version`): there is no such release to download, so they cannot
+run, and the template docs are not for copying before v0.1.0 exists. The first
+release PR moves the pin.
+
 ## Recovery: the `workflow_dispatch` lever
 
 A release that tagged but did not fully publish is re-driven from the Actions tab

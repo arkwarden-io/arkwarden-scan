@@ -104,7 +104,12 @@ export function exitCodeOf(verdict: GateVerdict): number {
   return verdict === "inconclusive" ? EXIT.NO_VERDICT : EXIT.OK;
 }
 
+/** Replaced with the package's version when `scripts/build-cli.mjs` bundles the command. */
+declare const __ARKWARDEN_SCAN_VERSION__: string | undefined;
+
 function packageVersion(): string {
+  // a bundle has no package.json beside it, so its build writes the version in
+  if (typeof __ARKWARDEN_SCAN_VERSION__ === "string") return __ARKWARDEN_SCAN_VERSION__;
   try {
     const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
     const version = (JSON.parse(raw) as { version?: unknown }).version;

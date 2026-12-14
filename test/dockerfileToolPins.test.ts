@@ -46,8 +46,11 @@ const engineMajor = /\d+/.exec(
 
 const TEMPLATES = ["templates/azure-pipelines.yml", "templates/gitlab-ci.yml"];
 
-/** Where a template finds the requirements file: in the installed `@arkwarden/scan` package. */
-const SHIPPED_REQUIREMENTS = `"$(npm root -g)/@arkwarden/scan/docker/checkov-requirements.txt"`;
+/** Where a template finds the requirements file: the release asset it downloaded to its working directory. */
+const SHIPPED_REQUIREMENTS = "checkov-requirements.txt";
+
+/** The ArkWarden Scan release assets a template downloads; each has its sha256 written in the template. */
+const RELEASE_ASSETS = ["arkwarden-scan.mjs", "checkov-requirements.txt"];
 
 /** The value of a `NAME: "value"` variable in a template. */
 function templateVar(text: string, name: string): string | undefined {
@@ -233,9 +236,12 @@ describe.each(TEMPLATES)("%s", (file) => {
     expect(install).toContain(`-r ${SHIPPED_REQUIREMENTS}`);
     // the version comes from that file, so the template pins no second copy of it
     expect(text).not.toMatch(/checkov==|CHECKOV_VERSION/);
-    // the file is read from the package the template has already installed
-    expect(commands.indexOf("npm install --global")).toBeGreaterThan(-1);
-    expect(commands.indexOf("npm install --global")).toBeLessThan(commands.indexOf(install));
+    // the file is the release asset the template has already downloaded and checked
+    const check = commands.indexOf(
+      `echo "\${CHECKOV_REQUIREMENTS_SHA256}  checkov-requirements.txt" | sha256sum --check --strict`,
+    );
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(commands.indexOf(install));
   });
 
   it("builds Checkov's venv with the Dockerfile's uv and the Python the file is resolved for", () => {
@@ -268,7 +274,7 @@ describe.each(TEMPLATES)("%s", (file) => {
   it("checks every download, commented-out ones included, against a pinned sha256", () => {
     const downloads = text.match(/curl -sSfLo/g) ?? [];
     const checks = text.match(/sha256sum --check --strict/g) ?? [];
-    expect(downloads.length).toBeGreaterThanOrEqual(5);
+    expect(downloads.length).toBeGreaterThanOrEqual(7);
     expect(checks).toHaveLength(downloads.length);
     expect(text).not.toMatch(/\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b/);
     expect(text).not.toMatch(/SHA256SUMS|checksums\.txt/);
@@ -280,11 +286,27 @@ describe.each(TEMPLATES)("%s", (file) => {
     }
   });
 
-  it("installs @arkwarden/scan at an exact version the release PR moves", () => {
+  it("installs the bundled command of an exact release the release PR moves, never an npm tree", () => {
     expect(text).toMatch(/ARKWARDEN_SCAN_VERSION: "\d+\.\d+\.\d+" # x-release-please-version/);
+    // no package manager resolves a dependency range in the job that runs terraform init
+    expect(code).not.toMatch(/\bnpm (?:install|i|ci|exec|root)\b|\bnpx\b|\bpnpm\b|\byarn\b/);
     expect(code).toContain(
-      `npm install --global --ignore-scripts "@arkwarden/scan@\${ARKWARDEN_SCAN_VERSION}"`,
+      `release="https://github.com/arkwarden-io/arkwarden-scan/releases/download/v\${ARKWARDEN_SCAN_VERSION}"`,
     );
+    for (const asset of RELEASE_ASSETS) {
+      expect(code).toContain(`curl -sSfLo ${asset} "\${release}/${asset}"`);
+    }
+    // each is checked against a sha256 written in the template, which the release PR pins
+    // (release-pin.yml) and the release re-checks (release.yml): no hash comes from the release
+    expect(code).not.toMatch(/\.sha256\b/);
+    expect(code).toContain(
+      `echo "\${ARKWARDEN_SCAN_SHA256}  arkwarden-scan.mjs" | sha256sum --check --strict`,
+    );
+    expect(code).toContain(
+      `echo "\${CHECKOV_REQUIREMENTS_SHA256}  checkov-requirements.txt" | sha256sum --check --strict`,
+    );
+    expect(templateVar(text, "ARKWARDEN_SCAN_SHA256")).toMatch(/^[0-9a-f]{64}$/);
+    expect(templateVar(text, "CHECKOV_REQUIREMENTS_SHA256")).toMatch(/^[0-9a-f]{64}$/);
     const config = JSON.parse(read("release-please-config.json")) as {
       packages: Record<string, { "extra-files"?: string[] }>;
     };
@@ -322,9 +344,83 @@ describe("the templates' Checkov install", () => {
     }
   });
 
-  it("reads a requirements file the npm package ships", () => {
+  it("reads a requirements file the release publishes (and the npm package still ships it)", () => {
     const { files } = JSON.parse(read("package.json")) as { files: string[] };
     expect(files).toContain("docker/checkov-requirements.txt");
+  });
+});
+
+describe("the release publishes the assets the templates download", () => {
+  const text = read(".github/workflows/release.yml");
+  const job = (name: string): string =>
+    new RegExp(`^  ${name}:\\n((?:(?:    |\\s*$).*\\n?)*)`, "m").exec(text)?.[1] ?? "";
+
+  it("builds them in the read-only job and stops when they are not what the templates pin", () => {
+    const build = job("build");
+    expect(build).toContain("pnpm build:cli release-out");
+    expect(build).toContain("node scripts/pin-templates.mjs --check release-out");
+    expect(build.indexOf("build:cli")).toBeLessThan(build.indexOf("pin-templates.mjs --check"));
+    expect(build).not.toMatch(/id-token|packages: write|contents: write/);
+  });
+
+  it("has the release PR pin them, from a same-repository release branch only", () => {
+    const pin = executable(read(".github/workflows/release-pin.yml"));
+    expect(pin).toContain("node scripts/pin-templates.mjs --write");
+    expect(pin).toContain("startsWith(github.head_ref, 'release-please--')");
+    expect(pin).toContain("github.event.pull_request.head.repo.full_name == github.repository");
+    expect(pin).not.toContain("pull_request_target");
+    expect(pin).toContain("persist-credentials: false");
+    expect(pin).not.toContain("persist-credentials: true");
+  });
+
+  it("keeps the token away from the repository's code: build reads, pin only pushes", () => {
+    const text = read(".github/workflows/release-pin.yml");
+    const job = (name: string): string =>
+      new RegExp(`^  ${name}:\\n((?:(?:    |\\s*$).*\\n?)*)`, "m").exec(text)?.[1] ?? "";
+    const build = job("build");
+    const pin = job("pin");
+    // the job that installs and builds has a read-only token and sees no secret
+    expect(build).toContain("pnpm install --frozen-lockfile --ignore-scripts");
+    expect(build).toMatch(/permissions:\n\s+contents: read\n/);
+    expect(build).not.toMatch(/secrets\.|contents: write|git push|extraheader/);
+    // the job that pushes runs nothing from the repository
+    expect(pin).not.toMatch(/\b(?:pnpm|npm|npx|node|setup-node|pnpm\/action-setup)\b/);
+    expect(pin).not.toContain("scripts/");
+    // the token is on the push step alone, and every git call turns hooks and fsmonitor off
+    expect(pin.match(/secrets\.RELEASE_PLEASE_TOKEN/g)).toHaveLength(1);
+    const pushStep = /- name: Push the pin[\s\S]*$/.exec(pin)?.[0] ?? "";
+    expect(pushStep).toContain("secrets.RELEASE_PLEASE_TOKEN");
+    expect(
+      pushStep.match(/git -c core\.hooksPath=\/dev\/null -c core\.fsmonitor=false/g),
+    ).toHaveLength(1);
+    expect(pin).toContain("commit --no-verify");
+    // only the two templates are taken from the artifact
+    expect(pin).toContain("./templates ./templates/azure-pipelines.yml ./templates/gitlab-ci.yml");
+  });
+
+  it("lists every handed-over file in SHA256SUMS and rejects any extra one, in each job that reads them", () => {
+    const build = job("build");
+    expect(build).toContain(
+      "sha256sum -- *.tgz arkwarden-scan.mjs checkov-requirements.txt THIRD_PARTY_LICENSES.txt > SHA256SUMS",
+    );
+    const listing = 'cut -c67- SHA256SUMS | LC_ALL=C sort)"';
+    expect(job("publish")).toContain(listing);
+    expect(job("publish")).toContain("grep -vxF SHA256SUMS");
+    expect(job("publish")).toContain('[ "$' + '{#files[@]}" = "5" ]');
+  });
+
+  it("attaches every asset from the publish job, which builds nothing", () => {
+    const publish = job("publish");
+    expect(publish).toContain("gh release upload");
+    for (const asset of [...RELEASE_ASSETS, "THIRD_PARTY_LICENSES.txt", "SHA256SUMS"]) {
+      expect(publish).toContain(asset);
+    }
+    expect(publish).not.toMatch(/pnpm|npm (?:install|ci)/);
+  });
+
+  it("bundles the command with the version written in, for --version", () => {
+    expect(read("scripts/build-cli.mjs")).toContain("__ARKWARDEN_SCAN_VERSION__");
+    expect(read("src/cli/scan.ts")).toContain("__ARKWARDEN_SCAN_VERSION__");
   });
 });
 
@@ -446,7 +542,7 @@ describe("the SARIF artifact is kept from anonymous readers", () => {
       // set there and nowhere else, and before anything else runs
       expect(text.match(/ARKWARDEN_PROJECT_PRIVATE;/g)).toHaveLength(1);
       expect(code).not.toMatch(/^\s+(?:- name: )?ARKWARDEN_PROJECT_PRIVATE:?/m);
-      expect(code.indexOf(visibilityStep)).toBeLessThan(code.indexOf("npm install --global"));
+      expect(code.indexOf(visibilityStep)).toBeLessThan(code.indexOf("releases/download"));
       expect(code.indexOf(visibilityStep)).toBeLessThan(code.indexOf('arkwarden-scan "'));
     });
   });

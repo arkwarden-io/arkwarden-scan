@@ -42,17 +42,22 @@ pool:
   vmImage: ubuntu-24.04
 
 variables:
-  # Exact versions, and the SHA-256 of each download (linux amd64). The release PR moves the
-  # ArkWarden Scan pin to each new release.
+  # Exact versions, and the SHA-256 of each download (linux amd64); ArkWarden Scan's own is read
+  # from its release (see the install step). The release PR moves the ArkWarden Scan pin to each
+  # new release.
   ARKWARDEN_SCAN_VERSION: "0.0.0" # x-release-please-version
+  # The release PR carries the SHA-256 of that release's bundled command and Checkov requirements
+  # (.github/workflows/release-pin.yml); the release fails if what it builds differs.
+  ARKWARDEN_SCAN_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+  CHECKOV_REQUIREMENTS_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
   TERRAFORM_VERSION: "1.17.3"
   TERRAFORM_SHA256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
   TFLINT_VERSION: "0.66.0"
   TFLINT_SHA256: "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
   TRIVY_VERSION: "0.76.2"
   TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
-  # Checkov's version and its dependencies' hashes are in the requirements file ArkWarden Scan
-  # ships. uv installs them, into a venv on the Python that file is resolved for.
+  # Checkov's version and its dependencies' hashes are in the requirements file each ArkWarden
+  # Scan release publishes. uv installs them, into a venv on the Python that file is resolved for.
   UV_VERSION: "0.13.14"
   UV_SHA256: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
   CHECKOV_PYTHON_VERSION: "3.13.18"
@@ -109,17 +114,27 @@ stages:
               curl -sSfLo trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
               echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum --check --strict
               tar -xzf trivy.tar.gz -C "$bin" trivy
-              npm install --global --ignore-scripts "@arkwarden/scan@${ARKWARDEN_SCAN_VERSION}"
-              # Checkov from the requirements file in the package just installed, so it is the
-              # Checkov of that ArkWarden Scan release: every dependency pinned by sha256,
-              # installed as the complete set it is (--no-deps; the file's header says why).
+              # ArkWarden Scan is the one bundled file of its release, every dependency inside it,
+              # so what runs is the tree that release was tested with and not whatever is newest
+              # in range today. The release PR pins its sha256 in this file.
+              release="https://github.com/arkwarden-io/arkwarden-scan/releases/download/v${ARKWARDEN_SCAN_VERSION}"
+              curl -sSfLo arkwarden-scan.mjs "${release}/arkwarden-scan.mjs"
+              curl -sSfLo checkov-requirements.txt "${release}/checkov-requirements.txt"
+              echo "${ARKWARDEN_SCAN_SHA256}  arkwarden-scan.mjs" | sha256sum --check --strict
+              echo "${CHECKOV_REQUIREMENTS_SHA256}  checkov-requirements.txt" | sha256sum --check --strict
+              mkdir -p "$bin/lib"
+              install -m 0755 arkwarden-scan.mjs "$bin/lib/arkwarden-scan.mjs"
+              ln -s "$bin/lib/arkwarden-scan.mjs" "$bin/arkwarden-scan"
+              # Checkov from the requirements file of that same release: every dependency pinned
+              # by sha256, installed as the complete set it is (--no-deps; the file's header says
+              # why).
               curl -sSfLo uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
               echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
               tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
               venv="$(Agent.TempDirectory)/checkov"
               UV_PYTHON_INSTALL_DIR="$(Agent.TempDirectory)/python" ./uv venv --quiet --no-cache --managed-python --python "${CHECKOV_PYTHON_VERSION}" "$venv"
               ./uv pip install --quiet --no-cache --require-hashes --no-deps --python "$venv/bin/python" \
-                -r "$(npm root -g)/@arkwarden/scan/docker/checkov-requirements.txt"
+                -r checkov-requirements.txt
               ln -s "$venv/bin/checkov" "$bin/checkov"
               echo "##vso[task.prependpath]$bin"
             displayName: Install the scanners and ArkWarden Scan

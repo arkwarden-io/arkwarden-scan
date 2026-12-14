@@ -148,11 +148,16 @@ What closes the gap is review before merge:
 - The image is pinned by digest, every tool is installed at an exact version, and every download
   is checked against a SHA-256 written in the template. The tool pins are the same as in this
   repository's Docker image, and a test (`test/dockerfileToolPins.test.ts`) keeps them equal.
-- `@arkwarden/scan` is installed with `--ignore-scripts`, so no install script runs.
+- ArkWarden Scan is not installed with npm, so no dependency range is resolved on the day. Each
+  release publishes one bundled file with every dependency inside it (the tree this repository's
+  lockfile resolved and its tests ran against), and the template downloads that file at the pinned
+  release and checks it against a SHA-256 written in the template itself (the release PR pins
+  it), not one taken from the release. Nothing is installed
+  by a package manager, so no install script runs.
 - Checkov and every one of its dependencies are pinned by version and SHA-256 in
   [`docker/checkov-requirements.txt`](../docker/checkov-requirements.txt), the file the Docker
-  image installs. The npm package ships it, and the template reads it from the installed
-  `@arkwarden/scan`, so Checkov moves with the ArkWarden Scan pin. It is installed with
+  image installs. Each release publishes it as an asset, and the template reads it from the same
+  release as the command, so Checkov moves with the ArkWarden Scan pin. It is installed with
   `--require-hashes --no-deps`: as the complete set it is, without resolving Checkov's own
   dependency pins again (the file's header says why).
 - The file is resolved for Python 3.13, newer than the Python 3.11 in `node:24-bookworm`, so the

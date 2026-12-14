@@ -7,6 +7,7 @@ node_modules
 
 # Build and test output
 dist
+dist-cli
 coverage
 # The Action's bundle is committed: a workflow runs it from the checkout.
 !/action/dist/
