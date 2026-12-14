@@ -1382,9 +1382,9 @@ async function scanTrivy(
   // (GHSA-69fq-xp46-6x23). Throws — a backdoored scanner is not a 'skip'.
   const egress = egressEnvFor("trivy", network);
   assertToolchainIntegrity("trivy", cwd, probeUnder("trivy", egress));
-  // `trivy config` pulls its misconfiguration checks bundle from the registries
-  // the overlay admits, so the scan needs a route and a denied trivy stays
-  // `partial`.
+  // `trivy config` runs the checks built into the pinned binary (`--skip-check-update`, see
+  // trivyArgs), so a changed checks bundle upstream cannot change a finding. It still resolves
+  // remote Terraform modules, so a denied trivy stays `partial`.
   // `trivy.yaml` in the working directory names custom check directories, and
   // `.trivyignore` drops findings: on an untrusted tree trivy runs with
   // engine-owned versions of both (an explicit `--config` is read alone).
@@ -1501,7 +1501,17 @@ export function trivyRuns(layout: TreeLayout, scope: readonly string[] | undefin
 export function trivyArgs(run: TrivyRun): string[] {
   // the memory cache: concurrent runs over two trees would otherwise contend
   // for the lock on trivy's on-disk scan cache, which a config scan never reuses
-  const args = ["config", "--format", "json", "--quiet", "--cache-backend", "memory"];
+  // `--skip-check-update`: the checks built into the pinned binary, not a bundle fetched from a
+  // registry at run time, so the same input gives the same findings for one Trivy version
+  const args = [
+    "config",
+    "--format",
+    "json",
+    "--quiet",
+    "--skip-check-update",
+    "--cache-backend",
+    "memory",
+  ];
   for (const f of run.tfVars) args.push("--tf-vars", f);
   for (const d of run.skipDirs) args.push("--skip-dirs", d);
   args.push(".");

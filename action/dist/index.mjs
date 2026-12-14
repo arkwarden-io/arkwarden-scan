@@ -83409,6 +83409,7 @@ function trivyArgs(run) {
 		"--format",
 		"json",
 		"--quiet",
+		"--skip-check-update",
 		"--cache-backend",
 		"memory"
 	];

@@ -173,6 +173,7 @@ describe("trivy runs", () => {
       "--format",
       "json",
       "--quiet",
+      "--skip-check-update",
       "--cache-backend",
       "memory",
       "--tf-vars",

@@ -6,8 +6,22 @@ interfaces below will change before the first release.
 ArkWarden Scan is a deterministic, model-free scanner for infrastructure as code.
 It runs the checks a reviewer expects on Terraform (`terraform fmt` and
 `terraform validate`, TFLint, Trivy, Checkov, ArkWarden's native rules and
-secret detection with Betterleaks) and reports them as one set of findings. The
-same input gives the same report: no language model is involved at any step.
+secret detection with Betterleaks) and reports them as one set of findings. No
+language model is involved at any step, and for the same tree, the same tool
+versions and the same providers the same input gives the same report. What is held
+and what is not:
+
+- The tools are held: each runs at a pinned version, and each download is checked
+  against a sha256 written in this repository. Trivy runs with its checks built into
+  the pinned binary (`--skip-check-update`), so its rules change only when its pin
+  does, not when Aqua publishes a new checks bundle.
+- Providers are not held. With `--trust-tree` (the Action's `trust-tree`), `terraform
+  init` resolves the provider versions the code allows to whatever the registry serves
+  that day and `terraform validate` runs them, so a tree with a provider range can
+  report differently on two days. The lock file (`.terraform.lock.hcl`) is what holds
+  them, and the `missing-provider-lock-file` and `unpinned-provider-version` rules say
+  when there is none. Scan applies no release hold or minimum age to what `init`
+  resolves; the sandbox around `init` and `validate` is what contains it.
 
 It will ship as:
 
@@ -16,7 +30,7 @@ It will ship as:
 - a GitHub Action at the root of this repository;
 - templates for [Azure Pipelines](docs/azure-devops.md) and [GitLab CI](docs/gitlab.md),
   in [`templates/`](templates/);
-- a Docker image with Node and the scanners at pinned versions
+- a Docker image with the `arkwarden-scan` command, Node and the scanners at pinned versions
   ([`Dockerfile`](Dockerfile)), published from each release as
   `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats.
 
