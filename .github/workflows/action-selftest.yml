@@ -36,6 +36,8 @@ jobs:
         uses: ./
         with:
           working-directory: fixtures/terraform-bad
+          # the fixture fails the gate on purpose; the next step reads its outputs
+          fail-on: never
 
       - id: failing
         uses: ./
@@ -51,6 +53,7 @@ jobs:
           working-directory: fixtures/terraform-bad
           flavor: full
           details: full
+          fail-on: never
 
       - name: Check the outputs
         env:

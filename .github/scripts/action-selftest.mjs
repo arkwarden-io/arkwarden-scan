@@ -84,6 +84,8 @@ function runBundle({
     PATH: installed ? `${toolsBin}${delimiter}${process.env.PATH}` : process.env.PATH,
     "INPUT_WORKING-DIRECTORY": workingDirectory,
     "INPUT_INSTALL-TOOLS": installed ? "false" : "true",
+    // the scenarios read a failing gate's outputs; the step's own default is to fail on it
+    "INPUT_FAIL-ON": "never",
     ...Object.fromEntries(Object.entries(inputs).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v])),
     ...env,
   });
