@@ -10,7 +10,7 @@
 # Pinned by digest (the :26.04 tag is for humans, the @sha256 is the authoritative pin) so a
 # re-tagged or compromised upstream image cannot be substituted. Bump both together:
 # `docker buildx imagetools inspect ubuntu:26.04` (or the Docker Hub tags API).
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ENV DEBIAN_FRONTEND=noninteractive
 
