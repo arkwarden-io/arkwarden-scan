@@ -124,7 +124,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@arkwarden/core": "^0.3.2",
+    "@arkwarden/core": "^0.3.4",
     "@arkwarden/sandbox": "^0.3.2",
     "@biomejs/biome": "2.6.9",
     "@fast-check/vitest": "^0.5.0",
@@ -139,7 +139,7 @@
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
-    "@arkwarden/core": "^0.3.2",
+    "@arkwarden/core": "^0.3.4",
     "@arkwarden/sandbox": "^0.3.2"
   },
   "engines": {

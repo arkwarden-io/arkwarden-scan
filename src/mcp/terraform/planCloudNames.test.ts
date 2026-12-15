@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { REDACTED } from "@arkwarden/core/planRedact";
 import { describe, expect, it } from "vitest";
 import { scanCloudNames } from "#src/mcp/terraform/cloudNames";
 import { type NamingPolicy, parseNamingPolicy } from "#src/mcp/terraform/namingPolicy";
 import { type PlanFile, parseTerraformPlanFile } from "#src/mcp/terraform/plan";
 import { scanPlanCloudNames } from "#src/mcp/terraform/planCloudNames";
-import { REDACTED } from "#src/mcp/terraform/planRedact";
 
 /** the findings of a plan scan, for the tests that do not look at its gaps */
 const scanConcerns = (...args: Parameters<typeof scanPlanCloudNames>) =>

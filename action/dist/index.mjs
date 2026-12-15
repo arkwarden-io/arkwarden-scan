@@ -46,7 +46,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/errors.js
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/errors.js
 /**
 * The one definition of "turn an unknown thrown value into a string".
 *
@@ -17335,7 +17335,7 @@ function startGroup$1(name) {
 function endGroup$1() {
 	issue("endgroup");
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/logger.js
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/logger.js
 /**
 * The injectable logger seam.
 *
@@ -23268,7 +23268,7 @@ function isCiRun$1() {
 // src/utils/globals.ts
 const isGitHubActions = !!runnerEnv.GITHUB_ACTIONS;
 existsSync("/.dockerenv");
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/secrets.js
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/secrets.js
 /**
 * Secret detection and env filtering utilities
 *
@@ -23362,12 +23362,14 @@ function isSensitiveEnvName(key) {
 }
 const CREDENTIAL_POINTER_PATTERNS = [
 	/_TOKEN_FILE(?:_PATH)?$/i,
-	/_KEY_?FILE$/i,
+	/_KEY_?FILE(?:_JSON)?$/i,
 	/_KEY_PATH$/i,
 	/_CREDENTIALS?_(?:FILE|PATH)$/i,
 	/_CREDS_(?:FILE|PATH)$/i,
 	/_CREDENTIAL_FILE_OVERRIDE$/i,
+	/_AUTH_FILE$/i,
 	/_CERTIFICATE_PATH$/i,
+	/_CLIENT_CERTIFICATE$/i,
 	/_KEY_JSON$/i,
 	/_SECRET_ID$/i,
 	/_JWT(?:_V\d+)?$/i
@@ -23375,7 +23377,10 @@ const CREDENTIAL_POINTER_PATTERNS = [
 const CREDENTIAL_POINTER_PREFIXES = ["AWS_CONTAINER_"];
 const CREDENTIAL_POINTER_NAMES = /* @__PURE__ */ new Set([
 	"AWS_ROLE_ARN",
+	"AWS_CONFIG_FILE",
+	"SYSTEM_OIDCREQUESTURI",
 	"DOCKER_CONFIG",
+	"HELM_REGISTRY_CONFIG",
 	"NPM_CONFIG_USERCONFIG",
 	"KUBE_CONFIG_PATH",
 	"AZURE_CONFIG_DIR",
@@ -23595,7 +23600,7 @@ function resolveEnv(mode) {
 		...mode
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/redact.js
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/redact.js
 /**
 * Sink-independent secret redaction for log output.
 *
@@ -36730,7 +36735,7 @@ function egressEnvFor(tool, directive, extraHosts = []) {
 		no_proxy: allowed
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.2/node_modules/@arkwarden/core/dist/env.js
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/env.js
 /**
 * A directory path held in `envVar`, or undefined when unset. Unlike
 * {@link readEnv} this does NOT trim: a path may legitimately end in a space on

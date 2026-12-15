@@ -40,8 +40,8 @@ importers:
         version: 2.9.1
     devDependencies:
       '@arkwarden/core':
-        specifier: ^0.3.2
-        version: 0.3.2
+        specifier: ^0.3.4
+        version: 0.3.4
       '@arkwarden/sandbox':
         specifier: ^0.3.2
         version: 0.3.2
@@ -103,8 +103,8 @@ packages:
     resolution: {integrity: sha512-SCzBorv1VkmJKbgGzYgjYE6xuIpbszhHCne152kwtNXecsvP6yKq2cSMkQzG/HBj4Bf0bLGn59bQIlgcA9uhvQ==}
     engines: {node: '>=24'}
 
-  '@arkwarden/core@0.3.2':
-    resolution: {integrity: sha512-+gouW6rE4ft7CYmfE+0t3YFMW4OKS3/ltfjjzNITMxm6vq6tjvH/p0I7gT9n6EcXeIITS1flGtI/dz6x1ndekw==}
+  '@arkwarden/core@0.3.4':
+    resolution: {integrity: sha512-7N67wnDaTLfgmnwjg0ge0b+BrvtBuMZhzXVdxbNIqmyeJO61qhotkC1N0Z8tlzUPQYy/Ev6ceyM2yDgH+PEgjQ==}
     engines: {node: '>=24'}
 
   '@arkwarden/nomenclature@0.1.7':
@@ -1911,9 +1911,9 @@ snapshots:
 
   '@arkwarden/attest@0.3.1':
     dependencies:
-      '@arkwarden/core': 0.3.2
+      '@arkwarden/core': 0.3.4
 
-  '@arkwarden/core@0.3.2':
+  '@arkwarden/core@0.3.4':
     dependencies:
       semver: 7.8.6
 
@@ -1921,7 +1921,7 @@ snapshots:
 
   '@arkwarden/sandbox@0.3.2':
     dependencies:
-      '@arkwarden/core': 0.3.2
+      '@arkwarden/core': 0.3.4
 
   '@babel/code-frame@8.1.5':
     dependencies:

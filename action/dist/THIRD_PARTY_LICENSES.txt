@@ -762,7 +762,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <http://www.gnu.org/licenses/>.
 
 ------------------------------------------------------------------------------
-@arkwarden/core@0.3.2 (AGPL-3.0-only)
+@arkwarden/core@0.3.4 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
