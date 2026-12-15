@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.2](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.1...v0.1.2) (2026-12-15)
+
+
+### Refactoring
+
+* **terraform:** use the shared plan redaction from @arkwarden/core ([#15](https://github.com/arkwarden-io/arkwarden-scan/issues/15)) ([6e47d89](https://github.com/arkwarden-io/arkwarden-scan/commit/6e47d895bc4804826f0e74afa7e453cdd679bd3fb939bfa45ed354fd6bf4ff46))
+
+
+### Build & Dependencies
+
+* **deps-dev:** bump the npm-minor-patch group across 1 directory with 4 updates ([#10](https://github.com/arkwarden-io/arkwarden-scan/issues/10)) ([968354b](https://github.com/arkwarden-io/arkwarden-scan/commit/968354b802b6e0110b1a38fab458950ac0d1e52fed335265608570ead1bc8881))
+* **deps:** bump ubuntu from `d66b366` to `a8417de` ([#12](https://github.com/arkwarden-io/arkwarden-scan/issues/12)) ([bd7f211](https://github.com/arkwarden-io/arkwarden-scan/commit/bd7f2117a789b2aad8caadfdcb27636c51e04a6caaa1f913cfcac6ca8d3608b9))
+
 ## [0.1.1](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.0...v0.1.1) (2026-12-14)
 
 
