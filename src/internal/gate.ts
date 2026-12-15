@@ -25,6 +25,7 @@
  * - the module credentials and the roots whose `init` failed.
  */
 
+export { REDACTED, redactPlanJson } from "@arkwarden/core/planRedact";
 export {
   type CloudRef,
   type ExternalFinding,
@@ -111,7 +112,6 @@ export {
   STATEFUL_RESOURCE_TYPES,
   summaryFromPlanFile,
 } from "#src/mcp/terraform/plan";
-export { REDACTED, redactPlanJson } from "#src/mcp/terraform/planRedact";
 export {
   DEFAULT_MIN_RELEASE_AGE_DAYS,
   DEFAULT_RELEASE_POLICY,

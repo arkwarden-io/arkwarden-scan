@@ -38,6 +38,7 @@
  * `plan-names-unplaced`, which makes the re-scan unable to call the finding fixed.
  */
 
+import { REDACTED, REDACTED_CHANGED } from "@arkwarden/core/planRedact";
 import { checkName } from "@arkwarden/nomenclature/check";
 import type { ResourceEntry } from "@arkwarden/nomenclature/types";
 import {
@@ -64,7 +65,6 @@ import {
   NATIVE_SOURCE,
 } from "#src/mcp/terraform/nativeRules";
 import type { PlanFile, PlanResourceChange } from "#src/mcp/terraform/plan";
-import { REDACTED, REDACTED_CHANGED } from "#src/mcp/terraform/planRedact";
 import { count } from "#src/mcp/terraform/prose";
 import { stripIndices } from "#src/mcp/terraform/refactor/addresses";
 import { PLAN_NAMES_UNPLACED_CHECK } from "#src/mcp/terraform/scanCoverage";
