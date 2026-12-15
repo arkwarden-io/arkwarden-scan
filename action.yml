@@ -1,8 +1,5 @@
 name: ArkWarden Scan
-description: >-
-  Deterministic infrastructure-as-code scan of Terraform (fmt, validate, TFLint, Trivy, Checkov,
-  native rules), a findings gate and a SARIF report. No model, no token, no network calls of its own
-  beyond installing the pinned scanners.
+description: "Deterministic Terraform scan (fmt, validate, TFLint, Trivy, Checkov, native rules) with a findings gate and SARIF output."
 author: ArkWarden
 branding:
   icon: shield
