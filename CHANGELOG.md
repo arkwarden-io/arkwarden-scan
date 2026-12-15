@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.3...v0.1.4) (2026-12-15)
+
+
+### Bug Fixes
+
+* **action:** colour the Marketplace branding orange to match the other ArkWarden Actions ([#19](https://github.com/arkwarden-io/arkwarden-scan/issues/19)) ([fbdb58e](https://github.com/arkwarden-io/arkwarden-scan/commit/fbdb58e5a491f9b2587537f274613a29ad224a02f05ebc02d613b4233d9065eb))
+
 ## [0.1.3](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.2...v0.1.3) (2026-12-15)
 
 
