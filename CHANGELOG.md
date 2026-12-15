@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.2...v0.1.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **action:** shorten the description to fit the GitHub Marketplace limit of 125 characters ([#17](https://github.com/arkwarden-io/arkwarden-scan/issues/17)) ([0e167b5](https://github.com/arkwarden-io/arkwarden-scan/commit/0e167b599d9fc2f5ead4b49fbb20ddf027e09b3e2908e749d15e7da1a560d45a))
+
 ## [0.1.2](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.1...v0.1.2) (2026-12-15)
 
 

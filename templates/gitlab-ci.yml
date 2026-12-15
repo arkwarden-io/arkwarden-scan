@@ -26,7 +26,7 @@ arkwarden-scan:
     # Exact versions, and the SHA-256 of each download (linux amd64): the same pins as the Azure
     # Pipelines template; ArkWarden Scan's own is read from its release (see before_script). The
     # release PR moves the ArkWarden Scan pin to each new release.
-    ARKWARDEN_SCAN_VERSION: "0.1.2" # x-release-please-version
+    ARKWARDEN_SCAN_VERSION: "0.1.3" # x-release-please-version
     # The release PR carries the SHA-256 of that release's bundled command and Checkov requirements
     # (.github/workflows/release-pin.yml); the release fails if what it builds differs.
     ARKWARDEN_SCAN_SHA256: "a8ab9c6ffca580bce474da6575badd37ec5faac5d0f1d39c4328b561c102d3ba"
