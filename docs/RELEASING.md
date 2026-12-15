@@ -35,11 +35,8 @@ commit before the scanner moved in, so the first changelog starts at that move.
 ## One-time setup on GitHub and npm
 
 - An environment named `npm`, limited to the `main` branch.
-- The first publish: a trusted publisher can only be configured on a package
-  that already exists, so the very first publish uses an `NPM_TOKEN` secret on
-  the `npm` environment. Once `@arkwarden/scan` exists on npm, add the trusted
-  publisher (this repository, workflow `release.yml`, environment `npm`) and
-  delete the secret.
+- The npm trusted publisher on `@arkwarden/scan`: this repository, workflow
+  `release.yml`, environment `npm`. Publishing uses no npm token.
 - `RELEASE_PLEASE_TOKEN` (optional): a fine-grained PAT with Contents, Pull
   requests and Workflows read/write on this repository. Without it releases
   still work through `GITHUB_TOKEN`, but the release PR triggers no checks and a
