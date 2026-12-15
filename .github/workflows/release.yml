@@ -17,9 +17,8 @@ run-name: "Release · ${{ github.ref_name }}"
 #                        through a job output.
 #   4. publish         — no install, no build, the only job with OIDC: checks the
 #                        checksum, attests provenance, publishes that exact
-#                        tarball to npm through OIDC trusted publishing (a
-#                        bootstrap NPM_TOKEN is used only for the very first
-#                        publish), attaches the bundled command and its checksum
+#                        tarball to npm through OIDC trusted publishing (no
+#                        npm token), attaches the bundled command and its checksum
 #                        to the GitHub Release, and moves the vN / vN.M float tags.
 #   5. image-build     — builds the Docker image around the bundled command that
 #                        `build` made (the Dockerfile fails the build when a
@@ -227,8 +226,7 @@ jobs:
         needs.release-please.outputs.release_created == 'true' ||
         github.event_name == 'workflow_dispatch'
       )
-    # Protected environment: main only. NPM_TOKEN (first publish only) lives here,
-    # and the npm trusted publisher requires this environment.
+    # Protected environment: main only. The npm trusted publisher requires it.
     environment: npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -301,24 +299,6 @@ jobs:
             ${{ steps.files.outputs.tarball }}
             unpacked/package/dist/*.js
             release-out/arkwarden-scan.mjs
-      # BOOTSTRAP ONLY. A trusted publisher can only be configured on a package that
-      # already exists, so the very first publish needs a token. When the NPM_TOKEN
-      # secret is set it is used; when it is unset or empty NODE_AUTH_TOKEN is left
-      # alone and npm authenticates through OIDC. It has to be written conditionally:
-      # an EMPTY NODE_AUTH_TOKEN is still a value, and npm would use it instead of
-      # falling back to OIDC. Delete the secret once the trusted publisher is set up.
-      - name: Use NPM_TOKEN when it is set
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -n "$NPM_TOKEN" ]; then
-            echo "::add-mask::$NPM_TOKEN"
-            echo "NODE_AUTH_TOKEN=$NPM_TOKEN" >> "$GITHUB_ENV"
-            echo "Publishing with NPM_TOKEN (bootstrap)"
-          else
-            echo "NPM_TOKEN is not set: publishing through OIDC trusted publishing"
-          fi
       # Recovery idempotency: when the dispatch lever re-runs a partially published
       # release (npm succeeded, a later step failed), a republish would fail the job
       # before the remaining steps get their second chance. Skip the publish when
