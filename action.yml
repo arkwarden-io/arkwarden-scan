@@ -3,7 +3,7 @@ description: "Deterministic Terraform scan (fmt, validate, TFLint, Trivy, Checko
 author: ArkWarden
 branding:
   icon: shield
-  color: blue
+  color: orange
 
 inputs:
   working-directory:
