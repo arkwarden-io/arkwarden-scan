@@ -144,6 +144,8 @@ introduces are judged.
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
 | `baseline` | `pull-request` | `pull-request` (judge only what the pull request, or the merge group, introduces; on a push, as `file`), `file` (the committed baseline), or `none`. `pull-request` scans the base commit too, so a pull request takes about twice as long; `file` scans once |
 | `require-sandbox` | `false` | `true` refuses a command the runner cannot sandbox instead of running it unsandboxed, and sandboxes on a CI the sandbox does not recognise; anything but `true` or `false` fails the step |
+| `cloud` | `false` | `true` reports a default-branch scan to ArkWarden Cloud (see below) |
+| `api-token` | | an ArkWarden organisation token for that report, where the job cannot use the OIDC path; read only with `cloud: true` |
 | `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch, or of a merge group's base commit (needs `contents: read`); used for that fetch only |
 
 | Output | Meaning |
@@ -185,6 +187,52 @@ any command it cannot give one, so such a runner fails closed instead. The `arkw
 and the GitLab and Azure Pipelines templates take the same switch from the environment variable
 `ARKWARDEN_REQUIRE_SANDBOX` (`true`, `false`, `1` or `0`; anything else ends the run with no
 verdict, exit code 2).
+
+### Reporting to ArkWarden Cloud
+
+The Action sends nothing anywhere unless the workflow sets `cloud: true`. Then a run on the
+repository's default branch, started by a `push`, a `schedule` or `workflow_dispatch`, posts its
+result to ArkWarden Cloud, where it becomes the repository's current findings and posture. A
+pull request, a merge group or any other event reports nothing, so a fork never can, and a scan
+that found no Terraform or failed reports nothing rather than clear the repository's findings.
+
+What is sent: each finding's rule, severity, category, file and line, the scanner's message with
+secrets redacted, its rule page and its suppression, plus the gate's verdict, the commit, the run's
+number and id, and this Action's name and version. Never the Terraform itself: no file contents
+and no source lines. A private repository's report counts against your ArkWarden plan's
+private-repository limit; a public repository is free.
+
+With the ArkWarden GitHub App installed on the repository, the job's GitHub OIDC token is the
+credential and no secret is stored:
+
+```yaml
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token the Cloud report is sent with
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<sha> # pin a full commit SHA
+        with:
+          persist-credentials: false
+      - uses: arkwarden-io/arkwarden-scan@<sha> # pin a full commit SHA
+        with:
+          cloud: true
+          fail-on: never # report the findings; leave the gate to pull requests
+```
+
+Without the App, pass an organisation token from a secret instead: `api-token: ${{ secrets.ARKWARDEN_API_TOKEN }}`.
+A report the Cloud refuses, or one that cannot be sent, is a warning in the log: it never fails the
+step or changes the outputs.
 
 ## `.arkwarden.yml`
 

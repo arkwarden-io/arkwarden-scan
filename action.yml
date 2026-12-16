@@ -72,6 +72,24 @@ inputs:
       inconclusive. Set it to 'true' on self-hosted runners. Only true or false are accepted.
     required: false
     default: "false"
+  cloud:
+    description: >-
+      Report the scan to ArkWarden Cloud: the findings (rule, severity, file, line, the scanner's
+      message with secrets redacted, the suppression) and the gate's verdict, never the Terraform
+      itself. Only a push, schedule or workflow_dispatch run on the default branch reports, as a
+      full snapshot of the repository's findings; a pull request, a merge group or any other event
+      reports nothing. The credential is the job's OIDC token (give the job
+      `permissions: id-token: write`, with the ArkWarden GitHub App installed on the repository),
+      or api-token. A report that cannot be sent is a warning and never changes the verdict or the
+      outputs.
+    required: false
+    default: "false"
+  api-token:
+    description: >-
+      An ArkWarden organisation token for the Cloud report, for a repository where the job cannot
+      use the GitHub App's OIDC path. Pass it from a secret. Read only when cloud is true.
+    required: false
+    default: ""
 
   token:
     description: >-

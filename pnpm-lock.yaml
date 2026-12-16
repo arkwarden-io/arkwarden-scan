@@ -20,6 +20,9 @@ importers:
       '@arkwarden/nomenclature':
         specifier: ^0.1.6
         version: 0.1.7
+      '@arkwarden/report-contract':
+        specifier: ^0.2.3
+        version: 0.2.3
       arg:
         specifier: ^5.0.2
         version: 5.0.2
@@ -110,6 +113,10 @@ packages:
   '@arkwarden/nomenclature@0.1.7':
     resolution: {integrity: sha512-kKrfR+pdE0tznqFhdgx84oTdGex57zyf6mXhJ/3G5noe7C+L+OHmNKIwCY2qzrlb/ENB1A+Fzg2uXPvIpuhfiA==}
     engines: {node: '>=20'}
+
+  '@arkwarden/report-contract@0.2.3':
+    resolution: {integrity: sha512-hl0SqfEI0R6eDWbSbEN3TH/mIrSQc/bckHgh+OEcY5HIdCRiPsk43KkqMhrVpJT11fYLFHF9DaLp1j+c+ts8Eg==}
+    engines: {node: '>=24'}
 
   '@arkwarden/sandbox@0.3.6':
     resolution: {integrity: sha512-+4dwATgMXVyXsWND7+nRvmyn3bz/XLFDS5NKE5HAxbwjryIR1OFqmI/9EpgH850OwWc27jeB2BHO8NCD7MDGSw==}
@@ -1925,6 +1932,8 @@ snapshots:
       semver: 7.8.6
 
   '@arkwarden/nomenclature@0.1.7': {}
+
+  '@arkwarden/report-contract@0.2.3': {}
 
   '@arkwarden/sandbox@0.3.6':
     dependencies:

@@ -17,11 +17,12 @@
  * holds everything, and stays on the runner unless a later step uploads it.
  */
 
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { errorMessage } from "@arkwarden/core/errors";
 import { writeHarnessFile } from "@arkwarden/sandbox/seal";
+import { type CloudReportInput, reportToCloud } from "#src/action/cloudReport";
 import {
   type Payload,
   pullRequestOf,
@@ -65,6 +66,21 @@ export interface ActionDeps {
   scan?: GateScan;
   guard?: (mode: GuardMode) => { restore(): void; withheld(): number };
   setEnv?: (name: string, value: string) => void;
+  report?: (input: CloudReportInput, wf: Workflow) => Promise<void>;
+}
+
+/** The Action's own version, from the package.json at the root of its checkout. */
+function actionVersion(actionRoot: string): string {
+  try {
+    const version = (
+      JSON.parse(readFileSync(join(actionRoot, "package.json"), "utf8")) as {
+        version?: unknown;
+      }
+    ).version;
+    return typeof version === "string" ? version : "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -370,6 +386,22 @@ export async function runAction(deps: ActionDeps): Promise<number> {
     // a scan that never started because its settings could not be read says why and how to fix it
     const why = run.settingsError ? ` — ${run.settingsError}` : "";
     wf.annotate({ level: verdictLevel(run.verdict), message: `${verdictLine(run)}${why}` });
+  }
+
+  if (inputs.cloud) {
+    await (deps.report ?? reportToCloud)(
+      {
+        run,
+        env,
+        payload,
+        apiToken: inputs.apiToken,
+        workspace,
+        cwd,
+        sha: headCommit(cwd) ?? env.GITHUB_SHA,
+        version: actionVersion(deps.actionRoot),
+      },
+      wf,
+    );
   }
 
   const verdict = gateVerdict(run, nothingScanned);

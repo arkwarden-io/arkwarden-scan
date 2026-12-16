@@ -26,6 +26,10 @@ export interface ActionInputs {
   baseline: Baseline;
   /** authorises the one fetch of a pull request's base branch; empty when the workflow gave none */
   token: string;
+  /** report the scan to ArkWarden Cloud; off unless the workflow turns it on */
+  cloud: boolean;
+  /** an ArkWarden organisation token for the Cloud report; empty for the OIDC path */
+  apiToken: string;
 }
 
 /** `INPUT_<NAME>`, the way the runner names an input: upper case, spaces as underscores. */
@@ -84,5 +88,7 @@ export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {
     details: choice(env, "details", DETAILS, "auto"),
     baseline: choice(env, "baseline", BASELINES, "pull-request"),
     token: input(env, "token"),
+    cloud: bool(env, "cloud", false),
+    apiToken: input(env, "api-token"),
   };
 }
