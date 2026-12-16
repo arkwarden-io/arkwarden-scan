@@ -118,6 +118,16 @@ never written to the git config, the log, a scanner or Terraform. If the base ca
 fetched the step warns why and the gate is `inconclusive`; give the token `contents: read`
 or check out with `fetch-depth: 0`.
 
+**Merge queues.** Add `merge_group` to the workflow's `on:` (a required check that does not run
+on `merge_group` never reports, and the queue waits on it). A merge queue run checks out the group's
+head, which holds the queued pull request's own edits, so it is judged as a pull request is: the
+policy (`.arkwarden.yml`, the baseline, suppression waivers) is read from `merge_group.base_sha`,
+the group's parent commit, which is the base branch's tip or the head of the group queued ahead of
+it. That commit is fetched by id with the same `token`; if it cannot be fetched, or the event names
+no base, the gate is `inconclusive` and the step fails under the default `fail-on`. With
+`baseline: pull-request` the group is reviewed against `base_sha` too, and only the findings it
+introduces are judged.
+
 | Input | Default | What it does |
 | --- | --- | --- |
 | `working-directory` | `.` | the directory to scan, inside the workspace |
@@ -126,8 +136,8 @@ or check out with `fetch-depth: 0`.
 | `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
-| `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request introduces) |
-| `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch (needs `contents: read`); used for that fetch only |
+| `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request, or the merge group, introduces) |
+| `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch, or of a merge group's base commit (needs `contents: read`); used for that fetch only |
 
 | Output | Meaning |
 | --- | --- |

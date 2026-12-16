@@ -701,6 +701,84 @@ describe("trust and review", () => {
     );
   });
 
+  describe("a merge queue run", () => {
+    const mergeGroupEvent = {
+      repository: { full_name: "o/r", visibility: "private" },
+      action: "checks_requested",
+      merge_group: {
+        base_ref: "refs/heads/main",
+        base_sha: "a".repeat(40),
+        head_ref: "refs/heads/gh-readonly-queue/main/pr-3-bbbb",
+        head_sha: "b".repeat(40),
+      },
+    };
+    const env = { GITHUB_EVENT_NAME: "merge_group" };
+
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        encoding: "utf-8",
+      }).trim();
+
+    /** the workspace as a queue checkout: one commit on top of a base that origin serves by id. */
+    function queueWorkspace(): { baseSha: string; headSha: string } {
+      const origin = join(root, "origin");
+      mkdirSync(origin);
+      git(origin, "init", "-q", "-b", "main");
+      writeFileSync(join(origin, ".arkwarden.yml"), "severity_threshold: high\n");
+      git(origin, "add", ".");
+      git(origin, "commit", "-qm", "base");
+      const baseSha = git(origin, "rev-parse", "HEAD");
+      git(workspace, "init", "-q", "-b", "queue");
+      git(workspace, "remote", "add", "origin", `file://${origin}`);
+      git(workspace, "add", ".");
+      git(workspace, "commit", "-qm", "the group");
+      return { baseSha, headSha: git(workspace, "rev-parse", "HEAD") };
+    }
+    const groupAt = (baseSha: string) => ({
+      ...mergeGroupEvent,
+      merge_group: { ...mergeGroupEvent.merge_group, base_sha: baseSha },
+    });
+
+    it("reviews the group against merge_group.base_sha with baseline: pull-request", async () => {
+      const q = queueWorkspace();
+      const r = await act({ baseline: "pull-request", "fail-on": "never" }, groupAt(q.baseSha), {
+        env,
+      });
+      expect(r.code).toBe(0);
+      expect(state.calls[0]?.[1]).toEqual({ baseSha: q.baseSha, headSha: q.headSha });
+    });
+
+    it("takes the gate settings from merge_group.base_sha, not from the group's head", async () => {
+      const q = queueWorkspace();
+      // the queued change relaxes the policy
+      writeFileSync(join(workspace, ".arkwarden.yml"), "severity_threshold: critical\n");
+      git(workspace, "add", ".");
+      git(workspace, "commit", "-qm", "relax the policy");
+      await act({ "working-directory": "." }, groupAt(q.baseSha), { env });
+      expect(state.calls[0]?.[0].payload).toMatchObject({ severityThreshold: "high" });
+    });
+
+    it("does not review the group with the default baseline", async () => {
+      await act({}, mergeGroupEvent, { env });
+      expect(state.calls[0]?.[1]).toBeUndefined();
+    });
+
+    it("hands the token input to the base fetch, as on a pull request", async () => {
+      const setEnv = vi.fn();
+      await act({ token: "ghs_queue" }, mergeGroupEvent, { env, setEnv });
+      expect(setEnv).toHaveBeenCalledWith("ARKWARDEN_BASE_FETCH_TOKEN", "ghs_queue");
+    });
+
+    it("is inconclusive, and fails the step, when the group's base cannot be fetched", async () => {
+      // the workspace is not a git checkout: nothing can be fetched
+      const r = await act({}, mergeGroupEvent, { env });
+      expect(r.outputs["findings-gate"]).toBe("inconclusive");
+      expect(r.code).toBe(1);
+      expect(r.log).toMatch(/base branch "main" is not available locally and could not be fetched/);
+    });
+  });
+
   it("does not review a push", async () => {
     await act({ baseline: "pull-request" });
     expect(state.calls[0]?.[1]).toBeUndefined();
