@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The scan settings: which scanners run, where they may connect, what the
  * scan reads and what fails the gate. Parsed from the action inputs with

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // A tool that is given a credential and evaluates the checked-out tree (infracost) runs in the
 // sandbox with a home of its own and a PATH of its own, so nothing the agent planted in the
 // shell's home (`~/.gitconfig`, `~/.config/<tool>`) or on a writable PATH entry runs with the key.

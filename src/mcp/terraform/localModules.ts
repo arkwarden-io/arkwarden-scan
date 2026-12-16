@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The local `module` calls a Terraform root reaches, followed through every
  * local module it calls in turn, each resolved against the disk.

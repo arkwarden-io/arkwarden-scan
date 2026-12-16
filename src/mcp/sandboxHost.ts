@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // What this scanner adds to the sandbox, and how a process takes it.
 //
 // The sandbox (`@arkwarden/sandbox`: the runner, its seals, the shell's home, environment and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Validation for paths the post hook reads back out of `$GITHUB_STATE`. Runs from the `post:`
 // hook (entryPost.ts), so imports here MUST stay stdlib-only —
 // `entryPost.stdlibOnly.test.ts` walks the transitive graph.

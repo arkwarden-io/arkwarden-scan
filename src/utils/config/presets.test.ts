@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { parseArkwardenConfig } from "#src/utils/config/arkwardenConfig";
 import { ARKWARDEN_PRESETS, normalizeExtends, resolvePresets } from "#src/utils/config/presets";

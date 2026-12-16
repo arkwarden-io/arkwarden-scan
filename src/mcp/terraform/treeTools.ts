@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { sandboxMode } from "@arkwarden/sandbox/runner";
 import { noteScannerExposed } from "#src/mcp/terraform/scannerNetns";
 import { processSlot, type RunResult } from "#src/mcp/terraform/subprocess";

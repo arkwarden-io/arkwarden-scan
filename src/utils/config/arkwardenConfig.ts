@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Repo-committed `.arkwarden.yml` / `.arkwarden.json` config (the follow-up
  * to the unified `tools_enabled` input). A thin layer that sits **under** the

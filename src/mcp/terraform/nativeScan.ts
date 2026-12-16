@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The native rule pack as a scanner — one `ScannerOutcome` alongside trivy /
  * checkov / tflint, so everything downstream (grouping, severity gating,

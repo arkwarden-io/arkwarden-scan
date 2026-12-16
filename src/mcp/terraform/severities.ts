@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The severity levels, most severe first. The one list: the schemas of the tools, the
  * `severity_threshold` input and the remediation command read it from here (`types.ts` has it

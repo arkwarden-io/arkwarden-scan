@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * M-D rule 1 — `required_version`, `required_providers`, and whether the
  * constraints — the providers' AND the core CLI's — actually pin.

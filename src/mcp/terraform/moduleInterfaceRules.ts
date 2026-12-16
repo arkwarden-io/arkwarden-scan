@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * M-D rule 4 — a module's public interface: typed variables, and descriptions on
  * what a consumer actually reads.

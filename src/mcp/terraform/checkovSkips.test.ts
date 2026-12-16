@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `__fixtures__/checkovSkipReport.json` is what checkov 3.3.22 prints for `-o json --check CKV_AWS_18`
  * over two buckets, `a` (line 1) with a `checkov:skip` comment and `b` (line 5) without one.

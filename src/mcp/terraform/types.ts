@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { type } from "arktype";

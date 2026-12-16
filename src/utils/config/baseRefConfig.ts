@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Trust boundary for the repo-committed `.arkwarden.yml` on a PULL-REQUEST run.
  *

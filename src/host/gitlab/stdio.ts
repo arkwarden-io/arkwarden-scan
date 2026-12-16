@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { StringDecoder } from "node:string_decoder";
 import type { StdioGuard } from "#src/host/azureDevOps/stdio";

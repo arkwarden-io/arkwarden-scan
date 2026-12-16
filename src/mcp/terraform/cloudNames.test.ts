@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { scanCloudNames } from "#src/mcp/terraform/cloudNames";
 import { type NamingPolicy, parseNamingPolicy } from "#src/mcp/terraform/namingPolicy";

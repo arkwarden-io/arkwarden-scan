@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { defineConfig, mergeConfig } from "vitest/config";
 import base from "./vitest.config.ts";

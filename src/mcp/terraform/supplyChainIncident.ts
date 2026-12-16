@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The HashiCorp CI breach of 5 December 2026, as data the supply-chain rules share.
  *

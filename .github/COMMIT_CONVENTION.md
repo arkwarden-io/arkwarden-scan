@@ -143,7 +143,7 @@ not just look wrong in the log; it cuts the wrong release.
 Never hand-edit `version` in `package.json`, `CHANGELOG.md` or
 `.release-please-manifest.json`; release-please owns all three.
 
-**This repository is public (AGPL-3.0-or-later).** Never describe, quote or
+**This repository is public (AGPL-3.0-only).** Never describe, quote or
 reference anything from a private repository in a commit message here.
 
 **Scopes:** none are established yet. Prefer `scanners`, `rules`, `cli`,

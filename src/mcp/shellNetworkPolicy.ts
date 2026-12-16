@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * What the sandboxed shell may reach, and how a repo changes it (SEC-06): this
  * product's default allow-list and the reading of the two `.arkwarden.yml` keys

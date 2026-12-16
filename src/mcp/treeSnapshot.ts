@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_TF_FILE_BYTES, type WalkResult, walkFilesBySuffixDetailed } from "#src/mcp/modules";

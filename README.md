@@ -216,6 +216,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 ## Licence
 
-[AGPL-3.0-or-later](LICENSE). Contributions are accepted under the
+[AGPL-3.0-only](LICENSE). Contributions are accepted under the
 [Contributor License Agreement](CLA.md). Report security issues as described in
 [SECURITY.md](SECURITY.md).

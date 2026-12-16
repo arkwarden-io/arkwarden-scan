@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `@arkwarden/scan/internal/types`: for ArkWarden's own packages; may change in
  * any release. No semver guarantee: the finding model an outside user relies on

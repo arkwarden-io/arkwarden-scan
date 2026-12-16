@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { LOCK_FILE_CHANGED_AFTER_BREACH } from "#src/mcp/terraform/nativeRules";
 import { parseLockFile, scanProviderLockFiles } from "#src/mcp/terraform/providerLockFiles";

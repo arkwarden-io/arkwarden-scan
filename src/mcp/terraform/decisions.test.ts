@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `terraform/decisions.ts` — grouping, batching, autonomy, refusal, confidence,
  * co-location and preventive controls. Migrated verbatim from the

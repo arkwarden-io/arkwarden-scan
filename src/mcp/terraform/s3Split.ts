@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `deprecated-s3-bucket-argument` — the AWS provider v4 `aws_s3_bucket` split.
  *

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { posix } from "node:path";
 import { type } from "arktype";
 import type { ExternalFinding } from "#src/mcp/terraform/cspm";

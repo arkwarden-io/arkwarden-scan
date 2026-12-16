@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `name-invalid` and `name-off-convention` for a name a variable builds, read from
  * the plan the workflow supplied ([[suppliedPlan]]).

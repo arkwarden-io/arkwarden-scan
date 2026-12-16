@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /** The `arkwarden-scan` executable: `bin` in package.json points here (built to dist/cli/main.js). */
 
 import { errorMessage } from "@arkwarden/core/errors";

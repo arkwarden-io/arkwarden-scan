@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // The engine's own Terraform runs in the shell's sandbox: init, validate, plan, show and
 // providers schema execute what the agent can write (providers, modules, data sources),
 // so they get the shell's namespaces, seals, home and network allow-list, and are never

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 /**
  * Throttled requests (429, and 503 with a `Retry-After`) are tried again after the wait the

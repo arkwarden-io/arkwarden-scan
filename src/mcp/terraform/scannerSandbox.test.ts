@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * A scanner that reads code or configuration out of the checked-out tree does not run it on
  * the host. A `.checkov.yaml` with `external-checks-dir` is Python that checkov imports, and a

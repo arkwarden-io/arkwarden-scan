@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `identifier-style` — Terraform block labels that depart from the style every
  * published guide agrees on: lower-case words joined by underscores, and no

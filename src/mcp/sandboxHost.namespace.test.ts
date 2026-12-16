@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // This Action's seal against a real mount namespace. Every other test of the sandbox reads the
 // script it builds or mocks `spawn`; this one runs it with `sudo unshare`, the way a
 // GitHub-hosted runner does, and checks what the sandboxed command can and cannot write:

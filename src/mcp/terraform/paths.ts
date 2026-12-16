@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { join } from "node:path";
 import { discoverTerraformRoots } from "#src/mcp/roots";
 import { run } from "#src/mcp/terraform/subprocess";

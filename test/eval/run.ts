@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * CLI for the detection-quality eval. Runs the full
  * deterministic scanner toolchain over a known-defect target and diffs the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { resolveRepoRoot } from "@arkwarden/sandbox/runner";
 import { findBinaryOutsideRoots } from "@arkwarden/sandbox/trustedBinary";
 import { readTempDir } from "#src/utils/env";

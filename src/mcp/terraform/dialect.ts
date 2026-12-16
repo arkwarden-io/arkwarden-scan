@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * TOFU-1 — dialect tolerance for mixed Terraform / OpenTofu estates.
  *

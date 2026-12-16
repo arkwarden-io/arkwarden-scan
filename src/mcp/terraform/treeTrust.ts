@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { log } from "#src/utils/cli";
 import { type TriggererInput, triggererBelowWriteReason } from "#src/utils/config/triggerTrust";
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `terraform/paths.ts` — repo-relative path normalization and multi-root
  * discovery. Migrated verbatim from the `mcp/terraform.test.ts` monolith (E12).

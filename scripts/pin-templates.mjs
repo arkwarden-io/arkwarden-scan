@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Keeps the two sha256 pins in the CI templates equal to the release files they download:
  * ARKWARDEN_SCAN_SHA256 (the bundled command) and CHECKOV_REQUIREMENTS_SHA256 (the hashed Checkov

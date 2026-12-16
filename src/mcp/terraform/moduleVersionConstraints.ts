@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Registry MODULE version constraints that do not pin — the standing half of the
  * promise the push guardrail already keeps.

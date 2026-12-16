@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Scan flavors: named scanner selections, so a workflow can pick a toolchain with one word
  * instead of a `tools_enabled` list.

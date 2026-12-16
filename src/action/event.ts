@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * What the Action reads from the workflow event: the repository's visibility, the pull
  * request a run belongs to, and whether the checked-out tree may be executed.

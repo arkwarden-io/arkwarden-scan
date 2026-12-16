@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Renders a Stryker `mutation.json` report as the mutation workflow's job
  * summary: the overall score against the break threshold, then one row per

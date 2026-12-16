@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from "node:fs";
 import * as core from "@actions/core";
 import { afterEach, describe, expect, it, vi } from "vitest";

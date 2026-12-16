@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /** The Action's inputs, read from `INPUT_*` and checked. A bad value fails the run. */
 
 import { FLAVORS, type Flavor, isFlavor } from "#src/gate/flavor";

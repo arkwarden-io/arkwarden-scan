@@ -15,7 +15,7 @@
   "bugs": {
     "url": "https://github.com/arkwarden-io/arkwarden-scan/issues"
   },
-  "license": "AGPL-3.0-or-later",
+  "license": "AGPL-3.0-only",
   "author": "Gabriel Ignat",
   "repository": {
     "type": "git",
