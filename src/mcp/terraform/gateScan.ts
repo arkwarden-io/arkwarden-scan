@@ -450,7 +450,9 @@ async function reviewScans(
     // absent from the head they would read as RESOLVED, absent from the base as
     // introduced. Judge the head on its own findings instead, as when there is no
     // base, and say so.
-    if (ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
+    // A directory the base does not have is not a scan that failed: there is nothing in it to
+    // find, no scanner ran there, and every finding of the head is the change's own.
+    if (existsSync(base.cwd) && ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
       log.warning(
         "» scan delta: the same scanners did not run on the base and the head " +
           `(base: [${ranSet(baseOutcomes)}], head: [${ranSet(headOutcomes)}]) — no delta, every finding is judged on the head`,
