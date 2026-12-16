@@ -1075,14 +1075,15 @@ const dataDirWritable = (): boolean => {
   }
 };
 
-/** where an untrusted scan's tflint files go: the engine's private data dir the
- *  sandbox fences. The dir is otherwise only made for Codex auth, so it is
- *  made here when missing: a fork-PR review with no Codex run would find none,
- *  and tflint would never run on it. Undefined when it cannot be made (not CI,
- *  or no passwordless sudo): the temp dir is reachable by the agent, so tflint
- *  is then not run on an untrusted tree. */
+/** where an untrusted scan's engine-owned scanner files go. On a CI runner, the engine's private
+ *  data dir the sandbox fences: it is made here when missing, since a fork-PR review would find
+ *  none, and the scanner would never run on it. Undefined when it cannot be made (no
+ *  passwordless sudo): the temp dir is reachable by what runs in the job, so the scanners that
+ *  read their config from the tree are then not run on an untrusted tree. Off CI (the CLI, the
+ *  Docker image on a workstation) nothing else runs beside the scan, so a private directory in
+ *  the temp dir does, and the scanners run as they do on a runner. */
 function untrustedTflintBase(): string | undefined {
-  if (!isCiRun()) return undefined;
+  if (!isCiRun()) return tmpdir();
   if (dataDirWritable()) return ARKWARDEN_DATA_DIR;
   try {
     bootstrapArkwardenDataDir();

@@ -64,8 +64,9 @@ everything (a scanner is missing, a root could not be validated) the verdict is
 
 Without `--trust-tree` the directory is treated as someone else's code: `terraform
 init` and `validate`, which start the providers the code names, do not run, and
-the tree's own scanner config is not read. `--flavor full` adds TFLint, and
-Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
+the tree's own scanner config is not read: Trivy and Checkov (and TFLint, with
+`--flavor full`) run with config of their own, on a workstation as on a CI runner.
+`--flavor full` adds TFLint, and Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
 posts the verdict to the pipeline and the pull or merge request. On a CI host
 (GitHub Actions, GitLab CI, Azure Pipelines) with a public project, or one whose
 visibility cannot be read (a GitLab `internal` project counts as public), the

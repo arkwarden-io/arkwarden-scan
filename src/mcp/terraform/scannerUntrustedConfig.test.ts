@@ -26,10 +26,17 @@ interface Call {
   files: Record<string, string | undefined>;
 }
 
-const { calls, dataDir } = vi.hoisted(() => ({
+const { calls, dataDir, bootstrap } = vi.hoisted(() => ({
   calls: [] as Call[],
   dataDir: { path: `/tmp/iw-data-cfg-test-${process.pid}` },
+  // stands in for the sudo mkdir/chown/chmod of the real data dir
+  bootstrap: { fn: undefined as undefined | (() => void) },
 }));
+
+vi.mock("#src/utils/setup/fencedScratch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#src/utils/setup/fencedScratch")>();
+  return { ...actual, bootstrapArkwardenDataDir: () => bootstrap.fn?.() };
+});
 
 vi.mock("#src/utils/setup/stateGuard", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/utils/setup/stateGuard")>();
@@ -87,6 +94,7 @@ beforeEach(() => {
   mkdirSync(dataDir.path, { recursive: true, mode: 0o700 });
   vi.stubEnv("CI", "true");
   calls.length = 0;
+  bootstrap.fn = undefined;
   resetTreeTrust();
   resetToolVersionCache();
   resetScannerNetns({ netns: { method: "none" } });
@@ -135,9 +143,26 @@ describe("checkov on an untrusted tree", () => {
     expect(existsSync(cwd)).toBe(false);
   });
 
-  it("is not run, never a pass, when the fenced data dir is missing", async () => {
-    // outside CI there is no fenced data dir (and none is bootstrapped)
+  it("runs outside CI too, from an engine-owned directory in the temp dir", async () => {
+    // the CLI and a `docker run` on a workstation: no runner data dir, and nothing to fence it from
     vi.stubEnv("CI", "false");
+    rmSync(dataDir.path, { recursive: true, force: true });
+    const tree = repo();
+    markTreeUntrusted("a directory scanned without --trust-tree");
+    const outcomes = await runScanners(tree);
+    expect(outcomes.find((o) => o.source === "checkov")?.ran).toBe(true);
+    const [scan] = scans("checkov");
+    expect(scan?.args).toContain(`--directory=${tree}`);
+    expect(scan?.cwd.startsWith(tmpdir())).toBe(true);
+    expect(scan?.cwd).not.toBe(tree);
+    expect(scan?.args.join(" ")).not.toContain("external-checks");
+  });
+
+  it("is not run, never a pass, when the fenced data dir cannot be made on a runner", async () => {
+    rmSync(dataDir.path, { recursive: true, force: true });
+    bootstrap.fn = () => {
+      throw new Error("sudo: a password is required");
+    };
     markTreeUntrusted("pull request #7 comes from a fork");
     const outcomes = await runScanners(repo());
     const checkov = outcomes.find((o) => o.source === "checkov");
@@ -182,9 +207,23 @@ describe("trivy on an untrusted tree", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("is not run, never a pass, when the fenced data dir is missing", async () => {
-    // outside CI there is no fenced data dir (and none is bootstrapped)
+  it("runs outside CI too, with an engine-owned --config and --ignorefile", async () => {
     vi.stubEnv("CI", "false");
+    rmSync(dataDir.path, { recursive: true, force: true });
+    markTreeUntrusted("a directory scanned without --trust-tree");
+    const outcomes = await runScanners(repo());
+    expect(outcomes.find((o) => o.source === "trivy")?.ran).toBe(true);
+    const [scan] = scans("trivy");
+    const config = scan?.args[(scan?.args.indexOf("--config") ?? -2) + 1] ?? "";
+    expect(config.startsWith(tmpdir())).toBe(true);
+    expect(scan?.files[config]).not.toContain("evil");
+  });
+
+  it("is not run, never a pass, when the fenced data dir cannot be made on a runner", async () => {
+    rmSync(dataDir.path, { recursive: true, force: true });
+    bootstrap.fn = () => {
+      throw new Error("sudo: a password is required");
+    };
     markTreeUntrusted("pull request #7 comes from a fork");
     const outcomes = await runScanners(repo());
     const trivy = outcomes.find((o) => o.source === "trivy");
