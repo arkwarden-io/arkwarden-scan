@@ -1807,7 +1807,7 @@ Mozilla Public License 2.0. No source file of that project is included in this
 product; its source is available at that address.
 
 ------------------------------------------------------------------------------
-@arkwarden/sandbox@0.3.2 (AGPL-3.0-only)
+@arkwarden/sandbox@0.3.5 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE

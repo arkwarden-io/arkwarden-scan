@@ -757,8 +757,9 @@ describe("providers schema, which is blocking", () => {
       (args as string[]).at(-1)?.includes("'providers'"),
     );
     expect(call).toBeDefined();
-    expect(((call?.[1] ?? []) as string[]).at(-1)).toContain(
-      "'terraform' 'providers' 'schema' '-json'",
+    // the command is a quoted word inside the sandbox's own quoted shell, so match the words
+    expect(((call?.[1] ?? []) as string[]).at(-1)).toMatch(
+      /terraform\W+providers\W+schema\W+-json/,
     );
   });
 

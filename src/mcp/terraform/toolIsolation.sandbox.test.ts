@@ -48,7 +48,20 @@ function spawned() {
     string[],
     { env: Record<string, string> },
   ];
-  return { cmd, args, env: opts.env, script: args.at(-1) ?? "" };
+  // under `sudo` the command's environment rides as `env NAME=value ...` arguments, and the
+  // part of the script that runs after the privilege drop is one single-quoted word
+  const rider: Record<string, string> = {};
+  for (const arg of args.slice(1)) {
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(arg);
+    if (!assignment) break;
+    rider[assignment[1] as string] = assignment[2] as string;
+  }
+  return {
+    cmd,
+    args,
+    env: { ...opts.env, ...rider },
+    script: (args.at(-1) ?? "").replaceAll("'\\''", "'"),
+  };
 }
 
 let tempDir: string;
