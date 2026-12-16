@@ -1392,15 +1392,43 @@ async function scanTrivy(
   // (GHSA-69fq-xp46-6x23). Throws — a backdoored scanner is not a 'skip'.
   const egress = egressEnvFor("trivy", network);
   assertToolchainIntegrity("trivy", cwd, probeUnder("trivy", egress));
-  // `trivy config` runs the checks built into the pinned binary (`--skip-check-update`, see
-  // trivyArgs), so a changed checks bundle upstream cannot change a finding. It still resolves
-  // remote Terraform modules, so a denied trivy stays `partial`.
+  // `trivy config` runs the checks built into the pinned binary (`--skip-check-update` and an empty
+  // cache directory of its own, see trivyArgs), so neither a changed bundle upstream nor one an
+  // earlier run left on this host can change a finding. It still resolves remote Terraform
+  // modules, so a denied trivy stays `partial`.
   // `trivy.yaml` in the working directory names custom check directories, and
   // `.trivyignore` drops findings: on an untrusted tree trivy runs with
   // engine-owned versions of both (an explicit `--config` is read alone).
   const untrusted = untrustedTreeReason() !== undefined;
   using setup = untrusted ? untrustedScannerDir("iw-trivy-", UNTRUSTED_TRIVY_FILES) : undefined;
   if (untrusted && !setup) return notRunUnsafeConfig("trivy", "its config and ignore file");
+  // fresh and empty for this scan: trivy keeps its downloaded checks bundle in its cache directory
+  // and loads one found there even with `--skip-check-update`
+  let cacheDir: string;
+  try {
+    cacheDir = mkdtempSync(join(tmpdir(), "iw-trivy-cache-"));
+  } catch (error) {
+    return skipped(
+      "trivy",
+      `not run: its cache directory could not be made (${errorMessage(error)})`,
+    );
+  }
+  try {
+    return await scanTrivyIn(cwd, layout, scope, egress, setup, cacheDir);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+}
+
+/** {@link scanTrivy} once its integrity check, engine-owned config and cache directory are in place. */
+async function scanTrivyIn(
+  cwd: string,
+  layout: TreeLayout,
+  scope: readonly string[] | undefined,
+  egress: ReturnType<typeof egressEnvFor>,
+  setup: UntrustedScannerDir | undefined,
+  cacheDir: string,
+): Promise<ScannerOutcome> {
   const runTrivy = async (args: string[]) => {
     if (setup && !setup.intact()) return notRunChangedConfig("trivy");
     // `--ignorefile` belongs to the `config` subcommand, so both go after it
@@ -1424,13 +1452,13 @@ async function scanTrivy(
   };
   const plan = trivyRuns(layout, scope);
   const [whole, ...perRoot] = plan;
-  const outcome = await runTrivy(trivyArgs(whole as TrivyRun));
+  const outcome = await runTrivy(trivyArgs(whole as TrivyRun, cacheDir));
   if (!outcome.ran) return outcome;
   // a few at a time (see mergeVariableRuns): each run is a few seconds, and the
   // base and head of a review overlap on top of that
   const failedRuns: string[] = [];
   const merged = mergeVariableRuns(outcome.concerns, perRoot, async (run) => {
-    const r = await runTrivy(trivyArgs(run));
+    const r = await runTrivy(trivyArgs(run, cacheDir));
     if (!r.ran) {
       log.warning(`» trivy with ${run.tfVars.join(", ")} did not run — ${r.skipped_reason}`);
       failedRuns.push(run.tfVars.join(", "));
@@ -1507,18 +1535,26 @@ export function trivyRuns(layout: TreeLayout, scope: readonly string[] | undefin
   return runs;
 }
 
-/** `trivy config` arguments for one run over the scan directory. */
-export function trivyArgs(run: TrivyRun): string[] {
+/**
+ * `trivy config` arguments for one run over the scan directory, with `cacheDir`, an empty
+ * directory made for this scan, as trivy's cache.
+ */
+export function trivyArgs(run: TrivyRun, cacheDir: string): string[] {
   // the memory cache: concurrent runs over two trees would otherwise contend
   // for the lock on trivy's on-disk scan cache, which a config scan never reuses
-  // `--skip-check-update`: the checks built into the pinned binary, not a bundle fetched from a
-  // registry at run time, so the same input gives the same findings for one Trivy version
+  // `--skip-check-update` and `--cache-dir`: the checks built into the pinned binary. The flag
+  // alone only stops the download: trivy still loads a bundle an earlier run or another tool left
+  // in `~/.cache/trivy`, so a host's findings would depend on what ran there before. An empty
+  // directory leaves it only the built-in checks, so the same input gives the same findings for
+  // one Trivy version, wherever it runs.
   const args = [
     "config",
     "--format",
     "json",
     "--quiet",
     "--skip-check-update",
+    "--cache-dir",
+    cacheDir,
     "--cache-backend",
     "memory",
   ];

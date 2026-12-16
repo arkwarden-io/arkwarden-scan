@@ -168,12 +168,14 @@ describe("trivy runs", () => {
     });
     const runs = trivyRuns(treeLayout(d), undefined);
     expect(runs).toHaveLength(1);
-    expect(trivyArgs(runs[0] as (typeof runs)[number])).toEqual([
+    expect(trivyArgs(runs[0] as (typeof runs)[number], "/run/cache")).toEqual([
       "config",
       "--format",
       "json",
       "--quiet",
       "--skip-check-update",
+      "--cache-dir",
+      "/run/cache",
       "--cache-backend",
       "memory",
       "--tf-vars",

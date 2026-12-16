@@ -13,8 +13,9 @@ and what is not:
 
 - The tools are held: each runs at a pinned version, and each download is checked
   against a sha256 written in this repository. Trivy runs with its checks built into
-  the pinned binary (`--skip-check-update`), so its rules change only when its pin
-  does, not when Aqua publishes a new checks bundle.
+  the pinned binary (`--skip-check-update`, with an empty cache directory made for each
+  scan), so its rules change only when its pin does: not when Aqua publishes a new checks
+  bundle, and not with a bundle an earlier run left in `~/.cache/trivy` on the machine.
 - Providers are not held. With `--trust-tree` (the Action's `trust-tree`), `terraform
   init` resolves the provider versions the code allows to whatever the registry serves
   that day and `terraform validate` runs them, so a tree with a provider range can
