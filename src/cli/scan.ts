@@ -591,7 +591,9 @@ function writeBaselineFrom(
     return EXIT.NO_VERDICT;
   }
   try {
-    const written = writeBaseline(cwd, run.concerns, new Date().toISOString().slice(0, 10));
+    // the open findings only: one a waiver hides is not accepted, so when the waiver lapses the
+    // finding is new again instead of already in the baseline
+    const written = writeBaseline(cwd, run.open, new Date().toISOString().slice(0, 10));
     console.log(
       `${prog}: wrote ${BASELINE_FILE} — ${written.keys.length} accepted, ` +
         `${written.resolved?.length ?? 0} in the resolved ledger`,

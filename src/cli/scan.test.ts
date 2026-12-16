@@ -455,6 +455,24 @@ describe("--write-baseline", () => {
     ]);
   });
 
+  it("does not accept a finding a waiver hides, so its expiry raises it again", async () => {
+    state.result = {
+      ...clean(),
+      concerns: [
+        concern("checkov:CKV_AWS_18", "high"),
+        concern("checkov:CKV_AWS_20", "high", {
+          suppression: { source: "policy", reason: "legacy", expires: "2099-01-01" },
+        }),
+      ],
+    };
+    expect(await cli("--write-baseline")).toBe(0);
+    const written = JSON.parse(readFileSync(join(dir, BASELINE_FILE), "utf8"));
+    expect(written.keys).toHaveLength(1);
+    expect(Object.values(written.index)).toEqual([
+      expect.objectContaining({ rule_id: "checkov:CKV_AWS_18" }),
+    ]);
+  });
+
   it("scans at the lowest severity", async () => {
     await cli("--write-baseline");
     expect(state.calls[0]?.[0].payload.severityThreshold).toBe("info");
