@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -64,33 +64,120 @@ describe("treeHash — the cache's self-invalidation property", () => {
     expect(treeHash(d, "sig")).not.toBe(key);
   });
 
-  // a multi-language scan reads the other frameworks' files too, and the key held
-  // Terraform only: an edit to a manifest or a Dockerfile was served the scan before it.
+  // a scanner reads more than the Terraform files: a policy document through file(), a template, a
+  // manifest or a Dockerfile of an enabled framework, a nested scanner config. A key over a chosen
+  // set of them served an edit to any other the scan from before it, and a review's base and head
+  // share this cache. Every file of the tree is keyed, whatever frameworks are enabled.
   it.each([
-    ["kubernetes", "deploy/app.yaml", "kind: Pod\n", "kind: Deployment\n"],
-    ["cloudformation", "stack.json", '{"Resources": {}}\n', '{"Resources": {"B": {}}}\n'],
-    ["bicep", "infra/main.bicep", "param a string\n", "param b string\n"],
-    ["dockerfile", "svc/Dockerfile", "FROM alpine\n", "FROM alpine\nUSER root\n"],
+    ["a file file() reads", "policy.json", '{"Effect": "Allow"}\n', '{"Effect": "Deny"}\n'],
+    ["a template", "templates/user_data.tftpl", "echo a\n", "echo b\n"],
+    ["a Terraform file nine directories down", "a/b/c/d/e/f/g/h/i/main.tf", "x = 1\n", "x = 2\n"],
+    ["a nested scanner config", "mod/.checkov.yaml", "skip-check: [A]\n", "skip-check: [B]\n"],
+    ["a nested TFLint config", "mod/.tflint.hcl", 'rule "a" {}\n', 'rule "b" {}\n'],
+    ["a manifest", "deploy/app.yaml", "kind: Pod\n", "kind: Deployment\n"],
+    ["a Dockerfile", "svc/Dockerfile", "FROM alpine\n", "FROM alpine\nUSER root\n"],
   ])(
-    "treats a %s file as part of the tree only when that framework is enabled",
-    async (fw, name, before, after) => {
+    "re-scans when %s changes, with the Terraform files and the frameworks untouched",
+    async (_what, name, before, after) => {
       runScannersMock.mockClear();
       const d = tmp();
       writeFileSync(join(d, "main.tf"), "x = 1\n");
       mkdirSync(join(d, dirname(name)), { recursive: true });
       writeFileSync(join(d, name), before);
-      const terraformOnly = { checkovFrameworks: ["terraform", "terraform_json"] };
-      const withFramework = { checkovFrameworks: ["terraform", "terraform_json", fw] };
-      await runScannersCached(d, terraformOnly);
-      await runScannersCached(d, withFramework);
-      expect(runScannersMock).toHaveBeenCalledTimes(2);
+      const opts = { checkovFrameworks: ["terraform", "terraform_json"] };
+      await runScannersCached(d, opts);
+      await runScannersCached(d, opts); // unchanged: a hit
+      expect(runScannersMock).toHaveBeenCalledTimes(1);
       writeFileSync(join(d, name), after);
-      await runScannersCached(d, terraformOnly); // the edit is outside what it scans: a hit
+      await runScannersCached(d, opts);
       expect(runScannersMock).toHaveBeenCalledTimes(2);
-      await runScannersCached(d, withFramework); // the edit is inside what it scans: a miss
-      expect(runScannersMock).toHaveBeenCalledTimes(3);
     },
   );
+
+  it("never keys two directories alike, whatever they hold", () => {
+    const base = tmp();
+    const head = tmp();
+    for (const d of [base, head]) writeFileSync(join(d, "main.tf"), "x = 1\n");
+    expect(treeHash(base, "sig")).not.toBe(treeHash(head, "sig"));
+    expect(treeHash(base, "sig")).toBe(treeHash(base, "sig"));
+  });
+
+  // a module called from a directory beside the one scanned (`source = "../../modules/sg"`) is read
+  // by the scanners but is not under the directory: it is keyed too, and followed from there
+  describe("a module outside the directory scanned", () => {
+    function estate(): { root: string; prod: string } {
+      const root = tmp();
+      const prod = join(root, "envs", "prod");
+      mkdirSync(prod, { recursive: true });
+      mkdirSync(join(root, "modules", "sg"), { recursive: true });
+      mkdirSync(join(root, "modules", "unused"), { recursive: true });
+      mkdirSync(join(root, "modules", "net"), { recursive: true });
+      writeFileSync(join(prod, "main.tf"), 'module "sg" {\n  source = "../../modules/sg"\n}\n');
+      writeFileSync(
+        join(root, "modules", "sg", "main.tf"),
+        'module "net" {\n  source = "../net"\n}\n',
+      );
+      writeFileSync(join(root, "modules", "sg", "rules.tf"), "x = 1\n");
+      writeFileSync(join(root, "modules", "net", "main.tf"), "n = 1\n");
+      writeFileSync(join(root, "modules", "unused", "main.tf"), "u = 1\n");
+      return { root, prod };
+    }
+
+    it.each([
+      ["the module", "modules/sg/rules.tf"],
+      ["a module that module calls", "modules/net/main.tf"],
+    ])("changes when %s changes", (_what, file) => {
+      const { root, prod } = estate();
+      const key = treeHash(prod, "sig");
+      writeFileSync(join(root, file), "x = 2\n");
+      expect(treeHash(prod, "sig")).not.toBe(key);
+    });
+
+    it("changes when a file the module reads appears beside it", () => {
+      const { root, prod } = estate();
+      const key = treeHash(prod, "sig");
+      writeFileSync(join(root, "modules", "sg", "policy.json"), "{}\n");
+      expect(treeHash(prod, "sig")).not.toBe(key);
+    });
+
+    it("ignores a directory no Terraform file names", () => {
+      const { root, prod } = estate();
+      const key = treeHash(prod, "sig");
+      writeFileSync(join(root, "modules", "unused", "main.tf"), "u = 2\n");
+      expect(treeHash(prod, "sig")).toBe(key);
+    });
+
+    it("changes when a module the configuration names appears where there was none", () => {
+      const { root, prod } = estate();
+      rmSync(join(root, "modules", "sg"), { recursive: true });
+      const key = treeHash(prod, "sig");
+      mkdirSync(join(root, "modules", "sg"));
+      writeFileSync(join(root, "modules", "sg", "main.tf"), "x = 1\n");
+      expect(treeHash(prod, "sig")).not.toBe(key);
+    });
+
+    it("re-scans when only the module changed", async () => {
+      runScannersMock.mockReset();
+      runScannersMock.mockResolvedValue([] as never);
+      const { root, prod } = estate();
+      await runScannersCached(prod);
+      await runScannersCached(prod);
+      expect(runScannersMock).toHaveBeenCalledTimes(1);
+      writeFileSync(join(root, "modules", "sg", "rules.tf"), "x = 2\n");
+      await runScannersCached(prod);
+      expect(runScannersMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("does not key on init's output, so a scan is served the entry the one before it stored", () => {
+    const d = tmp();
+    writeFileSync(join(d, "main.tf"), "x = 1\n");
+    const key = treeHash(d, "sig");
+    mkdirSync(join(d, ".terraform", "providers"), { recursive: true });
+    writeFileSync(join(d, ".terraform", "providers", "p"), "binary");
+    writeFileSync(join(d, ".terraform.lock.hcl"), "# lock\n");
+    expect(treeHash(d, "sig")).toBe(key);
+  });
 
   it("changes when the toolchain signature changes (different selected tools)", () => {
     const d = tmp();
@@ -237,4 +324,41 @@ describe("runScannersCached — the supplied plan is part of the key", () => {
     await runScannersCached(d);
     expect(runScannersMock).toHaveBeenCalledTimes(3);
   });
+});
+
+describe("runScannersCached — a tree the key cannot vouch for", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "is scanned every time when a file in it cannot be read",
+    async () => {
+      runScannersMock.mockReset();
+      runScannersMock.mockResolvedValue([] as never);
+      const d = tmp();
+      writeFileSync(join(d, "main.tf"), "x = 1\n");
+      writeFileSync(join(d, "policy.json"), "{}\n");
+      chmodSync(join(d, "policy.json"), 0o000);
+      await runScannersCached(d);
+      await runScannersCached(d);
+      expect(runScannersMock).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+describe("runScannersCached — content behind a directory link", () => {
+  it.skipIf(process.platform === "win32")(
+    "re-scans when only what a link to a directory reaches changed",
+    async () => {
+      runScannersMock.mockReset();
+      runScannersMock.mockResolvedValue([] as never);
+      const d = tmp();
+      writeFileSync(join(d, "main.tf"), "x = 1\n");
+      // a directory the key leaves out, reached through a link the walk does not follow
+      mkdirSync(join(d, ".terraform", "shared"), { recursive: true });
+      writeFileSync(join(d, ".terraform", "shared", "policy.json"), '{"Effect": "Allow"}\n');
+      symlinkSync(join(d, ".terraform", "shared"), join(d, "policies"));
+      await runScannersCached(d);
+      writeFileSync(join(d, ".terraform", "shared", "policy.json"), '{"Effect": "Deny"}\n');
+      await runScannersCached(d);
+      expect(runScannersMock).toHaveBeenCalledTimes(2);
+    },
+  );
 });

@@ -3,9 +3,12 @@
  * Per-process cache for the READ-ONLY scan paths (the deferred 3.5 "tool-result
  * caching", scoped safely).
  *
- * The cache key is a CONTENT hash of the Terraform tree plus the active toolchain,
+ * The cache key is a CONTENT hash of the WHOLE tree plus the active toolchain,
  * which makes it self-invalidating: any file edit — a remediation fix above all —
  * changes the hash, so a stale result can never be returned for a changed tree.
+ * (A pull request's review scans its base and head through this cache in one
+ * process, so a key that left out a file a scanner reads would show the two as
+ * the same scan.)
  *
  * WHAT IS WIRED IN, AND WHY THAT SET. `terraform_scan`, and `runAssessmentPipeline`
  * — which means terraform_assess, terraform_emit_sarif, terraform_emit_evidence,
@@ -28,8 +31,19 @@
  * than writing through to the originals.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  type Dirent,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  type Stats,
+  statSync,
+} from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { MAX_TF_FILE_BYTES } from "#src/mcp/modules";
 import { planDigest } from "#src/mcp/terraform/plan";
 import { type RunScannersOptions, runScanners } from "#src/mcp/terraform/scanners";
@@ -75,110 +89,212 @@ const cache = new Map<string, Promise<ScannerOutcome[]>>();
  */
 const HASH_CHUNK = Buffer.allocUnsafe(64 * 1024);
 
-/** Every file the scanners read that can change their result: configuration in
- *  both syntaxes and both dialects, and variable values. A `.tf`-only key served
- *  a PR that changed nothing but `terraform.tfvars` the scan of the tree before
- *  it. Not the lock file: the scan's own `terraform init` writes one, and keying
- *  on it would make every scan miss the entry the one before it stored. */
-const KEYED_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tfvars", ".tfvars.json"] as const;
+/** The Terraform files the scan's snapshot holds, so the readers that follow the key do not read
+ *  them again. Every other file is hashed by streaming it. */
+const SNAPSHOT_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tfvars", ".tfvars.json"] as const;
 
-/** Scanner configuration at the root of the tree. These change what tflint,
- *  Trivy and Checkov report (rules enabled, findings ignored, a baseline) with
- *  no `.tf` change, so an edit to one must not be served the scan from before. */
-const KEYED_CONFIG_FILES = [
-  ".tflint.hcl",
-  ".trivyignore",
-  ".trivyignore.yaml",
-  "trivy.yaml",
-  ".checkov.yaml",
-  ".checkov.yml",
-  ".checkov.baseline",
-] as const;
+/** Directories no scanner reads that a scan itself writes to or that hold other tools' trees:
+ *  version control, `terraform init`'s output, the module cache and the dependency tree. Keying on
+ *  them would make every scan miss the entry the one before it stored. The lock file is left out for
+ *  the same reason: the scan's own `terraform init` writes one. */
+const UNKEYED_DIRS: ReadonlySet<string> = new Set([
+  ".git",
+  ".terraform",
+  ".terragrunt-cache",
+  ".external_modules",
+  "node_modules",
+]);
+const UNKEYED_FILES: ReadonlySet<string> = new Set([".terraform.lock.hcl"]);
 
-const YAML_OR_JSON = [".yaml", ".yml", ".json"] as const;
+/** The most a key reads. A tree past either bound is never cached: it is scanned every time, which
+ *  is slower and never wrong. */
+const MAX_KEYED_FILES = 50_000;
+const MAX_KEYED_BYTES = 512 * 1024 * 1024;
 
-/** The files each non-Terraform Checkov framework reads. Without these a multi-language
- *  scan served the scan from before an edit to a manifest, a template or a Dockerfile,
- *  because the key held Terraform files only. Frameworks that are not listed (the
- *  Terraform pair, `pulumi`) add nothing. */
-const FRAMEWORK_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
-  cloudformation: YAML_OR_JSON,
-  serverless: YAML_OR_JSON,
-  kubernetes: YAML_OR_JSON,
-  kustomize: YAML_OR_JSON,
-  ansible: YAML_OR_JSON,
-  helm: [...YAML_OR_JSON, ".tpl"],
-  arm: [".json"],
-  bicep: [".bicep"],
-  dockerfile: ["Dockerfile", ".dockerfile"],
-};
-
-/** The suffixes the enabled Checkov frameworks add to the Terraform ones. Pure. */
-function frameworkSuffixes(frameworks: readonly string[] | undefined): string[] {
-  return [...new Set((frameworks ?? []).flatMap((fw) => FRAMEWORK_SUFFIXES[fw] ?? []))];
+/** Where a run's key stands: the digest, and whether a result may be kept under it. */
+interface TreeKey {
+  key: string;
+  cacheable: boolean;
 }
 
-/** Content hash of every scanner-read file under `cwd` (sorted for determinism),
- *  mixed with an `extra` signature (the toolchain). Reading the files is cheap
- *  next to running Trivy/Checkov, and hashing CONTENT (not mtime) means an edit
- *  that rewrites a file in place still busts the key. `extraSuffixes` widens the
- *  walk to the files of the enabled non-Terraform frameworks. One walk covers every
- *  suffix, with the per-suffix file cap scaled to match. */
+/**
+ * A relative path a Terraform file names in a string: `"../modules/x"` (a module source, a
+ * `file()` argument, a template), or `"${path.module}/../x"`. Matched anywhere in the text, so
+ * more is found than a scanner reads, never less. The capture is the path from its first `.`.
+ */
+const RELATIVE_PATH = /(?:"|\$\{path\.(?:module|root)\}\/)(\.{1,2}(?:\/[^"\n$]*)?)/g;
+
+/**
+ * The content of EVERY file the scanners can read, hashed once, mixed with `extra` (the toolchain)
+ * and the directory scanned.
+ *
+ * A scanner reads more than the Terraform files: a policy document through `file()`, a template,
+ * a nested `.checkov.yaml` or `.tflint.hcl`, a Terraform file at any depth, a module the
+ * configuration calls from a directory beside the one scanned (`source = "../modules/x"`). A key
+ * over a chosen set of those served a pull request whose only change was a file outside it the scan
+ * of the tree before it, so a review's base and head, which share this cache, read as identical. So
+ * the key is the whole tree: every regular file, its path and bytes, with no depth or count bound,
+ * and the same for each directory outside it that a Terraform file names by a relative path
+ * (followed from there too). It names the directory scanned as well, so two directories never share
+ * an entry, whatever they hold. Hashing CONTENT (not mtime) means an edit that rewrites a file in
+ * place still busts it.
+ *
+ * A tree the key cannot vouch for is not cacheable: one past the size bounds, a file it cannot read,
+ * or a symlink to a directory (what lies behind it is not in the digest). Its key is unique, so no
+ * other scan is ever served it and it is never kept.
+ */
+function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
+  const h = createHash("sha256");
+  const root = resolve(cwd);
+  let cacheable = true;
+  let count = 0;
+  let total = 0;
+  /** the directories hashed so far, absolute: a path inside one needs no second look */
+  const covered: string[] = [];
+  const queue: { dir: string; label: string }[] = [{ dir: root, label: "" }];
+  const isCovered = (path: string): boolean =>
+    covered.some((dir) => path === dir || path.startsWith(dir + sep));
+
+  /** every file under `dir`, relative and sorted; marks the tree uncacheable when it cannot list one */
+  const filesUnder = (dir: string): string[] => {
+    const out: string[] = [];
+    const visit = (at: string, rel: string): void => {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(at, { withFileTypes: true });
+      } catch {
+        cacheable = false;
+        return;
+      }
+      for (const e of entries) {
+        if (!cacheable || count > MAX_KEYED_FILES) return;
+        const path = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (!UNKEYED_DIRS.has(e.name)) visit(join(at, e.name), path);
+        } else if ((e.isFile() || e.isSymbolicLink()) && !UNKEYED_FILES.has(e.name)) {
+          count++;
+          out.push(path);
+        }
+      }
+    };
+    visit(dir, "");
+    return out.sort();
+  };
+
+  /** hash one file's bytes; the file's bytes when it is a Terraform file the snapshot should hold */
+  const hashFile = (abs: string, held: boolean): Buffer | null => {
+    if (lstatSync(abs).isSymbolicLink()) {
+      // the link's own text, and what it reaches: a file's bytes (below). A directory behind it is
+      // not walked, and may be one the key leaves out (init's output, version control) or one
+      // outside the tree: the content behind it is not in the digest, so no key stands for the tree
+      h.update(readlinkSync(abs));
+      h.update("\0");
+      let target: Stats;
+      try {
+        target = statSync(abs);
+      } catch {
+        return null; // dangling: nothing is read through it
+      }
+      if (target.isDirectory()) {
+        cacheable = false;
+        return null;
+      }
+      if (!target.isFile()) return null;
+    }
+    total += statSync(abs).size;
+    if (total > MAX_KEYED_BYTES) {
+      cacheable = false;
+      return null;
+    }
+    // A file the snapshot holds is hashed from it, so the layout, roots and native pack that read
+    // it next do not read it again. Any other file is streamed: the digest is its bytes either way.
+    const bytes = held ? snap.bytes(abs, MAX_TF_FILE_BYTES) : null;
+    if (bytes) {
+      h.update(bytes);
+    } else {
+      const fd = openSync(abs, "r");
+      try {
+        let n: number;
+        // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic read-until-EOF
+        while ((n = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null)) > 0) {
+          h.update(n === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, n));
+        }
+      } finally {
+        closeSync(fd);
+      }
+    }
+    h.update("\0");
+    return bytes;
+  };
+
+  /** the paths outside every hashed directory that a Terraform file's text names */
+  const outsideRefs = (text: string, fileDir: string): string[] => {
+    const found = new Set<string>();
+    for (const m of text.matchAll(RELATIVE_PATH)) {
+      const named = m[1] as string;
+      // `path.root` is the scanned directory, not the file's: both are looked at
+      for (const path of [resolve(fileDir, named), resolve(root, named)]) {
+        if (!isCovered(path)) found.add(path);
+      }
+    }
+    return [...found].sort();
+  };
+
+  h.update(`dir\0${root}\0`);
+  for (let next = queue.shift(); next && cacheable; next = queue.shift()) {
+    covered.push(next.dir);
+    const refs = new Set<string>();
+    for (const rel of filesUnder(next.dir)) {
+      if (!cacheable) break;
+      const abs = join(next.dir, rel);
+      h.update(`${next.label}${rel}\0`);
+      try {
+        const snapshot = SNAPSHOT_SUFFIXES.some((suffix) => rel.endsWith(suffix));
+        const bytes = hashFile(abs, snapshot);
+        if (rel.endsWith(".tf") || rel.endsWith(".tf.json")) {
+          const text = (bytes ?? readFileSync(abs)).toString("utf8");
+          for (const ref of outsideRefs(text, dirname(abs))) refs.add(ref);
+        }
+      } catch {
+        // unreadable: the scanner may read what this walk cannot, so no key stands for the tree
+        cacheable = false;
+      }
+    }
+    for (const ref of [...refs].sort()) {
+      if (!cacheable) break;
+      if (isCovered(ref)) continue; // an earlier reference's directory holds it
+      let target: Stats;
+      try {
+        target = statSync(ref);
+      } catch {
+        h.update(`missing\0${ref}\0`); // a path that appears later is a change too
+        continue;
+      }
+      if (target.isDirectory()) {
+        queue.push({ dir: ref, label: `${ref}/` });
+        covered.push(ref);
+        continue;
+      }
+      h.update(`file\0${ref}\0`);
+      try {
+        hashFile(ref, false);
+      } catch {
+        cacheable = false;
+      }
+    }
+  }
+  h.update(extra);
+  if (!cacheable) h.update(`uncacheable\0${randomUUID()}`);
+  return { key: h.digest("hex"), cacheable };
+}
+
+/** The cache key of the tree at `cwd` under the toolchain signature `extra`: see {@link hashTree}. */
 export function treeHash(
   cwd: string,
   extra: string,
-  extraSuffixes: readonly string[] = [],
   snap: TreeSnapshot = new TreeSnapshot(),
 ): string {
-  const h = createHash("sha256");
-  const suffixes = [...new Set([...KEYED_SUFFIXES, ...extraSuffixes])];
-  const walk = snap.walk(cwd, suffixes, 8, 2000 * suffixes.length);
-  // a symlink at a Terraform file's place is read by the scanners but not by this walk, so a
-  // retargeted link would leave the key unchanged: a tree holding one is never served a cached scan
-  if (walk.symlinks && walk.symlinks.length > 0) h.update(`symlinked\0${randomUUID()}\0`);
-  const files = new Set([
-    ...walk.files,
-    ...KEYED_CONFIG_FILES.filter((name) => existsSync(join(cwd, name))),
-  ]);
-  for (const rel of [...files].sort()) {
-    h.update(rel);
-    h.update("\0");
-    // A file the snapshot holds (the common case) is hashed from it, so the
-    // layout, roots and native pack that read it next do not read it again. One
-    // too large to hold, or unreadable, is streamed from disk as before: the
-    // digest is the file's bytes either way.
-    const held = snap.bytes(join(cwd, rel), MAX_TF_FILE_BYTES);
-    if (held) {
-      h.update(held);
-      h.update("\0");
-      continue;
-    }
-    let fd: number | undefined;
-    try {
-      fd = openSync(join(cwd, rel), "r");
-      // The bytes fed to `update` are exactly the file's bytes in order, so the
-      // digest is identical to hashing it whole — chunking changes the memory
-      // profile, never the key.
-      let n: number;
-      // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic read-until-EOF
-      while ((n = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null)) > 0) {
-        h.update(n === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, n));
-      }
-    } catch {
-      h.update("<unreadable>");
-    } finally {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          /* already gone */
-        }
-      }
-    }
-    h.update("\0");
-  }
-  h.update(extra);
-  return h.digest("hex");
+  return hashTree(cwd, extra, snap).key;
 }
 
 /** Stable signature of the run's toolchain — the selected tools (the `enabled`
@@ -243,12 +359,9 @@ export async function runScannersCached(
   const stateFiles = JSON.stringify(findCommittedStateFiles(cwd));
   // one read of the tree for the key and, on a miss, for the scan it keys
   const snap = new TreeSnapshot();
-  const key = treeHash(
-    cwd,
-    `${toolchainSignature(opts)}\0${stateFiles}`,
-    frameworkSuffixes(opts.checkovFrameworks),
-    snap,
-  );
+  const { key, cacheable } = hashTree(cwd, `${toolchainSignature(opts)}\0${stateFiles}`, snap);
+  // a tree no key can vouch for is scanned fresh and its result kept for no one
+  if (!cacheable) return runScanners(cwd, opts, snap);
   const hit = cache.get(key);
   if (hit) {
     // re-insert so a key still in use is not the one evicted next.

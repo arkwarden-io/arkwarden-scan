@@ -24,6 +24,7 @@ import {
   changedTerraformFiles,
   initFailures,
   type RunScannersOptions,
+  runScanners,
 } from "#src/mcp/terraform/scanners";
 import { scanAddedSecrets } from "#src/mcp/terraform/secretScan";
 import { run } from "#src/mcp/terraform/subprocess";
@@ -57,10 +58,13 @@ import { resolveModuleCredentialEnv } from "#src/utils/setup/registryAuth";
 /** The scanner entry points a scan runs through; tests pass doubles. */
 export interface ScanScanners {
   runScannersCached: typeof runScannersCached;
+  /** the uncached run: the suppression review's re-scan of its copy of the tree, which must never be
+   *  served a result kept for another tree */
+  runScanners: typeof runScanners;
   changedTerraformFiles: typeof changedTerraformFiles;
 }
 
-const realScanners: ScanScanners = { runScannersCached, changedTerraformFiles };
+const realScanners: ScanScanners = { runScannersCached, runScanners, changedTerraformFiles };
 
 /**
  * What the gate scan reads from the run: its settings, its temporary directory,
@@ -213,7 +217,7 @@ async function scanTree(
     ? applySuppressionReview(
         scanned,
         await reviewScannerSuppressions(cwd, scanned, options, ctx.tmpdir, {
-          scan: scanners.runScannersCached,
+          scan: scanners.runScanners,
           countsOnly: ctx.countsOnly,
         }),
       )

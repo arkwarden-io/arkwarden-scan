@@ -64,6 +64,7 @@ function fakeScanners(concerns: Concern[], changed: Set<string> | null = null) {
   const runScannersCached = vi.fn(async () => [{ source: "trivy" as const, ran: true, concerns }]);
   return {
     runScannersCached,
+    runScanners: runScannersCached,
     changedTerraformFiles: () => changed,
   } satisfies ScanScanners;
 }
