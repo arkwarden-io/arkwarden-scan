@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * What the supply-chain rules read that is not Terraform source: lock files, CI pipeline files and
  * dependency-bot configuration.

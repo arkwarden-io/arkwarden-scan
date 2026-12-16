@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The native pack's execution registry: every rule in `NATIVE_RULES`, mapped to
  * the scanner responsible for producing it.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The `naming:` block of `.arkwarden.yml`: the repository's convention for the
  * names its cloud resources carry (the `name` argument, not the Terraform label).

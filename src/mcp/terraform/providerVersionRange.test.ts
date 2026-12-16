@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { scanProviderVersionRanges } from "#src/mcp/terraform/providerVersionRange";
 import type { SourceFile } from "#src/mcp/terraform/tree";

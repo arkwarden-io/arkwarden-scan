@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { isShellNetworkHost } from "@arkwarden/sandbox/allowList";
 import { describe, expect, it } from "vitest";
 import {

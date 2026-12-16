@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * On an untrusted tree the repository's `.tflint.hcl` must not decide which
  * plugins tflint loads: it runs with an engine-owned config and an empty,

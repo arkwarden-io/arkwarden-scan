@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { branchName } from "#src/host/env";
 import { MAX_RETRIES, retryWaitMs } from "#src/host/retry";

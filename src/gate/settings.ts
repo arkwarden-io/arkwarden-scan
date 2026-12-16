@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The findings gate's settings: an explicit flag or Action input, else the repository's
  * `.arkwarden.yml`, else the default.

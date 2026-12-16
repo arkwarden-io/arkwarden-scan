@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The scan delta: which findings a pull request introduced, which it resolved,
  * and which it left as it found them.

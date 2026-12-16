@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import * as core from "@actions/core";
 import pc from "picocolors";
 import { afterEach, describe, expect, it, vi } from "vitest";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Findings inside a module the repository does not hold — a registry or git
  * module that `terraform init` or checkov fetched — moved to the module call

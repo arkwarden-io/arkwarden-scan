@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Governance rules over IaC *shape* — the two Phase-3 finding classes that are
  * about how a configuration behaves as a change-control artefact, not about

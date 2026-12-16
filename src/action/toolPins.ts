@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The scanner versions the Action installs, each pinned with the sha256 of its release asset
  * for both Linux architectures GitHub hosts runners on.

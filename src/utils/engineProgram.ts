@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // The program behind each of the engine's own unsandboxed spawns, found without trusting PATH.
 //
 // `@arkwarden/sandbox/trustedBinary` finds root-owned programs and the copies on PATH outside

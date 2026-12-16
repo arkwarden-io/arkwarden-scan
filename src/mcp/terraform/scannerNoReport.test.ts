@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * A scanner that dies without writing its report must read as SKIPPED, never
  * as a clean run. The JSON parsers treat empty stdout as `{}`, so a crash, a

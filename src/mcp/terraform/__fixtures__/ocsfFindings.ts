@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Test fixtures: the external findings a CSPM feed of OCSF detection findings
  * (Prowler's format) stands for, so a test can write its live-cloud findings

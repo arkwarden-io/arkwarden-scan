@@ -1,16 +1,12 @@
 # Third-party notices
 
-ArkWarden Scan is licensed under the AGPL-3.0-or-later (see `LICENSE`).
+ArkWarden Scan is licensed under the AGPL-3.0-only (see `LICENSE`).
 
 The Action's bundle (`action/dist/index.mjs`) and the command's release bundle
 (`arkwarden-scan.mjs`) also contain the shared packages `@arkwarden/core`,
-`@arkwarden/sandbox` and `@arkwarden/attest`, which are AGPL-3.0-only. A work
-combined from AGPL-3.0-or-later and AGPL-3.0-only parts can be conveyed under
-AGPL-3.0 only, so a recipient of either bundle should take it under the
-AGPL-3.0-only. The `-or-later` in this repository's own files and in the package
-metadata describes ArkWarden Scan's own code, not what the bundles can be
-redistributed under. Each bundled package's licence text is in the bundle's
-`THIRD_PARTY_LICENSES.txt`.
+`@arkwarden/sandbox` and `@arkwarden/attest`, which are AGPL-3.0-only like
+this repository, so both bundles are conveyed under the AGPL-3.0-only. Each
+bundled package's licence text is in the bundle's `THIRD_PARTY_LICENSES.txt`.
 
 ## The npm package and the Action
 

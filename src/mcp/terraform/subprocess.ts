@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { type ChildProcess, spawn as spawnChild, spawnSync } from "node:child_process";
 import { availableParallelism } from "node:os";
 import { resolveEnv } from "@arkwarden/core/secrets";

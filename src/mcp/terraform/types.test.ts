@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `terraform/types.ts` — concern identity and the CVSS-anchored severity band.
  *

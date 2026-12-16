@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // What the sandbox is asked to start for a tool with an isolation (see toolIsolation.ts): its
 // own home on a tmpfs the shell never sees, its own PATH, and git told to read no user or
 // system configuration and to start no program. The launcher is the real one; spawn is not.

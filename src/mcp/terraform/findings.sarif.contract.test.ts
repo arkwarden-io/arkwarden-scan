@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Contract (emitter side): ArkWarden Blastmap reads this package's SARIF, and the
  * severity it shows is decided by its reader, not by us. The mapping below is a

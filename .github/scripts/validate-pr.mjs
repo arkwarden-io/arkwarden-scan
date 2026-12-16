@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Validates a pull request's title + description. Run by .github/workflows/pr-validation.yml
 // with PR_TITLE / PR_BODY in the env (never interpolated into the shell — avoids script

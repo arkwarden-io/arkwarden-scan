@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `arkwarden-scan [dir]`: the findings gate as a command, for any CI system or a terminal.
  * No model, no token, no network beyond what the scanners themselves fetch, and no writes

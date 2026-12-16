@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { azureDevOpsCiContext } from "#src/host/azureDevOps/context";
 import type { Env } from "#src/host/env";

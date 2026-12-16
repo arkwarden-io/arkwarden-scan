@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `@arkwarden/scan`: run the scan, read its findings and verdict, write SARIF,
  * and read and write the baseline.

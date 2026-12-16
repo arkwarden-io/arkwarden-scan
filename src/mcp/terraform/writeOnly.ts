@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `secret-persisted-to-state` — the write-only / ephemeral-value finding class
  * (Terraform 1.11+, OpenTofu 1.11+).

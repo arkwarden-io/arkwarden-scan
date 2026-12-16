@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { type } from "arktype";
 import aws from "./prowlerCrosswalk.aws.json" with { type: "json" };
 import azure from "./prowlerCrosswalk.azure.json" with { type: "json" };

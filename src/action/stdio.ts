@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The scanner code logs as it goes (what ran, what it skipped, why a root was not validated),
  * and those lines can name files, rules and resources. While it runs, the Action wraps the

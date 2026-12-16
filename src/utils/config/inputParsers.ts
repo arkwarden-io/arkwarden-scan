@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The readers every action input (and its `.arkwarden.yml` fallback) goes
  * through: a word from a fixed set, a boolean, a comma- or newline-separated

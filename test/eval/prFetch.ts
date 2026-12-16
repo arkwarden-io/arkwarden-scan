@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Fetch a GitHub PR's head tree into a local worktree so the detection eval
  * (`run.ts`) can scan real PRs, not just committed fixtures. The repository

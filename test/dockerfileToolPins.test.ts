@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 /**
  * The scanner versions are written out by hand in the Dockerfile and in the CI templates

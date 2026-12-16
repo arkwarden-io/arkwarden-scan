@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The brand constants the scanner code uses: the product name and slug, the
  * prefixes, and the file names it reads, writes or keeps out of a scanner's

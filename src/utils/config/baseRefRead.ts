@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Reading repo files as they exist on a pull request's BASE ref — the reviewed
  * state of the branch being merged into. See `baseRefConfig.ts` for why the

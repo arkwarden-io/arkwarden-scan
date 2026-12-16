@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Contract (engine side): the engine must honour `.arkwarden.yml` exactly as the
  * Cloud UI authors it. This parses THIS repo's copy of the fixture

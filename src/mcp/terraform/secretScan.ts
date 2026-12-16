@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The secrets a pull request adds, found by betterleaks — opt-in, by naming
  * `betterleaks` in `tools_enabled`.

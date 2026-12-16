@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { type Env, optional, required } from "#src/host/env";
 import type { CiContext, CiEventKind } from "#src/host/types";

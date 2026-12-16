@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { spawnSync } from "node:child_process";
 import { resolveEnv } from "@arkwarden/core/secrets";
 import { beforeEach, describe, expect, it } from "vitest";

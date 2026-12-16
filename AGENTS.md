@@ -1,6 +1,6 @@
 # arkwarden-scan — ArkWarden Scan
 
-TypeScript ESM, **pnpm**, Biome, Vitest, knip. AGPL-3.0-or-later. A deterministic,
+TypeScript ESM, **pnpm**, Biome, Vitest, knip. AGPL-3.0-only. A deterministic,
 model-free infrastructure-as-code scanner (Terraform fmt/validate, TFLint, Trivy,
 Checkov, native rules, Betterleaks), shipped as the npm package `@arkwarden/scan`
 (engine and the `arkwarden-scan` CLI in one package) and a GitHub Action at the
@@ -42,7 +42,7 @@ Tests sit beside their sources (`src/foo.ts`, `src/foo.test.ts`). Every
 TypeScript and JavaScript file starts with the SPDX header:
 
 ```ts
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 ```
 
 ## Biome

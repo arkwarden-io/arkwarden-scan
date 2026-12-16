@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { COMMITTED_STATE_FILE, NATIVE_SOURCE } from "#src/mcp/terraform/nativeRules";
 import { run } from "#src/mcp/terraform/subprocess";
 import { buildConcern, type Concern, type CoverageGap } from "#src/mcp/terraform/types";

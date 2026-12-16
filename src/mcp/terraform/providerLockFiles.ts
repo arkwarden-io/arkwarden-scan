@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The `.terraform.lock.hcl` rules: a root with none, one whose checksums cover a single platform,
  * and one that pins a HashiCorp release from after the 5 December 2026 breach.

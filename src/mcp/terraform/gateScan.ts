@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from "node:fs";
 import { posix } from "node:path";
 import { walkTfFiles } from "#src/mcp/modules";

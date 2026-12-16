@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // This scanner's part of the sandbox: what it hands `setSandboxHost`, and what it leaves to the
 // host that embeds it. The runner, the seals, the shell's environment and the credential cover are
 // `@arkwarden/sandbox`'s and are tested there; this file tests what only this scanner adds, and

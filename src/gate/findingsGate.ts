@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The findings gate: one scan of a tree and the verdict on it. The `arkwarden-scan` command
  * and the GitHub Action both run it, so a tree gets the same verdict from either.

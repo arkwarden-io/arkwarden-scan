@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { NATIVE_RULES, OPT_IN_RULES, SCHEMA_BACKED_RULES } from "#src/mcp/terraform/nativeRules";
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Tool-licence classification (dependency posture; the "non-permissive-tool
  * confirmation gate").

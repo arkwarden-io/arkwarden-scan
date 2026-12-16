@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { posix } from "node:path";
 import { type CrosswalkCheck, crosswalkFor } from "#src/mcp/terraform/prowlerCrosswalk";
 import { neutralizeCapped, neutralizeCappedOptional } from "#src/mcp/untrustedContent";

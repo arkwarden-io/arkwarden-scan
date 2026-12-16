@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The NATIVE rule pack — the small set of findings ArkWarden produces itself,
  * rather than normalising out of trivy / checkov / tflint.

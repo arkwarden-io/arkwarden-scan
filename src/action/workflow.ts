@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The runner protocol, small enough to own: step outputs and the job summary are files the
  * runner names, annotations and log lines are workflow commands on stdout.

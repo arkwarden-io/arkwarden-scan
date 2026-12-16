@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Finding lineage: an identity per rule, file and enclosing resource that
  * survives line shifts, and the check that names a finding the team already

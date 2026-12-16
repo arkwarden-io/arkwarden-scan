@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The two rules that read pipeline and dependency-bot files rather than Terraform:
  * `ci-init-upgrade` and `auto-merged-provider-updates`.

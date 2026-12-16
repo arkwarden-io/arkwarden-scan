@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `name-invalid` and `name-off-convention`: the cloud name a resource is given
  * (its `name` argument), checked against the vendor's rules and the team's

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * TOFU-1 — dialect tolerance. The tests are shaped around the two ways this rule
  * could be WORSE than nothing: firing on a correctly dual-supported module, and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `@arkwarden/scan/internal/terraform`: for ArkWarden's own packages; may change
  * in any release. No semver guarantee.

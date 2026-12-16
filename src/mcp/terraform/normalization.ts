@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Idiomatic-normalisation DETECTION — the Refactor verb's companion to
  * moduleExtraction.ts. Module extraction lifts raw resources behind a boundary;

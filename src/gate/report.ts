@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * What a findings gate run says, as text: the one-line verdict, the Markdown report and the
  * JSON document. The Markdown has three levels: `details` names each finding (rule, file, line,

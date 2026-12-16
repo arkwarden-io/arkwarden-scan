@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // The Action's self-test, run by .github/workflows/action-selftest.yml after a `uses: ./` step
 // has proved the wiring. It runs the committed bundle (action/dist/index.mjs) as the runner would,

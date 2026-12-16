@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Per-process cache for the READ-ONLY scan paths (the deferred 3.5 "tool-result
  * caching", scoped safely).

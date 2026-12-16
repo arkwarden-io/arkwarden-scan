@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 import { test } from "@fast-check/vitest";
 import fc from "fast-check";
 import { satisfies } from "verkit";

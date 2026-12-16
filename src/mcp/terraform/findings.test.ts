@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * `terraform/findings.ts` — reviewer-finding parsing, SARIF ingest and SARIF
  * emit. Migrated verbatim from the `mcp/terraform.test.ts` monolith (E12).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Runs in every test worker before the suites, so they run hermetically on a CI runner too.
 
 // A pull-request CI job exports the PR's run context (GITHUB_BASE_REF and friends). Code under
