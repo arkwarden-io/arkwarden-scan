@@ -127,7 +127,7 @@
   },
   "devDependencies": {
     "@arkwarden/core": "^0.3.4",
-    "@arkwarden/sandbox": "^0.3.2",
+    "@arkwarden/sandbox": "^0.3.5",
     "@biomejs/biome": "2.6.10",
     "@fast-check/vitest": "^0.6.0",
     "@stryker-mutator/core": "10.1.1",
@@ -142,7 +142,7 @@
   },
   "peerDependencies": {
     "@arkwarden/core": "^0.3.4",
-    "@arkwarden/sandbox": "^0.3.2"
+    "@arkwarden/sandbox": "^0.3.5"
   },
   "engines": {
     "node": ">=24",
