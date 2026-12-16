@@ -45,7 +45,7 @@ variables:
   # Exact versions, and the SHA-256 of each download (linux amd64); ArkWarden Scan's own is read
   # from its release (see the install step). The release PR moves the ArkWarden Scan pin to each
   # new release.
-  ARKWARDEN_SCAN_VERSION: "0.1.4" # x-release-please-version
+  ARKWARDEN_SCAN_VERSION: "0.1.5" # x-release-please-version
   # The release PR carries the SHA-256 of that release's bundled command and Checkov requirements
   # (.github/workflows/release-pin.yml); the release fails if what it builds differs.
   ARKWARDEN_SCAN_SHA256: "5e0013548df10ef78a64f7e2e0e574c19a1b67155fceaefa0ccbef69b7309480"
