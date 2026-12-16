@@ -815,11 +815,12 @@ function readInputs(env) {
 	return {
 		workingDirectory: input(env, "working-directory") || ".",
 		flavor,
-		failOn: choice(env, "fail-on", ACTION_FAIL_ON, "fail"),
+		failOn: choice(env, "fail-on", ACTION_FAIL_ON, "inconclusive"),
 		installTools: bool(env, "install-tools", true),
 		trustTree,
 		details: choice(env, "details", DETAILS, "auto"),
-		baseline: choice(env, "baseline", BASELINES, "file")
+		baseline: choice(env, "baseline", BASELINES, "file"),
+		token: input(env, "token")
 	};
 }
 // src/action/privacy.ts
@@ -23210,6 +23211,7 @@ const actionEnv = liveGroup([
 	"CLI_VERSION",
 	"INFRACOST_API_KEY",
 	"ARKWARDEN_AGENT",
+	"ARKWARDEN_BASE_FETCH_TOKEN",
 	"ARKWARDEN_DISABLE_CHANGE_IMPACT",
 	"ARKWARDEN_DISABLE_SECURITY_INSTRUCTIONS",
 	"ARKWARDEN_EXTERNAL_FINDINGS_PATH",
@@ -24406,7 +24408,7 @@ const defaultDeps = {
 };
 /** The runner's architecture as the pins name it, or an error for one they do not cover. */
 function pinArch(platform, arch) {
-	if (platform !== "linux") throw new Error(`install-tools supports Linux runners only (this one is ${platform}); set install-tools: false and put terraform, trivy and checkov on PATH`);
+	if (platform !== "linux") throw new Error(`install-tools supports Linux runners only (this one is ${platform}); use a Linux runner, since the sandbox around terraform init and validate needs one too. With install-tools: false and terraform, trivy and checkov on PATH, the static scanners run and terraform validate is reported as not run, so the verdict is inconclusive`);
 	if (arch === "x64") return "amd64";
 	if (arch === "arm64") return "arm64";
 	throw new Error(`install-tools has no pinned builds for ${arch}; set install-tools: false`);
@@ -36394,14 +36396,14 @@ var TreeSnapshot = class {
 * neither — whether `./modules/s3` exists is a fact about the tree — so it is
 * read here instead, and a missing one is reported as the defect it is.
 */
-const CONFIG_SUFFIXES$1 = [
+const CONFIG_SUFFIXES$2 = [
 	".tf",
 	".tf.json",
 	".tofu"
 ];
 /** the configuration files directly in `dir` (not beneath it). */
 function configFilesIn(dir, snap = new TreeSnapshot()) {
-	return snap.filesIn(dir, CONFIG_SUFFIXES$1);
+	return snap.filesIn(dir, CONFIG_SUFFIXES$2);
 }
 function callsIn(file, snap) {
 	const text = snap.text(file, Number.POSITIVE_INFINITY);
@@ -36867,7 +36869,8 @@ function isolatedToolEnv(base, isolation) {
 * sandbox for the shell either (see `sandboxMode`), and a developer's own machine runs
 * the command directly.
 *
-* `tools_network: terraform=open` (or `open` for everything) turns it off for the run.
+* `--tools-network terraform=open` (or `open` for everything) turns it off for a run of the
+* `arkwarden-scan` command. The Action has no such input: its sandbox is not optional.
 */
 let sandboxOn = true;
 /** set from the run's `tools_network` input, before any Terraform runs. */
@@ -36902,7 +36905,7 @@ function sandboxNetworkFor(args) {
 }
 /** why a command was not started where no sandbox exists; the same words everywhere. */
 function sandboxUnavailableReason(args) {
-	return `not run: \`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\` executes provider plugins and module code from the checked-out tree, and this runner cannot sandbox it (it needs \`unshare\` and \`setpriv\`, or passwordless \`sudo\` for them), so it was not run on the host. Set \`tools_network: terraform=open\` to run it unsandboxed. This is neither a pass nor a failure.`;
+	return `not run: \`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\` executes provider plugins and module code from the checked-out tree, and this runner cannot sandbox it (it needs \`unshare\` and \`setpriv\`, or passwordless \`sudo\` for them), so it was not run on the host. Run the scan on a Linux runner that provides them (GitHub-hosted \`ubuntu-*\` runners do); the \`arkwarden-scan\` command can also run it unsandboxed with \`--tools-network terraform=open\`. This is neither a pass nor a failure.`;
 }
 /** the result of a command that was not started because no sandbox exists. */
 function sandboxUnavailableRun(args) {
@@ -37765,7 +37768,7 @@ function resolveModuleFetchEnv(payload, opts = {}) {
 */
 var BaseRefUnavailableError = class extends Error {
 	constructor(baseRef, detail) {
-		super(`the base branch "${baseRef}" is not available locally and could not be fetched (${detail}). The review reads the policy from the base so a pull request cannot relax it, and will not fall back to the pull request's own files. Check that the base branch exists on origin and that the job's token can read it.`);
+		super(`the base branch "${baseRef}" is not available locally and could not be fetched (${detail}). The review reads the policy from the base so a pull request cannot relax it, and will not fall back to the pull request's own files. Check that the base branch exists on origin and that the job's token can read it. In the GitHub Action that token is the \`token\` input (the workflow's github.token unless set), which needs \`contents: read\`; checking out with \`fetch-depth: 0\` also brings the base.`);
 		this.name = "BaseRefUnavailableError";
 	}
 };
@@ -37879,7 +37882,7 @@ function ensureBaseRef(cwd, baseRef, env = liveEnv()) {
 		return;
 	}
 	const depth = isShallow(cwd) ? ["--depth=1"] : [];
-	const token = (env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+	const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
 	const auth = token ? buildModuleFetchGitEnv(token, moduleFetchHosts()) : azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ?? gitlabFetchAuth(env.CI_JOB_TOKEN?.trim(), env.CI_SERVER_URL?.trim());
 	const fetched = run("git", [
 		"fetch",
@@ -38034,7 +38037,7 @@ function readConfigAtBaseRef(cwdOrUndefined, baseRef) {
 			ref
 		};
 		for (const name of ARKWARDEN_CONFIG_FILENAMES) {
-			const raw = showAtRef(cwd, ref, name);
+			const raw = showAtRef(cwd, ref, `./${name}`);
 			if (raw === null) continue;
 			result = {
 				kind: "file",
@@ -38643,7 +38646,7 @@ function resolveBaseRef(cwd) {
 */
 /** The variable files Terraform loads by itself in a root module, in its order. */
 const AUTO_TFVARS = /^(?:terraform\.tfvars|.+\.auto\.tfvars)(?:\.json)?$/;
-const CONFIG_SUFFIXES = [
+const CONFIG_SUFFIXES$1 = [
 	".tf",
 	".tf.json",
 	".tofu"
@@ -38658,6 +38661,19 @@ function joinRel(dir, rel) {
 	if (joined === "." || joined === "./") return "";
 	if (joined === ".." || joined.startsWith("../")) return null;
 	return joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+/**
+* A local module's directory from the directory that calls it, both relative to the scan
+* directory. Unlike {@link joinRel} it may climb out of it (`../../modules/sg`): a scanner
+* follows the source there, and names the module's files that way.
+*/
+function moduleDir(dir, source) {
+	const joined = posix.normalize(dir ? `${dir}/${source}` : source);
+	return joined === "." ? "" : joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+/** True when a scan-directory-relative path lies outside the scan directory. */
+function isOutsideScanDir(path) {
+	return path === ".." || path.startsWith("../");
 }
 function read(snap, cwd, rel) {
 	return snap.text(join(cwd, rel)) ?? "";
@@ -38757,13 +38773,40 @@ function autoOrder(files) {
 /** The tree's root modules, what each reaches, and the variable files each loads. */
 function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
 	const filesByDir = /* @__PURE__ */ new Map();
-	for (const suffix of CONFIG_SUFFIXES) for (const file of snap.walk(cwd, suffix).files) {
+	for (const suffix of CONFIG_SUFFIXES$1) for (const file of snap.walk(cwd, suffix).files) {
 		const dir = dirOf$4(file);
 		filesByDir.set(dir, [...filesByDir.get(dir) ?? [], file]);
 	}
 	const tfDirs = [...filesByDir.keys()].sort();
 	const facts = new Map(tfDirs.map((d) => [d, dirFacts(snap, cwd, filesByDir.get(d) ?? [])]));
-	const modulesOf = (dir) => (facts.get(dir)?.modules ?? []).map((source) => joinRel(dir, source)).filter((d) => d !== null && facts.has(d));
+	const outsideFacts = /* @__PURE__ */ new Map();
+	const unresolved = /* @__PURE__ */ new Map();
+	const outsideDir = (dir, from) => {
+		let hit = outsideFacts.get(dir);
+		if (!hit) {
+			const files = snap.filesIn(join(cwd, dir), CONFIG_SUFFIXES$1).map((f) => posix.join(dir, f.split(/[\\/]/).pop()));
+			if (files.length === 0) {
+				if (!unresolved.has(dir)) unresolved.set(dir, from);
+				return;
+			}
+			hit = {
+				files,
+				facts: dirFacts(snap, cwd, files)
+			};
+			outsideFacts.set(dir, hit);
+		}
+		return hit;
+	};
+	const filesOf = (dir) => isOutsideScanDir(dir) ? outsideFacts.get(dir)?.files ?? [] : filesByDir.get(dir) ?? [];
+	const modulesOf = (dir) => {
+		const modules = isOutsideScanDir(dir) ? outsideFacts.get(dir)?.facts.modules ?? [] : facts.get(dir)?.modules ?? [];
+		const found = [];
+		for (const source of modules) {
+			const d = moduleDir(dir, source);
+			if (isOutsideScanDir(d) ? outsideDir(d, dir) : facts.has(d)) found.push(d);
+		}
+		return found;
+	};
 	const rootDirs = resolveRoots(cwd, snap).map((r) => r.relDir);
 	const closures = /* @__PURE__ */ new Map();
 	for (const root of rootDirs) {
@@ -38826,11 +38869,15 @@ function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
 				closure,
 				autoVarFiles: autoOrder(auto.get(dir) ?? []),
 				varFiles: passed.get(dir) ?? [],
-				source: closure.flatMap((d) => filesByDir.get(d) ?? []).map((f) => read(snap, cwd, f)).join("\n")
+				source: closure.flatMap((d) => filesOf(d)).map((f) => read(snap, cwd, f)).join("\n")
 			};
 		}),
 		tfDirs,
-		unmatched
+		unmatched,
+		unresolvedModules: [...unresolved].map(([dir, from]) => ({
+			dir,
+			from
+		})).sort((x, y) => compareText(x.dir, y.dir))
 	};
 }
 /** `root=file` lines (the `var_files` setting) as mappings; malformed lines are reported. */
@@ -38863,8 +38910,9 @@ const SCANNER_SETTINGS = /^(?:\.checkov\.ya?ml|\.trivyignore(?:\.yaml)?|trivy\.y
 * its variable files, or is named in its configuration (a policy read with
 * `file()`, wherever it lives); every directory of a reached root's closure is kept.
 * A changed configuration file no root reaches keeps its own directory, as a
-* whole-tree scan would have scanned it. Null — scan everything — when a
-* scanner or ArkWarden settings file changed.
+* whole-tree scan would have scanned it. A changed file outside the scan directory
+* (`../../modules/sg/main.tf`) reaches the roots whose closure holds its directory.
+* Null — scan everything — when a scanner or ArkWarden settings file changed.
 */
 function scopeFor(layouts, changed) {
 	const keep = /* @__PURE__ */ new Set();
@@ -38873,7 +38921,7 @@ function scopeFor(layouts, changed) {
 		const file = raw.replace(/\\/g, "/");
 		const dir = dirOf$4(file);
 		const name = posix.basename(file);
-		const isConfig = CONFIG_SUFFIXES.some((s) => name.endsWith(s));
+		const isConfig = CONFIG_SUFFIXES$1.some((s) => name.endsWith(s));
 		let reached = false;
 		for (const layout of layouts) for (const root of layout.roots) if (root.closure.includes(dir) || root.autoVarFiles.includes(file) || root.varFiles.includes(file) || !isConfig && root.source.includes(name)) {
 			for (const d of root.closure) keep.add(d);
@@ -38881,7 +38929,7 @@ function scopeFor(layouts, changed) {
 		}
 		if (reached) continue;
 		if (isConfig && tfDirs.has(dir)) keep.add(dir);
-		else if (SCANNER_SETTINGS.test(name)) return null;
+		else if (!isOutsideScanDir(file) && SCANNER_SETTINGS.test(name)) return null;
 	}
 	return [...keep].sort();
 }
@@ -39311,9 +39359,9 @@ function resolveScanConfig(inputs, file, options = {}) {
 * The findings gate's settings: an explicit flag or Action input, else the repository's
 * `.arkwarden.yml`, else the default.
 *
-* The file keys the gate reads: `severity_threshold`, `tools_enabled`, `iac_languages`,
-* `repeated_literal_threshold`, `identifier_style`, `naming` and `var_files`. `scan_scope` is
-* not read: the gate always scans the whole tree, and a run that should judge only what a change
+* The file keys the gate reads: `severity_threshold`, `tools_enabled`,
+* `repeated_literal_threshold`, `identifier_style`, `naming` and `var_files`. `scan_scope` and
+* `iac_languages` are not read (the gate gates Terraform and OpenTofu, and nothing narrows it): the gate always scans the whole tree, and a run that should judge only what a change
 * introduces reviews it against its base (`--base`, `baseline: pull-request`). `tools_network`
 * is a flag only, never the file's, as a security posture belongs to whoever runs the scan.
 *
@@ -39361,6 +39409,552 @@ function resolveGateSettings(cwd, explicit, env) {
 		config
 	};
 }
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.2/node_modules/@arkwarden/sandbox/dist/glob.js
+/**
+* Glob → anchored RegExp, for path allow/deny lists.
+*
+* Deliberately a small hand-rolled subset rather than a glob library: this
+* compiler is embedded VERBATIM into the standalone write-gate scripts (see
+* `writeGateSource.ts`) via `Function.prototype.toString`, which those scripts
+* then run with no module resolution available. It therefore has to be a single
+* self-contained function with no imports and no closure over module state.
+*
+* That embedding is also why the two must never diverge: the push-time gates and
+* the write-time gates decide against the same globs, and a subtly different
+* matcher on either side is a hole rather than a cosmetic difference. The path handling
+* around the compiler (normalisation, deny-list case, symlink resolution) has one definition
+* too, in `pathMatch.ts`, and is embedded the same way.
+*/
+/**
+* Compile a glob to an anchored RegExp. Supports `**` (any path segments,
+* including the `**\/` "zero or more leading dirs" idiom), `*` (within a
+* segment), and `?`. Sufficient for path allow-list patterns
+* (`**\/*.tf`, `modules/**`, `*.tfvars`).
+*
+* `**` compiles to `[\s\S]*`, not `.*`: a bare `.` stops at a newline, a carriage return,
+* U+2028 and U+2029, so a file named `prod/evil\n.tf` would otherwise slip past a
+* `prod/**` deny glob while still matching an allow glob. `*` and `?` already
+* match those characters (they are negated classes).
+*
+* Every regex metacharacter is escaped, so a hostile pattern cannot smuggle
+* alternation or quantifiers into the compiled matcher.
+*
+* The returned RegExp is built from that pattern (its `source` reads as before) but
+* its `test` does not run it. A backtracking engine takes polynomial time on a glob
+* with several wildcards (`*a*a*a*a*a*b`, `**\/**\/**\/x`) and a path that nearly
+* matches, and a glob is read from a repository's own configuration. `test` instead
+* walks the same tokens once per character, keeping every position that could still
+* match, so it takes time proportional to path length times glob length whatever the
+* wildcards. Only `test` is promised; `exec`, `match` and `replace` still run the engine.
+*
+* That walk costs about a hundred times what the engine does on an ordinary path, so a glob
+* that cannot backtrack badly gets the plain RegExp: at most one `**` (a trailing one costs
+* nothing), no `*` beside a `**` that is not followed by `/`, and at most one `*` in each
+* segment. That is nearly every real glob (`**\/*.tf`, `modules/**`, `*.tfvars`,
+* `src/*\/*.ts`, `**\/prod/**`). Wildcards in different segments are separated by a literal
+* `/`, so the engine has one way to place each of them and the match stays linear.
+*/
+function globToRegex(glob) {
+	const tokens = [];
+	let re = "";
+	for (let i = 0; i < glob.length; i++) {
+		const c = glob[i];
+		if (c === "*") {
+			if (glob[i + 1] === "*") {
+				if (glob[i + 2] === "/") {
+					re += "(?:[\\s\\S]*/)?";
+					tokens.push("**/");
+					i += 2;
+				} else {
+					re += "[\\s\\S]*";
+					tokens.push("**");
+					i += 1;
+				}
+			} else {
+				re += "[^/]*";
+				tokens.push("*");
+			}
+		} else if (c === "?") {
+			re += "[^/]";
+			tokens.push("?");
+		} else if (".+^${}()|[]\\".includes(c)) {
+			re += `\\${c}`;
+			tokens.push(`=${c}`);
+		} else {
+			re += c;
+			tokens.push(`=${c}`);
+		}
+	}
+	const size = tokens.length;
+	let doubles = 0;
+	let stars = 0;
+	let starsInSegment = 0;
+	let midDouble = false;
+	let backtracks = false;
+	for (let i = 0; i < size; i++) {
+		const token = tokens[i];
+		if (token === "*") {
+			stars++;
+			if (++starsInSegment > 1) backtracks = true;
+		} else if (token === "**/") {
+			doubles++;
+			starsInSegment = 0;
+		} else if (token === "**") {
+			if (i < size - 1) {
+				doubles++;
+				midDouble = true;
+			}
+		} else if (token === "=/") starsInSegment = 0;
+	}
+	if (doubles > 1 || midDouble && stars > 0) backtracks = true;
+	if (!backtracks) return new RegExp(`^${re}$`);
+	let at = new Uint8Array(size + 1);
+	let inside = new Uint8Array(size + 1);
+	let nextAt = new Uint8Array(size + 1);
+	let nextInside = new Uint8Array(size + 1);
+	const settle = () => {
+		for (let i = 0; i < size; i++) {
+			if (at[i] === 0) continue;
+			const token = tokens[i];
+			if (token === "**/") {
+				inside[i] = 1;
+				at[i + 1] = 1;
+			} else if (token === "*" || token === "**") at[i + 1] = 1;
+		}
+	};
+	class LinearGlob extends RegExp {
+		test(input) {
+			const text = String(input);
+			at.fill(0);
+			inside.fill(0);
+			at[0] = 1;
+			settle();
+			for (let k = 0; k < text.length; k++) {
+				const ch = text[k];
+				nextAt.fill(0);
+				nextInside.fill(0);
+				for (let i = 0; i < size; i++) {
+					if (inside[i] === 1) {
+						nextInside[i] = 1;
+						if (ch === "/") nextAt[i + 1] = 1;
+					}
+					if (at[i] === 0) continue;
+					const token = tokens[i];
+					if (token === "**") nextAt[i] = 1;
+					else if (token === "*") {
+						if (ch !== "/") nextAt[i] = 1;
+					} else if (token === "?") {
+						if (ch !== "/") nextAt[i + 1] = 1;
+					} else if (token !== "**/" && token[1] === ch) nextAt[i + 1] = 1;
+				}
+				[at, nextAt] = [nextAt, at];
+				[inside, nextInside] = [nextInside, inside];
+				settle();
+			}
+			return at[size] === 1;
+		}
+	}
+	return new LinearGlob(`^${re}$`);
+}
+const COMPILED_GLOB_LIMIT = 512;
+const compiledGlobs = /* @__PURE__ */ new Map();
+function compileGlob(glob) {
+	if (typeof glob !== "string") return globToRegex(glob);
+	let compiled = compiledGlobs.get(glob);
+	if (compiled === void 0) {
+		if (compiledGlobs.size >= COMPILED_GLOB_LIMIT) compiledGlobs.clear();
+		compiled = globToRegex(glob);
+		compiledGlobs.set(glob, compiled);
+	}
+	return compiled;
+}
+/**
+* Whether `path` matches any glob. Normalises Windows separators, `./`, empty and `..`
+* segments (`normalizeRelativePath`); a path that escapes its root (`../x`, `/../x`)
+* matches nothing.
+*/
+function isPathAllowed(path, globs) {
+	const normalized = normalizeRelativePath(path);
+	if (normalized === null) return false;
+	return matchesAnyGlob(normalized, globs, compileGlob);
+}
+/**
+* Why a glob does not mean what a reader of `.gitignore`, CODEOWNERS or a glob library would
+* expect, or null when it is fine. This dialect has `*`, `**` and `?` only: braces, brackets,
+* a leading `!` and a trailing `/` are matched as LITERAL characters (pinned by
+* `contracts/glob-semantics.json`). On an allow list a pattern that matches nothing fails
+* closed and someone notices; on a protected-paths list it fails OPEN, so `prod/` protects
+* nothing and nothing says so. A consumer should reject or warn with this when it loads its
+* lists. Pure.
+*/
+const EXTENSIONLESS_FILES = /* @__PURE__ */ new Set([
+	"brewfile",
+	"codeowners",
+	"dockerfile",
+	"gemfile",
+	"jenkinsfile",
+	"justfile",
+	"license",
+	"makefile",
+	"notice",
+	"owners",
+	"pipfile",
+	"procfile",
+	"rakefile",
+	"readme",
+	"vagrantfile"
+]);
+function validateGlob(glob) {
+	if (glob === "") return "is empty and matches only the empty path";
+	if (glob.startsWith("!")) return "starts with `!`: negation is not supported, it would match a literal `!`";
+	if (/[{}]/.test(glob)) return "uses braces: `{a,b}` is not supported, list each pattern separately";
+	if (/[[\]]/.test(glob)) return "uses brackets: character classes are not supported, `[` and `]` match themselves";
+	if (glob.endsWith("/")) return "ends in `/`: it matches no file, write `dir/**` to cover a directory";
+	const last = glob.split("/").pop() ?? "";
+	if (!/[*?]/.test(glob) && !/\.[A-Za-z0-9]+$/.test(last) && !EXTENSIONLESS_FILES.has(last.toLowerCase())) return "has no wildcard and no file extension, so it names one path: write `dir/**` to cover a directory";
+	return null;
+}
+// src/mcp/terraform/nativeRules.ts
+/**
+* The NATIVE rule pack — the small set of findings ArkWarden produces itself,
+* rather than normalising out of trivy / checkov / tflint.
+*
+* WHY A NATIVE SOURCE AT ALL. Everything else here is deliberately a
+* normalisation layer over other people's scanners, and that is the right
+* default: re-implementing Checkov would be worse Checkov. These rules exist
+* because no upstream scanner can produce them:
+*
+*   - `secret-persisted-to-state` needs the INSTALLED provider schema to know a
+*     write-only (`_wo`) equivalent exists for this provider version. It is a
+*     fact about the customer's pinned provider, not about a rule database.
+*   - `deprecated-s3-bucket-argument` reads the same schema for the same reason:
+*     whether `aws_s3_bucket.versioning` is deprecated depends entirely on which
+*     provider major is pinned, and on a pre-split one it is the only correct
+*     way to write it.
+*   - the two governance rules are about IaC *shape* (imperative side-effects,
+*     input-bound destroy protection), which config scanners do not model at all.
+*
+* BANDS, AND WHY THEY ARE NOT ALL PASS/FAIL. A finding that says "this is a
+* violation" when it is really "a human should look at this" is the fastest way
+* to lose an assessor. Each rule declares a band, and the band — not the
+* severity — decides what the five-status verdict may claim:
+*
+*   - `verified`        → `fail`. Code-verified from evidence we hold.
+*   - `review-required` → `not-code-verifiable`. Real signal, but whether it is
+*                         acceptable is a governance decision, not a code fact.
+*   - `advisory`        → `not-code-verifiable`. Legitimate patterns live here;
+*                         we surface them and explicitly decline to judge.
+*
+* [[verification]] reads the band, so a rule cannot quietly upgrade itself into a
+* verdict it has no evidence for, and [[crosswalk]] can cite a control without
+* the citation implying a pass/fail the engine never proved.
+*/
+/** The `Concern.source` every native rule carries. Equal to the emitted-artifact
+*  wordmark, so a SARIF report we produce round-trips back through
+*  `read_findings` as native (not `reviewer`) and stays ✗→✓ verifiable. */
+const NATIVE_SOURCE = TOOL_NAME;
+const SECRET_PERSISTED_TO_STATE = "secret-persisted-to-state";
+const COMMITTED_STATE_FILE = "committed-state-file";
+const HARDCODED_SECRET_ARGUMENT = "hardcoded-secret-argument";
+const IMPERATIVE_ACTION_TRIGGER = "imperative-action-trigger";
+const DYNAMIC_DESTROY_PROTECTION = "dynamic-destroy-protection";
+const DEPRECATED_STATE_LOCKING = "deprecated-state-locking";
+const CROSS_DIALECT_SYNTAX = "cross-dialect-syntax";
+const SHADOWED_CONFIGURATION_FILE = "shadowed-configuration-file";
+const DEPRECATED_S3_BUCKET_ARGUMENT = "deprecated-s3-bucket-argument";
+const MISSING_REQUIRED_VERSION = "missing-required-version";
+const MISSING_REQUIRED_PROVIDERS = "missing-required-providers";
+const UNPINNED_PROVIDER_VERSION = "unpinned-provider-version";
+const UNPINNED_REQUIRED_VERSION = "unpinned-required-version";
+const UNPINNED_MODULE_VERSION = "unpinned-module-version";
+const SUPERSEDED_RESOURCE_TYPE = "superseded-resource-type";
+const LEGACY_INTERPOLATION = "legacy-interpolation";
+const LEGACY_BLOCK_ASSIGNMENT = "legacy-block-assignment";
+const UNTYPED_VARIABLE = "untyped-variable";
+const UNDOCUMENTED_VARIABLE = "undocumented-variable";
+const UNDOCUMENTED_OUTPUT = "undocumented-output";
+const REPEATED_LITERAL = "repeated-literal";
+const IDENTIFIER_STYLE = "identifier-style";
+const NAME_INVALID = "name-invalid";
+const NAME_OFF_CONVENTION = "name-off-convention";
+const PROVIDER_VERSION_RANGE = "provider-version-range";
+const MISSING_PROVIDER_LOCK_FILE = "missing-provider-lock-file";
+const SINGLE_PLATFORM_LOCK_FILE = "single-platform-lock-file";
+const CI_INIT_UPGRADE = "ci-init-upgrade";
+const AUTO_MERGED_PROVIDER_UPDATES = "auto-merged-provider-updates";
+const LOCK_FILE_POST_BREACH_RELEASE = "lock-file-post-breach-release";
+const LOCK_FILE_CHANGED_AFTER_BREACH = "lock-file-changed-after-breach";
+const BY_ID = new Map([
+	{
+		id: SECRET_PERSISTED_TO_STATE,
+		title: "Secret argument persisted to state where a write-only equivalent exists",
+		band: "verified",
+		category: "security",
+		cwe: "CWE-312",
+		asserts: "the INSTALLED provider's schema declares a write-only counterpart for this argument, and the configuration assigns the persisted form — so the value is written to Terraform state in plain text",
+		doesNotAssert: "that the state file is exposed, or that the value is a real credential — state may be encrypted and the value may be a placeholder; the finding is about persistence, not about who can read it"
+	},
+	{
+		id: COMMITTED_STATE_FILE,
+		title: "Terraform state file committed to the repository",
+		band: "verified",
+		category: "security",
+		asserts: "git tracks a `.tfstate` / `.tfstate.backup` file at this path, so the plaintext record of every attribute Terraform read back from the provider is in the history of every clone and fork",
+		doesNotAssert: "that the state contains a live credential, or that anyone has read it — the file is never opened; the finding is that state is under version control, and what it recorded is for the owner to say"
+	},
+	{
+		id: HARDCODED_SECRET_ARGUMENT,
+		title: "Credential written into the configuration as a literal",
+		band: "verified",
+		category: "security",
+		cwe: "CWE-798",
+		asserts: "an argument, map key or variable whose name says it holds a credential (`password`, `token`, `client_secret`, `api_key`, …) is assigned a string literal, so the value is in the repository and in its history",
+		doesNotAssert: "that the value is a live credential — it may be a test value; the finding is that a credential slot is filled from the code rather than at run time"
+	},
+	{
+		id: IMPERATIVE_ACTION_TRIGGER,
+		title: "Imperative side-effect invoked from declarative IaC (action / action_trigger)",
+		band: "review-required",
+		category: "correctness",
+		asserts: "this configuration invokes a provider action as a side-effect of a resource lifecycle event, so an apply performs work that is not described by the resource graph and is not reproducible from state",
+		doesNotAssert: "that the action is wrong or unsafe — actions are a supported Terraform feature and many uses are legitimate; the change-control question of who approved an out-of-graph side-effect is a human one"
+	},
+	{
+		id: DYNAMIC_DESTROY_PROTECTION,
+		title: "Destroy protection on a stateful resource is bound to an input variable",
+		band: "advisory",
+		category: "correctness",
+		asserts: "`prevent_destroy` is set from an expression rather than a literal, so whether this resource is protected depends on the values supplied at plan time and cannot be determined from the code alone",
+		doesNotAssert: "that protection is absent — the dynamic form is the documented OpenTofu pattern for varying protection across environments; this is reported as UNVERIFIABLE, never as a failure"
+	},
+	{
+		id: DEPRECATED_STATE_LOCKING,
+		title: "S3 backend relies on deprecated DynamoDB state locking",
+		band: "advisory",
+		category: "correctness",
+		asserts: "this `backend \"s3\"` block configures DynamoDB-based locking (`dynamodb_table`) without also setting `use_lockfile`, so the only thing preventing two concurrent applies from corrupting state is a mechanism HashiCorp has deprecated and will remove in a future release",
+		doesNotAssert: "that state is currently unlocked or at risk — DynamoDB locking works today; this is a currency finding about a mechanism with an end date, not a security failure, and the backend block cannot be changed without an operator running `terraform init -migrate-state`"
+	},
+	{
+		id: CROSS_DIALECT_SYNTAX,
+		title: "No IaC binary can apply this tree — it excludes both Terraform and OpenTofu",
+		band: "verified",
+		category: "correctness",
+		asserts: "the files Terraform loads use OpenTofu-exclusive syntax AND the files OpenTofu loads use Terraform-exclusive syntax — accounting for `.tofu` shadowing `.tf` — so neither binary can parse this configuration, whichever one the pipeline runs",
+		doesNotAssert: "anything about a tree only ONE binary can apply: a repo of `.tf` files using OpenTofu-exclusive syntax is a normal OpenTofu repo (OpenTofu reads `.tf` natively), and the rule stays silent rather than guess which binary the customer runs"
+	},
+	{
+		id: SHADOWED_CONFIGURATION_FILE,
+		title: "A `.tf` and a `.tofu` file share a base name, so one is never loaded",
+		band: "advisory",
+		category: "correctness",
+		asserts: "two files in the same directory share a base name across the `.tf`/`.tofu` extensions, and the loading rules mean exactly one of them is read: OpenTofu prefers the `.tofu` and ignores the `.tf`, while Terraform never reads `.tofu` at all",
+		doesNotAssert: "that this is a mistake — it is the documented way to ship one module both binaries can apply; it is reported so that an edit landing in the file the runner ignores is a visible risk rather than a silent no-op"
+	},
+	{
+		id: DEPRECATED_S3_BUCKET_ARGUMENT,
+		title: "`aws_s3_bucket` argument moved out by the provider v4 split",
+		band: "verified",
+		category: "correctness",
+		asserts: "the INSTALLED AWS provider marks this `aws_s3_bucket` argument deprecated — or no longer declares it at all — because the v4 split moved it to a standalone resource; this is a fact read from the provider the customer has pinned, not from a rule database, so a configuration still on a pre-split major is never reported",
+		doesNotAssert: `that the configuration is broken today, or that ${PRODUCT_NAME} will fix it. A deprecated argument still plans and applies; and the migration is an \`import\` rather than a \`moved {}\` — the new resource is a NEW state entry, some import IDs are not derivable from the configuration alone, and rewriting the code without importing would DESTROY the setting on the next apply. ${PRODUCT_NAME} reports the fact and deliberately offers no automated remediation`
+	},
+	{
+		id: MISSING_REQUIRED_VERSION,
+		title: "Root module declares no `required_version`",
+		band: "verified",
+		category: "correctness",
+		asserts: "this directory is a Terraform ROOT (it configures a provider or a backend) and no `required_version` is declared in any of its `.tf` files, so the configuration will run under whatever CLI version is installed",
+		doesNotAssert: "that any particular version is wrong, or that the configuration currently fails. It is also scoped to ROOT modules by choice: Terraform honours `required_version` in child modules too, but reporting every module in a monorepo for one missing line is how a rule teaches people to ignore it"
+	},
+	{
+		id: MISSING_REQUIRED_PROVIDERS,
+		title: "Root module declares no `required_providers`",
+		band: "verified",
+		category: "correctness",
+		asserts: "this directory is a Terraform ROOT and declares no `required_providers` block, so every provider's source namespace AND version are implicit — `init` resolves the newest release of a namespace inferred from the local name",
+		doesNotAssert: "that the implicit resolution is currently wrong. `hashicorp/<name>` is usually the right namespace and today's newest release usually works; the finding is that neither is written down, so neither is reproducible"
+	},
+	{
+		id: UNPINNED_PROVIDER_VERSION,
+		title: "Provider constraint admits more than one major",
+		band: "verified",
+		category: "correctness",
+		asserts: "a declared provider requirement either carries no `version` at all or carries one that admits more than one major version, so a later `init` can install a new major with no commit in this repository",
+		doesNotAssert: "that a single-major constraint is exact. `~> 5.0` floats within major 5 and is deliberately NOT reported — it is the ecosystem norm, and flagging it would bury the cases that matter. Only crossing a MAJOR renames arguments and removes blocks, which is the boundary this rule and the push guardrail both draw"
+	},
+	{
+		id: UNPINNED_REQUIRED_VERSION,
+		title: "Core `required_version` constraint admits more than one major",
+		band: "verified",
+		category: "correctness",
+		asserts: "this root declares a `required_version` whose constraint admits more than one MAJOR of the CLI (`>= 0.12`, or an unbounded `>= 1.5`), so contributors and CI can run under any newer major — and Terraform state written by a newer CLI cannot be read by an older one, so the constraint does not do the one job it exists for",
+		doesNotAssert: "that a single-major constraint is exact — `~> 1.9` floats within major 1 and is deliberately not reported, the same boundary `unpinned-provider-version` draws. A `required_version` whose value is not a plain string constraint is not judged at all"
+	},
+	{
+		id: UNPINNED_MODULE_VERSION,
+		title: "Registry module constraint admits more than one major",
+		band: "verified",
+		category: "correctness",
+		asserts: "a registry `module {}` call either carries no `version` at all or carries one that admits more than one major version, so a later `init` can adopt a new major of that module — with the resources, defaults and removals that come with it — and no commit in this repository",
+		doesNotAssert: "that a single-major constraint is exact: `~> 5.0` floats within major 5 and is deliberately NOT reported, the same boundary the provider and CLI rules draw. Git-sourced modules are not judged here at all — a `?ref=` pins by tag or SHA and has no major to cross. The push guardrail already refuses a constraint a RUN widens; this rule is what sees the ones a codebase arrived with"
+	},
+	{
+		id: SUPERSEDED_RESOURCE_TYPE,
+		title: "Resource type superseded by a current replacement",
+		band: "advisory",
+		category: "correctness",
+		asserts: "this configuration declares a type its own ecosystem has moved past — `aws_launch_configuration` (AWS discourages launch configurations in favour of launch templates and no longer extends them to new instance types), `aws_elb` (the Classic Load Balancer generation before `aws_lb`), or `data \"template_file\"` (the archived template provider, replaced by the built-in `templatefile()` function)",
+		doesNotAssert: `that the configuration is broken today — each form still plans and applies. Nor that ${PRODUCT_NAME} will convert it as a refactor: every one of these migrations ALTERS the resource set (a new resource replaces an old one, or a data source becomes a function call), so it is Remediate-with-a-reviewed-plan work, never an equivalence-proven relocation`
+	},
+	{
+		id: LEGACY_INTERPOLATION,
+		title: "Legacy whole-string interpolation wrapping",
+		band: "advisory",
+		category: "style",
+		asserts: "one or more string literals in this file are EXACTLY one interpolation (`\"${expr}\"`), the HCL 0.11 form of writing a bare `expr`. Terraform evaluates the two identically, so unwrapping is the no-op cleanup the equivalence check proves: same resource set, same argument names, zero `moved {}` blocks",
+		doesNotAssert: "that the file is wrong or will stop working. The wrapped form has no deprecation date, so this is form and not behaviour. Sites `terraform fmt` already rewrites are not reported — the rule names only the positions (map literals, lists, calls, conditionals) the formatter never touches, one finding per site so a reviewer gets the exact lines"
+	},
+	{
+		id: LEGACY_BLOCK_ASSIGNMENT,
+		title: "Legacy HCL 0.11 block syntax for a map argument",
+		band: "advisory",
+		category: "style",
+		asserts: "this file assigns a well-known map ARGUMENT with HCL 0.11 block syntax — `vars {` on a `template_file`, `config {` on a `terraform_remote_state` — instead of an assignment (`vars = {`). Both forms parse to the same value on modern Terraform",
+		doesNotAssert: "that a genuine nested BLOCK is being reported. The match requires BOTH the argument name and an enclosing block type known to take it as a map — a bare name match reported `google_composer_environment`'s real `config` block as legacy syntax, which is why the enclosing type is part of the rule. The trade is missed instances, never false ones"
+	},
+	{
+		id: UNTYPED_VARIABLE,
+		title: "`variable` declared with no `type`",
+		band: "advisory",
+		category: "style",
+		asserts: "this `variable` block declares no `type`, so Terraform accepts whatever the caller supplies and infers a type from the `default` when there is one — the declaration constrains nothing",
+		doesNotAssert: "that an untyped variable is always wrong: a genuinely polymorphic passthrough is a legitimate use, which is why this is advisory. Unlike the two documentation rules beside it, this one DOES apply to root modules — a type is a validation contract whether the value arrives from a calling module or from a `.tfvars` file"
+	},
+	{
+		id: UNDOCUMENTED_VARIABLE,
+		title: "Module `variable` declared with no `description`",
+		band: "advisory",
+		category: "style",
+		asserts: "this directory is a Terraform MODULE — it declares variables or outputs and configures neither a provider nor a backend — and one or more of its `variable` blocks carries no `description`, so generated documentation and a consumer's editor tooltip have nothing to show for it",
+		doesNotAssert: "that a ROOT module's variables need descriptions. A description exists for a CONSUMER reading a module's published interface; a root's variables are set by `.tfvars` and CI, so roots are deliberately out of scope. It also does not judge the quality of a description that is present"
+	},
+	{
+		id: UNDOCUMENTED_OUTPUT,
+		title: "Module `output` declared with no `description`",
+		band: "advisory",
+		category: "style",
+		asserts: "this directory is a Terraform MODULE and one or more of its `output` blocks carries no `description`, so a consumer reading the module's interface is told the value's name and nothing about what it contains",
+		doesNotAssert: "that a root module's outputs need descriptions, for the same reason as the variable rule: nothing consumes them. It also does not assert the output is unused — that is a different question this rule cannot answer from one directory"
+	},
+	{
+		id: REPEATED_LITERAL,
+		title: "String literal repeated enough times in one module to be a `local`",
+		band: "advisory",
+		category: "style",
+		asserts: "this exact string appears as a VALUE at least `repeated_literal_threshold` times inside one directory. Block labels, map keys, anything inside a `terraform { }` block, and any string containing an interpolation are excluded — the first two are names rather than values, the third forbids expressions outright, and the fourth is already one",
+		doesNotAssert: "that the repetition is wrong, or that every occurrence means the same thing — two unrelated resources can legitimately carry the same tag. What it asserts is that the copies can now drift independently. It also does not look ACROSS directories: a `local` has one directory's scope, and the same value in twelve environment roots is twelve one-shot values, not a repetition"
+	},
+	{
+		id: IDENTIFIER_STYLE,
+		title: "Block label is not snake_case or repeats its type",
+		band: "advisory",
+		category: "style",
+		asserts: "the label of this `resource`, `data` or `module` block is not lower-case words joined by underscores, or contains its own type (`aws_instance` \"aws_instance_web\"), against the naming style HashiCorp, Google Cloud and AWS all publish. Reported only when the repository sets `identifier_style: snake_case`",
+		doesNotAssert: "that the configuration is wrong or that a rename is safe without its `moved {}` block — a label is the state address, so the rename is proven by a plan that shows no change. Variable and output names are not judged: they are a module's interface, and renaming one breaks callers this scan cannot see. Cloud resource names are a different question"
+	},
+	{
+		id: NAME_INVALID,
+		title: "Cloud resource name breaks the vendor's length or character rule",
+		band: "verified",
+		category: "correctness",
+		asserts: "the literal cloud name of this Azure, Google Cloud or AWS resource (its `name`, or the argument that holds it, such as `project_id` or `bucket`), or the name a supplied plan gives a resource it creates, breaks the length or character rule the vendor (Microsoft, Google or AWS) publishes for its resource type, so the cloud refuses the name when the resource is created and that apply fails. Reported only when the repository has a `naming:` block in .arkwarden.yml",
+		doesNotAssert: "anything about a name built from variables or functions when no plan is supplied, which source cannot show, or about a resource type for which the vendor publishes no rule; whether the name is also unique where it must be is for the apply to say; nor that no resource exists under the name: one that predates the vendor's rule (a legacy S3 bucket) was accepted when it was created, and renaming it replaces it"
+	},
+	{
+		id: NAME_OFF_CONVENTION,
+		title: "Cloud resource name departs from the repository's naming convention",
+		band: "advisory",
+		category: "style",
+		asserts: "the literal cloud name of this Azure, Google Cloud or AWS resource, or the name a supplied plan gives a resource it creates, does not contain the vendor's abbreviation for its type (Microsoft's or Google's: AWS publishes none), or does not match the pattern the repository's `naming:` block sets. Reported only when that block names a preset or a pattern",
+		doesNotAssert: "that the name is wrong or that renaming is safe: a convention is the team's choice, and renaming an existing cloud resource usually replaces it, so the finding is a fix only for a resource the plan shows as new"
+	},
+	{
+		id: PROVIDER_VERSION_RANGE,
+		title: "Root provider constraint is a range, not an exact version, and no lock file pins it",
+		band: "advisory",
+		category: "security",
+		asserts: "a ROOT module's `required_providers` constrains a provider to a range inside one major (`~> 6.0`, `>= 6.1, < 6.5`) rather than an exact version, and this root has no `.terraform.lock.hcl` entry for that provider, so the next `terraform init` installs whatever release in the range is newest that day — with no commit in this repository",
+		doesNotAssert: "that a range is wrong in general: with a committed lock file a range is the ecosystem norm, because the lock file is what pins the exact version and its hashes, so a provider the lock file covers is never reported. Constraints that cross a major are the `unpinned-provider-version` rule's, and child modules are out of scope — a module legitimately declares the range it supports and the root decides the version"
+	},
+	{
+		id: MISSING_PROVIDER_LOCK_FILE,
+		title: "Root module has no `.terraform.lock.hcl`",
+		band: "advisory",
+		category: "security",
+		asserts: "this directory is a Terraform ROOT that uses providers and no `.terraform.lock.hcl` sits beside it, so nothing in the repository records which provider release was reviewed or its checksums: every `init` resolves and trusts whatever the registry serves that day",
+		doesNotAssert: "that the lock file does not exist anywhere. Some pipelines generate it per run (Terragrunt does, in its cache directory) or keep it out of git on purpose, and those are decisions this rule cannot see; it reports the fact that the repository holds none. A tree the walk could not finish reading is reported as a coverage gap, never as a missing lock file"
+	},
+	{
+		id: SINGLE_PLATFORM_LOCK_FILE,
+		title: "`.terraform.lock.hcl` records checksums for at most one platform",
+		band: "advisory",
+		category: "security",
+		asserts: "at least one provider entry in this lock file carries at most one `h1:` hash and at most one `zh:` hash, so the checksums cover one platform's package: a runner on another platform installs a provider the lock file has no checksum for, which `init` then adds without review or, under `-lockfile=readonly`, rejects",
+		doesNotAssert: "that the lock file is wrong for a team that runs one platform everywhere, which is why this is advisory. An entry from the registry normally carries one `h1:` and many `zh:` hashes and is not reported; neither is one added with `terraform providers lock` for several platforms"
+	},
+	{
+		id: CI_INIT_UPGRADE,
+		title: "CI pipeline runs `init -upgrade`",
+		band: "review-required",
+		category: "security",
+		asserts: "a CI pipeline file runs `terraform init -upgrade` (or `tofu` / `terragrunt`, or sets `TF_CLI_ARGS_init` to include it), which ignores the lock file and installs the newest release each provider's constraint admits, on every run, with no commit and no review",
+		doesNotAssert: "that the step is wrong: a scheduled job that runs `-upgrade` and opens a pull request carrying the new lock file is the sanctioned way to take updates. What it reports is that the step exists; whether it can reach `plan` or `apply` with credentials is for a reviewer to say"
+	},
+	{
+		id: AUTO_MERGED_PROVIDER_UPDATES,
+		title: "Dependency bot merges Terraform provider updates without a review or a wait",
+		band: "review-required",
+		category: "security",
+		asserts: "a Renovate configuration enables `automerge` for Terraform provider updates, or a workflow merges Dependabot pull requests automatically while Dependabot is configured for Terraform, and neither sets a minimum release age of seven days or more, so a provider release lands on the default branch the moment its checks pass",
+		doesNotAssert: "that a hostile release has been merged, or that auto-merge is wrong for every ecosystem: rules scoped to other managers are not reported, and a `minimumReleaseAge` (Renovate) or `cooldown` (Dependabot) of seven days or more clears the finding. Whether checks alone are an adequate gate for provider code is a governance decision"
+	},
+	{
+		id: LOCK_FILE_POST_BREACH_RELEASE,
+		title: "Lock file pins a HashiCorp provider release from after the 5 December 2026 breach",
+		band: "verified",
+		category: "security",
+		asserts: "this `.terraform.lock.hcl` pins a `hashicorp/*` provider at a version above the last release HashiCorp published before the breach (aws 6.75.0, azurerm 5.16.0, google and google-beta 8.12.0, hcp 0.115.0), so that release was published on or after the day HashiCorp's release signing key was stolen, and its signature no longer proves it came from HashiCorp's own pipeline",
+		doesNotAssert: "that the release is malicious: none has been found. It asserts that its provenance cannot be trusted until HashiCorp confirms the keys are rotated, and that the only dates used are the ones shipped here, so a provider outside that table is never reported by this rule"
+	},
+	{
+		id: LOCK_FILE_CHANGED_AFTER_BREACH,
+		title: "Lock file with HashiCorp provider entries was last committed after the breach",
+		band: "advisory",
+		category: "security",
+		asserts: "git's last commit to this `.terraform.lock.hcl` is dated on or after 5 December 2026 and the file pins `hashicorp/*` providers whose release dates this package does not ship, so one of them may have been refreshed to a release published after HashiCorp's release signing key was stolen",
+		doesNotAssert: "that any of those entries is a post-breach release: the commit may have touched another provider, and the file's history is the only evidence used. A lock file git cannot date, or last committed before 5 December, is never reported"
+	}
+].map((r) => [r.id, r]));
+/**
+* The native rule a concern belongs to, or null when it isn't one of ours.
+* Accepts both the namespaced `arkwarden:<id>` and the bare `<id>` form so it
+* works on a concern before and after `buildConcern` namespaces it.
+*/
+function nativeRuleOf(ruleId) {
+	const prefix = `${NATIVE_SOURCE}:`;
+	const bare = ruleId.startsWith(prefix) ? ruleId.slice(prefix.length) : ruleId;
+	return BY_ID.get(bare) ?? null;
+}
+/** The severity floor a band implies. A rule may report HIGHER than its floor for
+*  a worse instance (a hardcoded literal secret beats a referenced one), but a
+*  non-`verified` band can never present as a critical/high violation — that is
+*  the loudness a code-verified `fail` has earned and these have not. */
+const BAND_SEVERITY = {
+	verified: "medium",
+	"review-required": "medium",
+	advisory: "low"
+};
 // node_modules/.pnpm/@ark+util@0.56.9/node_modules/@ark/util/out/arrays.js
 const liftArray = (data) => Array.isArray(data) ? data : [data];
 /**
@@ -46817,9 +47411,6 @@ function bareRuleOf(source, ruleId) {
 	const prefix = `${source}:`;
 	return ruleId.startsWith(prefix) ? ruleId.slice(prefix.length) : ruleId;
 }
-function concernKeyOf(c) {
-	return createHash("sha1").update(`${c.source}|${bareRuleOf(c.source, c.rule_id)}|${c.location.file}`).digest("hex").slice(0, 12);
-}
 function skipped(source, reason) {
 	return {
 		source,
@@ -46924,715 +47515,6 @@ function sortConcerns(concerns) {
 function lowerSeverity(s) {
 	const v = (s ?? "").toLowerCase();
 	return SEVERITIES.includes(v) ? v : "medium";
-}
-// src/mcp/terraform/baseline.ts
-/**
-* Baseline + gate (2c).
-*
-* A committed `.arkwarden.baseline.json` records the line-independent keys of the
-* concerns that already existed when the baseline was taken. With a baseline in
-* place the check fails only on findings that are NEW relative to it (and at or
-* above the gate severity) — so a first scan on a messy repo doesn't fail the
-* build wholesale, and the team isn't pushed to suppress everything at once.
-*
-* The gate defaults to High/Critical: only NEW high/critical findings fail the
-* check. Lower-severity findings are still reported (and counted) — just not
-* gated — matching the Checkov/tfsec "baseline + severity gate" convention.
-*
-* `arkwarden-refactor assess --write-baseline` writes the file. Each write also keeps a
-* resolved ledger: keys an earlier baseline accepted and a later scan no longer
-* found, so a finding the team fixed is named as reintroduced if it returns.
-*
-* Pure apart from `loadBaseline*` / `loadResolvedLedger` / `writeBaseline`,
-* which are the only file access; the gate evaluation is fully unit-testable.
-*/
-const BASELINE_FILENAME = BASELINE_FILE;
-/** Findings at/above this severity fail the gate. High = high + critical. */
-const DEFAULT_GATE_SEVERITY = "high";
-/** Parse the whole baseline document; null when malformed. Tolerant of a
-*  malformed `resolved` list, which degrades to empty rather than rejecting
-*  the keys the gate depends on. */
-function parseBaselineFile(raw) {
-	const keys = parseBaseline(raw);
-	if (!keys) return null;
-	const doc = JSON.parse(raw);
-	const resolved = Array.isArray(doc.resolved) ? doc.resolved.flatMap((e) => {
-		if (!e || typeof e !== "object") return [];
-		const { key, resolved_at, rule_id, file } = e;
-		if (typeof key !== "string" || typeof resolved_at !== "string") return [];
-		return [{
-			key,
-			resolved_at,
-			...typeof rule_id === "string" ? { rule_id } : {},
-			...typeof file === "string" ? { file } : {}
-		}];
-	}) : [];
-	const index = {};
-	if (doc.index && typeof doc.index === "object" && !Array.isArray(doc.index)) for (const [key, ref] of Object.entries(doc.index)) {
-		const { rule_id, file } = ref ?? {};
-		if (typeof rule_id === "string" && typeof file === "string") index[key] = {
-			rule_id,
-			file
-		};
-	}
-	return {
-		version: 1,
-		...typeof doc.created === "string" ? { created: doc.created } : {},
-		keys: [...keys],
-		...resolved.length > 0 ? { resolved } : {},
-		...Object.keys(index).length > 0 ? { index } : {}
-	};
-}
-/** The whole baseline document under `cwd`; null when absent or malformed. */
-function loadBaselineFile(cwd) {
-	try {
-		return parseBaselineFile(readFileSync(join(cwd ?? process.cwd(), BASELINE_FILENAME), "utf-8"));
-	} catch {
-		return null;
-	}
-}
-/**
-* The resolved ledger as `key → resolved_at`, read from this checkout's
-* baseline. Empty when there is no baseline or no ledger. Head copy on purpose:
-* unlike the gate, nothing is decided on it — a PR that edits the ledger can
-* only change what is LABELLED reintroduced, never what fails the build.
-*/
-function loadResolvedLedger(cwd) {
-	return new Map((loadBaselineFile(cwd)?.resolved ?? []).map((e) => [e.key, e.resolved_at]));
-}
-/** Parse baseline JSON into a key set; tolerant of a malformed/old file (→ null). */
-function parseBaseline(raw) {
-	let doc;
-	try {
-		doc = JSON.parse(raw);
-	} catch {
-		return null;
-	}
-	if (!doc || typeof doc !== "object") return null;
-	const keys = doc.keys;
-	if (!Array.isArray(keys)) return null;
-	return new Set(keys.filter((k) => typeof k === "string"));
-}
-/** Load `.arkwarden.baseline.json` under `cwd`; null when absent/unreadable/malformed. */
-function loadBaseline(cwd) {
-	const root = cwd ?? process.cwd();
-	let raw;
-	try {
-		raw = readFileSync(join(root, BASELINE_FILENAME), "utf-8");
-	} catch {
-		return null;
-	}
-	return parseBaseline(raw);
-}
-/**
-* The baseline that APPLIES to this run's gate. On a pull-request run it is read
-* from the BASE ref: the baseline decides which findings count as "new", so a PR
-* that adds its own findings to it would pass the gate reviewing it. Same rule,
-* same fail-closed rule, as the suppression policy — see `baseRefConfig.ts`.
-*/
-function loadBaselineForRun(cwd, gated = gateBase()) {
-	const resolved = typeof gated === "object" ? gated : gated ? {
-		kind: "base",
-		ref: gated
-	} : gateBase();
-	if (resolved.kind === "none-trusted") return {
-		keys: null,
-		note: `this run checks out a pull request's own code but names no base to read ${BASELINE_FILENAME} from, so no baseline applies — a change cannot accept its own findings.`
-	};
-	const head = loadBaseline(cwd);
-	if (resolved.kind === "not-a-pr") return { keys: head };
-	const baseRef = resolved.ref;
-	const source = readFileAtBaseRef(cwd, baseRef, BASELINE_FILENAME);
-	if (source.kind === "unavailable") return {
-		keys: null,
-		note: `could not read the base ref (${baseRef}) to resolve ${BASELINE_FILENAME}, so no baseline applies — a change cannot accept its own findings. A shallow clone causes this; \`fetch-depth: 0\` restores the check.`
-	};
-	const base = source.kind === "file" ? parseBaseline(source.raw) : null;
-	return head === null !== (base === null) || head !== null && base !== null && (head.size !== base.size || [...head].some((k) => !base.has(k))) ? {
-		keys: base,
-		note: `${BASELINE_FILENAME} differs from the base ref (${source.ref}) — gating against the BASE baseline so this change cannot accept its own findings. It takes effect once merged.`
-	} : { keys: base };
-}
-function meetsGate(severity, threshold) {
-	return SEVERITY_RANK[severity] >= SEVERITY_RANK[threshold];
-}
-/**
-* Evaluate the gate. `concerns` should already be the ACTIVE set (suppressed
-* concerns excluded — a suppression keeps a finding out of the gate by design).
-* With no baseline (`baselineKeys` null) every active concern counts as new, so
-* the gate behaves as a plain High/Critical gate.
-*/
-function evaluateGate(concerns, baselineKeys, threshold = DEFAULT_GATE_SEVERITY) {
-	const newConcerns = baselineKeys ? concerns.filter((c) => !baselineKeys.has(concernKeyOf(c))) : [...concerns];
-	const gating = newConcerns.filter((c) => meetsGate(c.severity, threshold));
-	return {
-		newConcerns,
-		gating,
-		pass: gating.length === 0,
-		hasBaseline: baselineKeys !== null
-	};
-}
-// src/mcp/terraform/nativeRules.ts
-/**
-* The NATIVE rule pack — the small set of findings ArkWarden produces itself,
-* rather than normalising out of trivy / checkov / tflint.
-*
-* WHY A NATIVE SOURCE AT ALL. Everything else here is deliberately a
-* normalisation layer over other people's scanners, and that is the right
-* default: re-implementing Checkov would be worse Checkov. These rules exist
-* because no upstream scanner can produce them:
-*
-*   - `secret-persisted-to-state` needs the INSTALLED provider schema to know a
-*     write-only (`_wo`) equivalent exists for this provider version. It is a
-*     fact about the customer's pinned provider, not about a rule database.
-*   - `deprecated-s3-bucket-argument` reads the same schema for the same reason:
-*     whether `aws_s3_bucket.versioning` is deprecated depends entirely on which
-*     provider major is pinned, and on a pre-split one it is the only correct
-*     way to write it.
-*   - the two governance rules are about IaC *shape* (imperative side-effects,
-*     input-bound destroy protection), which config scanners do not model at all.
-*
-* BANDS, AND WHY THEY ARE NOT ALL PASS/FAIL. A finding that says "this is a
-* violation" when it is really "a human should look at this" is the fastest way
-* to lose an assessor. Each rule declares a band, and the band — not the
-* severity — decides what the five-status verdict may claim:
-*
-*   - `verified`        → `fail`. Code-verified from evidence we hold.
-*   - `review-required` → `not-code-verifiable`. Real signal, but whether it is
-*                         acceptable is a governance decision, not a code fact.
-*   - `advisory`        → `not-code-verifiable`. Legitimate patterns live here;
-*                         we surface them and explicitly decline to judge.
-*
-* [[verification]] reads the band, so a rule cannot quietly upgrade itself into a
-* verdict it has no evidence for, and [[crosswalk]] can cite a control without
-* the citation implying a pass/fail the engine never proved.
-*/
-/** The `Concern.source` every native rule carries. Equal to the emitted-artifact
-*  wordmark, so a SARIF report we produce round-trips back through
-*  `read_findings` as native (not `reviewer`) and stays ✗→✓ verifiable. */
-const NATIVE_SOURCE = TOOL_NAME;
-const SECRET_PERSISTED_TO_STATE = "secret-persisted-to-state";
-const COMMITTED_STATE_FILE = "committed-state-file";
-const HARDCODED_SECRET_ARGUMENT = "hardcoded-secret-argument";
-const IMPERATIVE_ACTION_TRIGGER = "imperative-action-trigger";
-const DYNAMIC_DESTROY_PROTECTION = "dynamic-destroy-protection";
-const DEPRECATED_STATE_LOCKING = "deprecated-state-locking";
-const CROSS_DIALECT_SYNTAX = "cross-dialect-syntax";
-const SHADOWED_CONFIGURATION_FILE = "shadowed-configuration-file";
-const DEPRECATED_S3_BUCKET_ARGUMENT = "deprecated-s3-bucket-argument";
-const MISSING_REQUIRED_VERSION = "missing-required-version";
-const MISSING_REQUIRED_PROVIDERS = "missing-required-providers";
-const UNPINNED_PROVIDER_VERSION = "unpinned-provider-version";
-const UNPINNED_REQUIRED_VERSION = "unpinned-required-version";
-const UNPINNED_MODULE_VERSION = "unpinned-module-version";
-const SUPERSEDED_RESOURCE_TYPE = "superseded-resource-type";
-const LEGACY_INTERPOLATION = "legacy-interpolation";
-const LEGACY_BLOCK_ASSIGNMENT = "legacy-block-assignment";
-const UNTYPED_VARIABLE = "untyped-variable";
-const UNDOCUMENTED_VARIABLE = "undocumented-variable";
-const UNDOCUMENTED_OUTPUT = "undocumented-output";
-const REPEATED_LITERAL = "repeated-literal";
-const IDENTIFIER_STYLE = "identifier-style";
-const NAME_INVALID = "name-invalid";
-const NAME_OFF_CONVENTION = "name-off-convention";
-const PROVIDER_VERSION_RANGE = "provider-version-range";
-const MISSING_PROVIDER_LOCK_FILE = "missing-provider-lock-file";
-const SINGLE_PLATFORM_LOCK_FILE = "single-platform-lock-file";
-const CI_INIT_UPGRADE = "ci-init-upgrade";
-const AUTO_MERGED_PROVIDER_UPDATES = "auto-merged-provider-updates";
-const LOCK_FILE_POST_BREACH_RELEASE = "lock-file-post-breach-release";
-const LOCK_FILE_CHANGED_AFTER_BREACH = "lock-file-changed-after-breach";
-const BY_ID = new Map([
-	{
-		id: SECRET_PERSISTED_TO_STATE,
-		title: "Secret argument persisted to state where a write-only equivalent exists",
-		band: "verified",
-		category: "security",
-		cwe: "CWE-312",
-		asserts: "the INSTALLED provider's schema declares a write-only counterpart for this argument, and the configuration assigns the persisted form — so the value is written to Terraform state in plain text",
-		doesNotAssert: "that the state file is exposed, or that the value is a real credential — state may be encrypted and the value may be a placeholder; the finding is about persistence, not about who can read it"
-	},
-	{
-		id: COMMITTED_STATE_FILE,
-		title: "Terraform state file committed to the repository",
-		band: "verified",
-		category: "security",
-		asserts: "git tracks a `.tfstate` / `.tfstate.backup` file at this path, so the plaintext record of every attribute Terraform read back from the provider is in the history of every clone and fork",
-		doesNotAssert: "that the state contains a live credential, or that anyone has read it — the file is never opened; the finding is that state is under version control, and what it recorded is for the owner to say"
-	},
-	{
-		id: HARDCODED_SECRET_ARGUMENT,
-		title: "Credential written into the configuration as a literal",
-		band: "verified",
-		category: "security",
-		cwe: "CWE-798",
-		asserts: "an argument, map key or variable whose name says it holds a credential (`password`, `token`, `client_secret`, `api_key`, …) is assigned a string literal, so the value is in the repository and in its history",
-		doesNotAssert: "that the value is a live credential — it may be a test value; the finding is that a credential slot is filled from the code rather than at run time"
-	},
-	{
-		id: IMPERATIVE_ACTION_TRIGGER,
-		title: "Imperative side-effect invoked from declarative IaC (action / action_trigger)",
-		band: "review-required",
-		category: "correctness",
-		asserts: "this configuration invokes a provider action as a side-effect of a resource lifecycle event, so an apply performs work that is not described by the resource graph and is not reproducible from state",
-		doesNotAssert: "that the action is wrong or unsafe — actions are a supported Terraform feature and many uses are legitimate; the change-control question of who approved an out-of-graph side-effect is a human one"
-	},
-	{
-		id: DYNAMIC_DESTROY_PROTECTION,
-		title: "Destroy protection on a stateful resource is bound to an input variable",
-		band: "advisory",
-		category: "correctness",
-		asserts: "`prevent_destroy` is set from an expression rather than a literal, so whether this resource is protected depends on the values supplied at plan time and cannot be determined from the code alone",
-		doesNotAssert: "that protection is absent — the dynamic form is the documented OpenTofu pattern for varying protection across environments; this is reported as UNVERIFIABLE, never as a failure"
-	},
-	{
-		id: DEPRECATED_STATE_LOCKING,
-		title: "S3 backend relies on deprecated DynamoDB state locking",
-		band: "advisory",
-		category: "correctness",
-		asserts: "this `backend \"s3\"` block configures DynamoDB-based locking (`dynamodb_table`) without also setting `use_lockfile`, so the only thing preventing two concurrent applies from corrupting state is a mechanism HashiCorp has deprecated and will remove in a future release",
-		doesNotAssert: "that state is currently unlocked or at risk — DynamoDB locking works today; this is a currency finding about a mechanism with an end date, not a security failure, and the backend block cannot be changed without an operator running `terraform init -migrate-state`"
-	},
-	{
-		id: CROSS_DIALECT_SYNTAX,
-		title: "No IaC binary can apply this tree — it excludes both Terraform and OpenTofu",
-		band: "verified",
-		category: "correctness",
-		asserts: "the files Terraform loads use OpenTofu-exclusive syntax AND the files OpenTofu loads use Terraform-exclusive syntax — accounting for `.tofu` shadowing `.tf` — so neither binary can parse this configuration, whichever one the pipeline runs",
-		doesNotAssert: "anything about a tree only ONE binary can apply: a repo of `.tf` files using OpenTofu-exclusive syntax is a normal OpenTofu repo (OpenTofu reads `.tf` natively), and the rule stays silent rather than guess which binary the customer runs"
-	},
-	{
-		id: SHADOWED_CONFIGURATION_FILE,
-		title: "A `.tf` and a `.tofu` file share a base name, so one is never loaded",
-		band: "advisory",
-		category: "correctness",
-		asserts: "two files in the same directory share a base name across the `.tf`/`.tofu` extensions, and the loading rules mean exactly one of them is read: OpenTofu prefers the `.tofu` and ignores the `.tf`, while Terraform never reads `.tofu` at all",
-		doesNotAssert: "that this is a mistake — it is the documented way to ship one module both binaries can apply; it is reported so that an edit landing in the file the runner ignores is a visible risk rather than a silent no-op"
-	},
-	{
-		id: DEPRECATED_S3_BUCKET_ARGUMENT,
-		title: "`aws_s3_bucket` argument moved out by the provider v4 split",
-		band: "verified",
-		category: "correctness",
-		asserts: "the INSTALLED AWS provider marks this `aws_s3_bucket` argument deprecated — or no longer declares it at all — because the v4 split moved it to a standalone resource; this is a fact read from the provider the customer has pinned, not from a rule database, so a configuration still on a pre-split major is never reported",
-		doesNotAssert: `that the configuration is broken today, or that ${PRODUCT_NAME} will fix it. A deprecated argument still plans and applies; and the migration is an \`import\` rather than a \`moved {}\` — the new resource is a NEW state entry, some import IDs are not derivable from the configuration alone, and rewriting the code without importing would DESTROY the setting on the next apply. ${PRODUCT_NAME} reports the fact and deliberately offers no automated remediation`
-	},
-	{
-		id: MISSING_REQUIRED_VERSION,
-		title: "Root module declares no `required_version`",
-		band: "verified",
-		category: "correctness",
-		asserts: "this directory is a Terraform ROOT (it configures a provider or a backend) and no `required_version` is declared in any of its `.tf` files, so the configuration will run under whatever CLI version is installed",
-		doesNotAssert: "that any particular version is wrong, or that the configuration currently fails. It is also scoped to ROOT modules by choice: Terraform honours `required_version` in child modules too, but reporting every module in a monorepo for one missing line is how a rule teaches people to ignore it"
-	},
-	{
-		id: MISSING_REQUIRED_PROVIDERS,
-		title: "Root module declares no `required_providers`",
-		band: "verified",
-		category: "correctness",
-		asserts: "this directory is a Terraform ROOT and declares no `required_providers` block, so every provider's source namespace AND version are implicit — `init` resolves the newest release of a namespace inferred from the local name",
-		doesNotAssert: "that the implicit resolution is currently wrong. `hashicorp/<name>` is usually the right namespace and today's newest release usually works; the finding is that neither is written down, so neither is reproducible"
-	},
-	{
-		id: UNPINNED_PROVIDER_VERSION,
-		title: "Provider constraint admits more than one major",
-		band: "verified",
-		category: "correctness",
-		asserts: "a declared provider requirement either carries no `version` at all or carries one that admits more than one major version, so a later `init` can install a new major with no commit in this repository",
-		doesNotAssert: "that a single-major constraint is exact. `~> 5.0` floats within major 5 and is deliberately NOT reported — it is the ecosystem norm, and flagging it would bury the cases that matter. Only crossing a MAJOR renames arguments and removes blocks, which is the boundary this rule and the push guardrail both draw"
-	},
-	{
-		id: UNPINNED_REQUIRED_VERSION,
-		title: "Core `required_version` constraint admits more than one major",
-		band: "verified",
-		category: "correctness",
-		asserts: "this root declares a `required_version` whose constraint admits more than one MAJOR of the CLI (`>= 0.12`, or an unbounded `>= 1.5`), so contributors and CI can run under any newer major — and Terraform state written by a newer CLI cannot be read by an older one, so the constraint does not do the one job it exists for",
-		doesNotAssert: "that a single-major constraint is exact — `~> 1.9` floats within major 1 and is deliberately not reported, the same boundary `unpinned-provider-version` draws. A `required_version` whose value is not a plain string constraint is not judged at all"
-	},
-	{
-		id: UNPINNED_MODULE_VERSION,
-		title: "Registry module constraint admits more than one major",
-		band: "verified",
-		category: "correctness",
-		asserts: "a registry `module {}` call either carries no `version` at all or carries one that admits more than one major version, so a later `init` can adopt a new major of that module — with the resources, defaults and removals that come with it — and no commit in this repository",
-		doesNotAssert: "that a single-major constraint is exact: `~> 5.0` floats within major 5 and is deliberately NOT reported, the same boundary the provider and CLI rules draw. Git-sourced modules are not judged here at all — a `?ref=` pins by tag or SHA and has no major to cross. The push guardrail already refuses a constraint a RUN widens; this rule is what sees the ones a codebase arrived with"
-	},
-	{
-		id: SUPERSEDED_RESOURCE_TYPE,
-		title: "Resource type superseded by a current replacement",
-		band: "advisory",
-		category: "correctness",
-		asserts: "this configuration declares a type its own ecosystem has moved past — `aws_launch_configuration` (AWS discourages launch configurations in favour of launch templates and no longer extends them to new instance types), `aws_elb` (the Classic Load Balancer generation before `aws_lb`), or `data \"template_file\"` (the archived template provider, replaced by the built-in `templatefile()` function)",
-		doesNotAssert: `that the configuration is broken today — each form still plans and applies. Nor that ${PRODUCT_NAME} will convert it as a refactor: every one of these migrations ALTERS the resource set (a new resource replaces an old one, or a data source becomes a function call), so it is Remediate-with-a-reviewed-plan work, never an equivalence-proven relocation`
-	},
-	{
-		id: LEGACY_INTERPOLATION,
-		title: "Legacy whole-string interpolation wrapping",
-		band: "advisory",
-		category: "style",
-		asserts: "one or more string literals in this file are EXACTLY one interpolation (`\"${expr}\"`), the HCL 0.11 form of writing a bare `expr`. Terraform evaluates the two identically, so unwrapping is the no-op cleanup the equivalence check proves: same resource set, same argument names, zero `moved {}` blocks",
-		doesNotAssert: "that the file is wrong or will stop working. The wrapped form has no deprecation date, so this is form and not behaviour. Sites `terraform fmt` already rewrites are not reported — the rule names only the positions (map literals, lists, calls, conditionals) the formatter never touches, one finding per site so a reviewer gets the exact lines"
-	},
-	{
-		id: LEGACY_BLOCK_ASSIGNMENT,
-		title: "Legacy HCL 0.11 block syntax for a map argument",
-		band: "advisory",
-		category: "style",
-		asserts: "this file assigns a well-known map ARGUMENT with HCL 0.11 block syntax — `vars {` on a `template_file`, `config {` on a `terraform_remote_state` — instead of an assignment (`vars = {`). Both forms parse to the same value on modern Terraform",
-		doesNotAssert: "that a genuine nested BLOCK is being reported. The match requires BOTH the argument name and an enclosing block type known to take it as a map — a bare name match reported `google_composer_environment`'s real `config` block as legacy syntax, which is why the enclosing type is part of the rule. The trade is missed instances, never false ones"
-	},
-	{
-		id: UNTYPED_VARIABLE,
-		title: "`variable` declared with no `type`",
-		band: "advisory",
-		category: "style",
-		asserts: "this `variable` block declares no `type`, so Terraform accepts whatever the caller supplies and infers a type from the `default` when there is one — the declaration constrains nothing",
-		doesNotAssert: "that an untyped variable is always wrong: a genuinely polymorphic passthrough is a legitimate use, which is why this is advisory. Unlike the two documentation rules beside it, this one DOES apply to root modules — a type is a validation contract whether the value arrives from a calling module or from a `.tfvars` file"
-	},
-	{
-		id: UNDOCUMENTED_VARIABLE,
-		title: "Module `variable` declared with no `description`",
-		band: "advisory",
-		category: "style",
-		asserts: "this directory is a Terraform MODULE — it declares variables or outputs and configures neither a provider nor a backend — and one or more of its `variable` blocks carries no `description`, so generated documentation and a consumer's editor tooltip have nothing to show for it",
-		doesNotAssert: "that a ROOT module's variables need descriptions. A description exists for a CONSUMER reading a module's published interface; a root's variables are set by `.tfvars` and CI, so roots are deliberately out of scope. It also does not judge the quality of a description that is present"
-	},
-	{
-		id: UNDOCUMENTED_OUTPUT,
-		title: "Module `output` declared with no `description`",
-		band: "advisory",
-		category: "style",
-		asserts: "this directory is a Terraform MODULE and one or more of its `output` blocks carries no `description`, so a consumer reading the module's interface is told the value's name and nothing about what it contains",
-		doesNotAssert: "that a root module's outputs need descriptions, for the same reason as the variable rule: nothing consumes them. It also does not assert the output is unused — that is a different question this rule cannot answer from one directory"
-	},
-	{
-		id: REPEATED_LITERAL,
-		title: "String literal repeated enough times in one module to be a `local`",
-		band: "advisory",
-		category: "style",
-		asserts: "this exact string appears as a VALUE at least `repeated_literal_threshold` times inside one directory. Block labels, map keys, anything inside a `terraform { }` block, and any string containing an interpolation are excluded — the first two are names rather than values, the third forbids expressions outright, and the fourth is already one",
-		doesNotAssert: "that the repetition is wrong, or that every occurrence means the same thing — two unrelated resources can legitimately carry the same tag. What it asserts is that the copies can now drift independently. It also does not look ACROSS directories: a `local` has one directory's scope, and the same value in twelve environment roots is twelve one-shot values, not a repetition"
-	},
-	{
-		id: IDENTIFIER_STYLE,
-		title: "Block label is not snake_case or repeats its type",
-		band: "advisory",
-		category: "style",
-		asserts: "the label of this `resource`, `data` or `module` block is not lower-case words joined by underscores, or contains its own type (`aws_instance` \"aws_instance_web\"), against the naming style HashiCorp, Google Cloud and AWS all publish. Reported only when the repository sets `identifier_style: snake_case`",
-		doesNotAssert: "that the configuration is wrong or that a rename is safe without its `moved {}` block — a label is the state address, so the rename is proven by a plan that shows no change. Variable and output names are not judged: they are a module's interface, and renaming one breaks callers this scan cannot see. Cloud resource names are a different question"
-	},
-	{
-		id: NAME_INVALID,
-		title: "Cloud resource name breaks the vendor's length or character rule",
-		band: "verified",
-		category: "correctness",
-		asserts: "the literal cloud name of this Azure, Google Cloud or AWS resource (its `name`, or the argument that holds it, such as `project_id` or `bucket`), or the name a supplied plan gives a resource it creates, breaks the length or character rule the vendor (Microsoft, Google or AWS) publishes for its resource type, so the cloud refuses the name when the resource is created and that apply fails. Reported only when the repository has a `naming:` block in .arkwarden.yml",
-		doesNotAssert: "anything about a name built from variables or functions when no plan is supplied, which source cannot show, or about a resource type for which the vendor publishes no rule; whether the name is also unique where it must be is for the apply to say; nor that no resource exists under the name: one that predates the vendor's rule (a legacy S3 bucket) was accepted when it was created, and renaming it replaces it"
-	},
-	{
-		id: NAME_OFF_CONVENTION,
-		title: "Cloud resource name departs from the repository's naming convention",
-		band: "advisory",
-		category: "style",
-		asserts: "the literal cloud name of this Azure, Google Cloud or AWS resource, or the name a supplied plan gives a resource it creates, does not contain the vendor's abbreviation for its type (Microsoft's or Google's: AWS publishes none), or does not match the pattern the repository's `naming:` block sets. Reported only when that block names a preset or a pattern",
-		doesNotAssert: "that the name is wrong or that renaming is safe: a convention is the team's choice, and renaming an existing cloud resource usually replaces it, so the finding is a fix only for a resource the plan shows as new"
-	},
-	{
-		id: PROVIDER_VERSION_RANGE,
-		title: "Root provider constraint is a range, not an exact version, and no lock file pins it",
-		band: "advisory",
-		category: "security",
-		asserts: "a ROOT module's `required_providers` constrains a provider to a range inside one major (`~> 6.0`, `>= 6.1, < 6.5`) rather than an exact version, and this root has no `.terraform.lock.hcl` entry for that provider, so the next `terraform init` installs whatever release in the range is newest that day — with no commit in this repository",
-		doesNotAssert: "that a range is wrong in general: with a committed lock file a range is the ecosystem norm, because the lock file is what pins the exact version and its hashes, so a provider the lock file covers is never reported. Constraints that cross a major are the `unpinned-provider-version` rule's, and child modules are out of scope — a module legitimately declares the range it supports and the root decides the version"
-	},
-	{
-		id: MISSING_PROVIDER_LOCK_FILE,
-		title: "Root module has no `.terraform.lock.hcl`",
-		band: "advisory",
-		category: "security",
-		asserts: "this directory is a Terraform ROOT that uses providers and no `.terraform.lock.hcl` sits beside it, so nothing in the repository records which provider release was reviewed or its checksums: every `init` resolves and trusts whatever the registry serves that day",
-		doesNotAssert: "that the lock file does not exist anywhere. Some pipelines generate it per run (Terragrunt does, in its cache directory) or keep it out of git on purpose, and those are decisions this rule cannot see; it reports the fact that the repository holds none. A tree the walk could not finish reading is reported as a coverage gap, never as a missing lock file"
-	},
-	{
-		id: SINGLE_PLATFORM_LOCK_FILE,
-		title: "`.terraform.lock.hcl` records checksums for at most one platform",
-		band: "advisory",
-		category: "security",
-		asserts: "at least one provider entry in this lock file carries at most one `h1:` hash and at most one `zh:` hash, so the checksums cover one platform's package: a runner on another platform installs a provider the lock file has no checksum for, which `init` then adds without review or, under `-lockfile=readonly`, rejects",
-		doesNotAssert: "that the lock file is wrong for a team that runs one platform everywhere, which is why this is advisory. An entry from the registry normally carries one `h1:` and many `zh:` hashes and is not reported; neither is one added with `terraform providers lock` for several platforms"
-	},
-	{
-		id: CI_INIT_UPGRADE,
-		title: "CI pipeline runs `init -upgrade`",
-		band: "review-required",
-		category: "security",
-		asserts: "a CI pipeline file runs `terraform init -upgrade` (or `tofu` / `terragrunt`, or sets `TF_CLI_ARGS_init` to include it), which ignores the lock file and installs the newest release each provider's constraint admits, on every run, with no commit and no review",
-		doesNotAssert: "that the step is wrong: a scheduled job that runs `-upgrade` and opens a pull request carrying the new lock file is the sanctioned way to take updates. What it reports is that the step exists; whether it can reach `plan` or `apply` with credentials is for a reviewer to say"
-	},
-	{
-		id: AUTO_MERGED_PROVIDER_UPDATES,
-		title: "Dependency bot merges Terraform provider updates without a review or a wait",
-		band: "review-required",
-		category: "security",
-		asserts: "a Renovate configuration enables `automerge` for Terraform provider updates, or a workflow merges Dependabot pull requests automatically while Dependabot is configured for Terraform, and neither sets a minimum release age of seven days or more, so a provider release lands on the default branch the moment its checks pass",
-		doesNotAssert: "that a hostile release has been merged, or that auto-merge is wrong for every ecosystem: rules scoped to other managers are not reported, and a `minimumReleaseAge` (Renovate) or `cooldown` (Dependabot) of seven days or more clears the finding. Whether checks alone are an adequate gate for provider code is a governance decision"
-	},
-	{
-		id: LOCK_FILE_POST_BREACH_RELEASE,
-		title: "Lock file pins a HashiCorp provider release from after the 5 December 2026 breach",
-		band: "verified",
-		category: "security",
-		asserts: "this `.terraform.lock.hcl` pins a `hashicorp/*` provider at a version above the last release HashiCorp published before the breach (aws 6.75.0, azurerm 5.16.0, google and google-beta 8.12.0, hcp 0.115.0), so that release was published on or after the day HashiCorp's release signing key was stolen, and its signature no longer proves it came from HashiCorp's own pipeline",
-		doesNotAssert: "that the release is malicious: none has been found. It asserts that its provenance cannot be trusted until HashiCorp confirms the keys are rotated, and that the only dates used are the ones shipped here, so a provider outside that table is never reported by this rule"
-	},
-	{
-		id: LOCK_FILE_CHANGED_AFTER_BREACH,
-		title: "Lock file with HashiCorp provider entries was last committed after the breach",
-		band: "advisory",
-		category: "security",
-		asserts: "git's last commit to this `.terraform.lock.hcl` is dated on or after 5 December 2026 and the file pins `hashicorp/*` providers whose release dates this package does not ship, so one of them may have been refreshed to a release published after HashiCorp's release signing key was stolen",
-		doesNotAssert: "that any of those entries is a post-breach release: the commit may have touched another provider, and the file's history is the only evidence used. A lock file git cannot date, or last committed before 5 December, is never reported"
-	}
-].map((r) => [r.id, r]));
-/**
-* The native rule a concern belongs to, or null when it isn't one of ours.
-* Accepts both the namespaced `arkwarden:<id>` and the bare `<id>` form so it
-* works on a concern before and after `buildConcern` namespaces it.
-*/
-function nativeRuleOf(ruleId) {
-	const prefix = `${NATIVE_SOURCE}:`;
-	const bare = ruleId.startsWith(prefix) ? ruleId.slice(prefix.length) : ruleId;
-	return BY_ID.get(bare) ?? null;
-}
-/** The severity floor a band implies. A rule may report HIGHER than its floor for
-*  a worse instance (a hardcoded literal secret beats a referenced one), but a
-*  non-`verified` band can never present as a critical/high violation — that is
-*  the loudness a code-verified `fail` has earned and these have not. */
-const BAND_SEVERITY = {
-	verified: "medium",
-	"review-required": "medium",
-	advisory: "low"
-};
-// src/mcp/terraform/decisions.ts
-/**
-* Resolve the canonical documentation URL for a concern's rule, for the PR's
-* per-finding explanation. Prefers the scanner's own `remediation_hint` when it
-* is already a URL (checkov guideline, tflint rule link, trivy reference).
-* Otherwise derives the well-known page deterministically: a trivy `AVD-*` rule
-* maps to its Aqua Vulnerability Database page. Returns null when no canonical
-* URL is known (the agent then explains from `evidence` alone).
-*/
-function ruleDocUrl(concern) {
-	const hint = concern.remediation_hint?.trim();
-	if (hint && /^https?:\/\//i.test(hint)) return hint;
-	const trivyMatch = concern.rule_id.match(/^trivy:((?:AVD-)?[A-Z]+-\d+)$/i);
-	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
-	return null;
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.2/node_modules/@arkwarden/sandbox/dist/glob.js
-/**
-* Glob → anchored RegExp, for path allow/deny lists.
-*
-* Deliberately a small hand-rolled subset rather than a glob library: this
-* compiler is embedded VERBATIM into the standalone write-gate scripts (see
-* `writeGateSource.ts`) via `Function.prototype.toString`, which those scripts
-* then run with no module resolution available. It therefore has to be a single
-* self-contained function with no imports and no closure over module state.
-*
-* That embedding is also why the two must never diverge: the push-time gates and
-* the write-time gates decide against the same globs, and a subtly different
-* matcher on either side is a hole rather than a cosmetic difference. The path handling
-* around the compiler (normalisation, deny-list case, symlink resolution) has one definition
-* too, in `pathMatch.ts`, and is embedded the same way.
-*/
-/**
-* Compile a glob to an anchored RegExp. Supports `**` (any path segments,
-* including the `**\/` "zero or more leading dirs" idiom), `*` (within a
-* segment), and `?`. Sufficient for path allow-list patterns
-* (`**\/*.tf`, `modules/**`, `*.tfvars`).
-*
-* `**` compiles to `[\s\S]*`, not `.*`: a bare `.` stops at a newline, a carriage return,
-* U+2028 and U+2029, so a file named `prod/evil\n.tf` would otherwise slip past a
-* `prod/**` deny glob while still matching an allow glob. `*` and `?` already
-* match those characters (they are negated classes).
-*
-* Every regex metacharacter is escaped, so a hostile pattern cannot smuggle
-* alternation or quantifiers into the compiled matcher.
-*
-* The returned RegExp is built from that pattern (its `source` reads as before) but
-* its `test` does not run it. A backtracking engine takes polynomial time on a glob
-* with several wildcards (`*a*a*a*a*a*b`, `**\/**\/**\/x`) and a path that nearly
-* matches, and a glob is read from a repository's own configuration. `test` instead
-* walks the same tokens once per character, keeping every position that could still
-* match, so it takes time proportional to path length times glob length whatever the
-* wildcards. Only `test` is promised; `exec`, `match` and `replace` still run the engine.
-*
-* That walk costs about a hundred times what the engine does on an ordinary path, so a glob
-* that cannot backtrack badly gets the plain RegExp: at most one `**` (a trailing one costs
-* nothing), no `*` beside a `**` that is not followed by `/`, and at most one `*` in each
-* segment. That is nearly every real glob (`**\/*.tf`, `modules/**`, `*.tfvars`,
-* `src/*\/*.ts`, `**\/prod/**`). Wildcards in different segments are separated by a literal
-* `/`, so the engine has one way to place each of them and the match stays linear.
-*/
-function globToRegex(glob) {
-	const tokens = [];
-	let re = "";
-	for (let i = 0; i < glob.length; i++) {
-		const c = glob[i];
-		if (c === "*") {
-			if (glob[i + 1] === "*") {
-				if (glob[i + 2] === "/") {
-					re += "(?:[\\s\\S]*/)?";
-					tokens.push("**/");
-					i += 2;
-				} else {
-					re += "[\\s\\S]*";
-					tokens.push("**");
-					i += 1;
-				}
-			} else {
-				re += "[^/]*";
-				tokens.push("*");
-			}
-		} else if (c === "?") {
-			re += "[^/]";
-			tokens.push("?");
-		} else if (".+^${}()|[]\\".includes(c)) {
-			re += `\\${c}`;
-			tokens.push(`=${c}`);
-		} else {
-			re += c;
-			tokens.push(`=${c}`);
-		}
-	}
-	const size = tokens.length;
-	let doubles = 0;
-	let stars = 0;
-	let starsInSegment = 0;
-	let midDouble = false;
-	let backtracks = false;
-	for (let i = 0; i < size; i++) {
-		const token = tokens[i];
-		if (token === "*") {
-			stars++;
-			if (++starsInSegment > 1) backtracks = true;
-		} else if (token === "**/") {
-			doubles++;
-			starsInSegment = 0;
-		} else if (token === "**") {
-			if (i < size - 1) {
-				doubles++;
-				midDouble = true;
-			}
-		} else if (token === "=/") starsInSegment = 0;
-	}
-	if (doubles > 1 || midDouble && stars > 0) backtracks = true;
-	if (!backtracks) return new RegExp(`^${re}$`);
-	let at = new Uint8Array(size + 1);
-	let inside = new Uint8Array(size + 1);
-	let nextAt = new Uint8Array(size + 1);
-	let nextInside = new Uint8Array(size + 1);
-	const settle = () => {
-		for (let i = 0; i < size; i++) {
-			if (at[i] === 0) continue;
-			const token = tokens[i];
-			if (token === "**/") {
-				inside[i] = 1;
-				at[i + 1] = 1;
-			} else if (token === "*" || token === "**") at[i + 1] = 1;
-		}
-	};
-	class LinearGlob extends RegExp {
-		test(input) {
-			const text = String(input);
-			at.fill(0);
-			inside.fill(0);
-			at[0] = 1;
-			settle();
-			for (let k = 0; k < text.length; k++) {
-				const ch = text[k];
-				nextAt.fill(0);
-				nextInside.fill(0);
-				for (let i = 0; i < size; i++) {
-					if (inside[i] === 1) {
-						nextInside[i] = 1;
-						if (ch === "/") nextAt[i + 1] = 1;
-					}
-					if (at[i] === 0) continue;
-					const token = tokens[i];
-					if (token === "**") nextAt[i] = 1;
-					else if (token === "*") {
-						if (ch !== "/") nextAt[i] = 1;
-					} else if (token === "?") {
-						if (ch !== "/") nextAt[i + 1] = 1;
-					} else if (token !== "**/" && token[1] === ch) nextAt[i + 1] = 1;
-				}
-				[at, nextAt] = [nextAt, at];
-				[inside, nextInside] = [nextInside, inside];
-				settle();
-			}
-			return at[size] === 1;
-		}
-	}
-	return new LinearGlob(`^${re}$`);
-}
-const COMPILED_GLOB_LIMIT = 512;
-const compiledGlobs = /* @__PURE__ */ new Map();
-function compileGlob(glob) {
-	if (typeof glob !== "string") return globToRegex(glob);
-	let compiled = compiledGlobs.get(glob);
-	if (compiled === void 0) {
-		if (compiledGlobs.size >= COMPILED_GLOB_LIMIT) compiledGlobs.clear();
-		compiled = globToRegex(glob);
-		compiledGlobs.set(glob, compiled);
-	}
-	return compiled;
-}
-/**
-* Whether `path` matches any glob. Normalises Windows separators, `./`, empty and `..`
-* segments (`normalizeRelativePath`); a path that escapes its root (`../x`, `/../x`)
-* matches nothing.
-*/
-function isPathAllowed(path, globs) {
-	const normalized = normalizeRelativePath(path);
-	if (normalized === null) return false;
-	return matchesAnyGlob(normalized, globs, compileGlob);
-}
-/**
-* Why a glob does not mean what a reader of `.gitignore`, CODEOWNERS or a glob library would
-* expect, or null when it is fine. This dialect has `*`, `**` and `?` only: braces, brackets,
-* a leading `!` and a trailing `/` are matched as LITERAL characters (pinned by
-* `contracts/glob-semantics.json`). On an allow list a pattern that matches nothing fails
-* closed and someone notices; on a protected-paths list it fails OPEN, so `prod/` protects
-* nothing and nothing says so. A consumer should reject or warn with this when it loads its
-* lists. Pure.
-*/
-const EXTENSIONLESS_FILES = /* @__PURE__ */ new Set([
-	"brewfile",
-	"codeowners",
-	"dockerfile",
-	"gemfile",
-	"jenkinsfile",
-	"justfile",
-	"license",
-	"makefile",
-	"notice",
-	"owners",
-	"pipfile",
-	"procfile",
-	"rakefile",
-	"readme",
-	"vagrantfile"
-]);
-function validateGlob(glob) {
-	if (glob === "") return "is empty and matches only the empty path";
-	if (glob.startsWith("!")) return "starts with `!`: negation is not supported, it would match a literal `!`";
-	if (/[{}]/.test(glob)) return "uses braces: `{a,b}` is not supported, list each pattern separately";
-	if (/[[\]]/.test(glob)) return "uses brackets: character classes are not supported, `[` and `]` match themselves";
-	if (glob.endsWith("/")) return "ends in `/`: it matches no file, write `dir/**` to cover a directory";
-	const last = glob.split("/").pop() ?? "";
-	if (!/[*?]/.test(glob) && !/\.[A-Za-z0-9]+$/.test(last) && !EXTENSIONLESS_FILES.has(last.toLowerCase())) return "has no wildcard and no file extension, so it names one path: write `dir/**` to cover a directory";
-	return null;
 }
 // src/mcp/untrustedContent.ts
 /** Zero-width space: invisible, and enough to stop `@x`, `://` and `#1` linking. */
@@ -48193,7 +48075,10 @@ function inlineDirectivesOf(content, file) {
 * file, rule, scanner, and the resource it annotates (the enclosing block, or
 * the block header on the next line for the above-the-resource placement). The
 * same directive on the same resource in two trees has the same key, so a
-* review can tell the directives a PR added from the ones it inherited.
+* review can tell the directives a PR added from the ones it inherited. The
+* expiry is part of what a waiver says: one the PR edits, to extend it or any
+* other date, is a different directive and takes effect once merged, not in the
+* PR's own gate.
 */
 function inlineDirectiveKey(content, directive) {
 	const line = directive.line ?? 0;
@@ -48209,7 +48094,8 @@ function inlineDirectiveKey(content, directive) {
 		directive.file ?? "",
 		directive.rule.toLowerCase(),
 		directive.tool ?? "",
-		anchor ?? ""
+		anchor ?? "",
+		directive.expires ?? ""
 	].join("\0");
 }
 // src/mcp/terraform/lineage.ts
@@ -48221,15 +48107,18 @@ function inlineDirectiveKey(content, directive) {
 * Two identities already exist and neither is this one. The content `id` keys on
 * the line, so any edit above a finding re-mints it. `concernKeyOf` drops the
 * line but keys on the FILE, so two buckets in one file that both lack
-* encryption collapse into one — right for the baseline gate, which asks "does
-* this rule still fire in this file", and wrong for anything that must tell the
-* two buckets apart (a code-scanning alert, a returning finding).
+* encryption collapse into one — wrong for anything that must tell the two
+* buckets apart: a code-scanning alert, a returning finding, and the baseline,
+* which would otherwise accept a new bucket's finding because the file's old one
+* was accepted.
 *
 * The lineage key adds the enclosing resource address (`aws_s3_bucket.logs`),
 * read from the source the same way resource-scoped waivers are matched. It is
-* stable across line shifts and distinct per resource. A line outside any
-* resource block (a provider block, a stray comment) has no address, and its key
-* degrades to the per-file identity rather than guessing one.
+* stable across line shifts and distinct per resource. A finding in a `module`,
+* `provider`, `variable`, `output`, `locals` or `terraform` block is named by
+* that block (`module.net`), as the scan delta names it. A line outside any such
+* block (a stray comment) has no address, and its key degrades to the per-file
+* identity rather than guessing one.
 *
 * It is not quite per INSTANCE: two hits of one rule inside one resource (two
 * `ingress` blocks) share a key. Nothing in the source names them apart stably —
@@ -48257,22 +48146,23 @@ function repoFileReader(cwd) {
 function lineageKeyOf(c, address) {
 	return createHash("sha1").update(`${c.source}|${bareRuleOf(c.source, c.rule_id)}|${c.location.file}|${address ?? ""}`).digest("hex").slice(0, 16);
 }
-/**
-* The address of the resource or data block enclosing each concern's line
-* (`aws_s3_bucket.logs`), reading each file at most once. Null without a reader,
-* for a file the reader cannot read, and for a line outside any such block.
-*/
-function resourceAddressResolver(read) {
-	const files = /* @__PURE__ */ new Map();
-	return (c) => {
-		if (!read) return null;
-		let content = files.get(c.location.file);
-		if (content === void 0) {
-			content = read(c.location.file);
-			files.set(c.location.file, content);
-		}
-		return content === null ? null : resourceAddressAt(content, c.location.line);
-	};
+/** Named blocks a finding outside a resource is keyed on. */
+const NAMED_BLOCKS = [
+	"terraform",
+	"provider",
+	"variable",
+	"output",
+	"module",
+	"locals"
+];
+/** The enclosing named block at `line`: `module.net`, `provider.aws`, `variable.region`, `terraform`. */
+function namedBlockAt(content, line) {
+	if (line === null) return null;
+	for (const block of parseBlocks(content, NAMED_BLOCKS)) {
+		if (line < block.line || line > block.endLine) continue;
+		return block.labels[0] ? `${block.keyword}.${block.labels[0]}` : block.keyword;
+	}
+	return null;
 }
 /**
 * A lineage-key function that reads each file at most once. Without a reader
@@ -48280,21 +48170,59 @@ function resourceAddressResolver(read) {
 * coarser — so a caller with no filesystem gets a stable answer, not an error.
 */
 function lineageResolver(read) {
-	const addressOf = resourceAddressResolver(read);
-	return (c) => lineageKeyOf(c, addressOf(c));
+	const files = /* @__PURE__ */ new Map();
+	return (c) => {
+		if (!read) return lineageKeyOf(c, null);
+		let content = files.get(c.location.file);
+		if (content === void 0) {
+			content = read(c.location.file);
+			files.set(c.location.file, content);
+		}
+		if (content === null) return lineageKeyOf(c, null);
+		return lineageKeyOf(c, resourceAddressAt(content, c.location.line) ?? namedBlockAt(content, c.location.line));
+	};
+}
+/**
+* Each concern's lineage key, made unique among `concerns`. The key names rule, file and enclosing
+* resource, so two hits of one rule inside one resource (two `ingress` blocks) share it — and a
+* SARIF reader takes equal fingerprints for ONE alert, a baseline for ONE accepted finding. A repeat
+* therefore gets an occurrence suffix in line order, `key:2`, `key:3`, as GitHub's own
+* `primaryLocationLineHash` does. The first occurrence keeps the bare key, so an existing alert
+* keeps its identity; an ordinal moves only when a hit is added or removed ahead of another in the
+* same resource, never on a plain line shift. One more hit of an accepted rule in an accepted
+* resource is a new key, so a baseline accepts a COUNT of findings there, not the resource's rule.
+*/
+function occurrenceKeys(concerns, lineageOf) {
+	const keys = concerns.map(lineageOf);
+	const groups = /* @__PURE__ */ new Map();
+	keys.forEach((key, i) => {
+		groups.set(key, [...groups.get(key) ?? [], i]);
+	});
+	const out = [...keys];
+	for (const [key, indices] of groups) {
+		if (indices.length < 2) continue;
+		indices.sort((a, b) => {
+			const ca = concerns[a];
+			const cb = concerns[b];
+			return (ca.location.line ?? 0) - (cb.location.line ?? 0) || compareText(ca.id, cb.id) || a - b;
+		}).forEach((index, n) => {
+			if (n > 0) out[index] = `${key}:${n + 1}`;
+		});
+	}
+	return out;
 }
 /**
 * The concerns whose line-independent key the ledger records as resolved.
 *
-* Keyed on `concernKeyOf`, the same identity the baseline the ledger lives in
-* gates on — so "resolved" and "accepted" can never disagree about what counts
-* as the same finding.
+* Keyed on `keys` (one per concern, the occurrence keys of `occurrenceKeys`), the same identity
+* the baseline the ledger lives in gates on — so "resolved" and "accepted" can never disagree
+* about what counts as the same finding. Without `keys` it is the per-file lineage key.
 */
-function findReintroduced(concerns, resolved) {
+function findReintroduced(concerns, resolved, keys = occurrenceKeys(concerns, (c) => lineageKeyOf(c, null))) {
 	if (resolved.size === 0) return [];
 	const out = [];
-	for (const c of concerns) {
-		const resolvedAt = resolved.get(concernKeyOf(c));
+	for (const [i, c] of concerns.entries()) {
+		const resolvedAt = resolved.get(keys[i]);
 		if (resolvedAt === void 0) continue;
 		out.push({
 			concern_id: c.id,
@@ -48304,6 +48232,195 @@ function findReintroduced(concerns, resolved) {
 		});
 	}
 	return out;
+}
+// src/mcp/terraform/baseline.ts
+/**
+* Baseline + gate (2c).
+*
+* A committed `.arkwarden.baseline.json` records the line-independent keys of the
+* concerns that already existed when the baseline was taken: each names the rule,
+* the file and the enclosing resource (`lineage.ts`), with an occurrence ordinal
+* when one resource has several hits of a rule. A NEW resource that breaks an
+* accepted rule in the same file is therefore a new finding. With a baseline in
+* place the check fails only on findings that are NEW relative to it (and at or
+* above the gate severity) — so a first scan on a messy repo doesn't fail the
+* build wholesale, and the team isn't pushed to suppress everything at once.
+*
+* The gate defaults to High/Critical: only NEW high/critical findings fail the
+* check. Lower-severity findings are still reported (and counted) — just not
+* gated — matching the Checkov/tfsec "baseline + severity gate" convention.
+*
+* `arkwarden-refactor assess --write-baseline` writes the file. Each write also keeps a
+* resolved ledger: keys an earlier baseline accepted and a later scan no longer
+* found, so a finding the team fixed is named as reintroduced if it returns.
+*
+* Pure apart from `loadBaseline*` / `loadResolvedLedger` / `writeBaseline`,
+* which are the only file access; the gate evaluation is fully unit-testable.
+*/
+const BASELINE_FILENAME = BASELINE_FILE;
+/** Findings at/above this severity fail the gate. High = high + critical. */
+const DEFAULT_GATE_SEVERITY = "high";
+/**
+* The baseline format this reads and writes. 2 keys a finding on rule, file and resource (1 keyed
+* it on rule and file alone, which accepted a new resource's finding because an old one in the same
+* file was accepted); a file of any other version is not read, so it accepts nothing until it is
+* written again.
+*/
+const BASELINE_VERSION = 2;
+/** Parse the whole baseline document; null when malformed. Tolerant of a
+*  malformed `resolved` list, which degrades to empty rather than rejecting
+*  the keys the gate depends on. */
+function parseBaselineFile(raw) {
+	const keys = parseBaseline(raw);
+	if (!keys) return null;
+	const doc = JSON.parse(raw);
+	const resolved = Array.isArray(doc.resolved) ? doc.resolved.flatMap((e) => {
+		if (!e || typeof e !== "object") return [];
+		const { key, resolved_at, rule_id, file } = e;
+		if (typeof key !== "string" || typeof resolved_at !== "string") return [];
+		return [{
+			key,
+			resolved_at,
+			...typeof rule_id === "string" ? { rule_id } : {},
+			...typeof file === "string" ? { file } : {}
+		}];
+	}) : [];
+	const index = {};
+	if (doc.index && typeof doc.index === "object" && !Array.isArray(doc.index)) for (const [key, ref] of Object.entries(doc.index)) {
+		const { rule_id, file } = ref ?? {};
+		if (typeof rule_id === "string" && typeof file === "string") index[key] = {
+			rule_id,
+			file
+		};
+	}
+	return {
+		version: BASELINE_VERSION,
+		...typeof doc.created === "string" ? { created: doc.created } : {},
+		keys: [...keys],
+		...resolved.length > 0 ? { resolved } : {},
+		...Object.keys(index).length > 0 ? { index } : {}
+	};
+}
+/** The whole baseline document under `cwd`; null when absent or malformed. */
+function loadBaselineFile(cwd) {
+	try {
+		return parseBaselineFile(readFileSync(join(cwd ?? process.cwd(), BASELINE_FILENAME), "utf-8"));
+	} catch {
+		return null;
+	}
+}
+/**
+* The resolved ledger as `key → resolved_at`, read from this checkout's
+* baseline. Empty when there is no baseline or no ledger. Head copy on purpose:
+* unlike the gate, nothing is decided on it — a PR that edits the ledger can
+* only change what is LABELLED reintroduced, never what fails the build.
+*/
+function loadResolvedLedger(cwd) {
+	return new Map((loadBaselineFile(cwd)?.resolved ?? []).map((e) => [e.key, e.resolved_at]));
+}
+/** Parse baseline JSON into a key set; null for a malformed file or one of another version. */
+function parseBaseline(raw) {
+	let doc;
+	try {
+		doc = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!doc || typeof doc !== "object") return null;
+	if (doc.version !== BASELINE_VERSION) return null;
+	const keys = doc.keys;
+	if (!Array.isArray(keys)) return null;
+	return new Set(keys.filter((k) => typeof k === "string"));
+}
+/** Load `.arkwarden.baseline.json` under `cwd`; null when absent/unreadable/malformed. */
+function loadBaseline(cwd) {
+	const root = cwd ?? process.cwd();
+	let raw;
+	try {
+		raw = readFileSync(join(root, BASELINE_FILENAME), "utf-8");
+	} catch {
+		return null;
+	}
+	return parseBaseline(raw);
+}
+/**
+* The baseline that APPLIES to this run's gate. On a pull-request run it is read
+* from the BASE ref: the baseline decides which findings count as "new", so a PR
+* that adds its own findings to it would pass the gate reviewing it. Same rule,
+* same fail-closed rule, as the suppression policy — see `baseRefConfig.ts`.
+*/
+function loadBaselineForRun(cwd, gated = gateBase()) {
+	const resolved = typeof gated === "object" ? gated : gated ? {
+		kind: "base",
+		ref: gated
+	} : gateBase();
+	if (resolved.kind === "none-trusted") return {
+		keys: null,
+		note: `this run checks out a pull request's own code but names no base to read ${BASELINE_FILENAME} from, so no baseline applies — a change cannot accept its own findings.`
+	};
+	const head = loadBaseline(cwd);
+	if (resolved.kind === "not-a-pr") return head === null && existsSync(join(cwd, BASELINE_FILENAME)) ? {
+		keys: null,
+		note: unreadableNote("")
+	} : { keys: head };
+	const baseRef = resolved.ref;
+	const source = readFileAtBaseRef(cwd, baseRef, BASELINE_FILENAME);
+	if (source.kind === "unavailable") return {
+		keys: null,
+		note: `could not read the base ref (${baseRef}) to resolve ${BASELINE_FILENAME}, so no baseline applies — a change cannot accept its own findings. A shallow clone causes this; \`fetch-depth: 0\` restores the check.`
+	};
+	const base = source.kind === "file" ? parseBaseline(source.raw) : null;
+	if (source.kind === "file" && base === null) return {
+		keys: null,
+		note: unreadableNote(` on the base ref (${source.ref})`)
+	};
+	return head === null !== (base === null) || head !== null && base !== null && (head.size !== base.size || [...head].some((k) => !base.has(k))) ? {
+		keys: base,
+		note: `${BASELINE_FILENAME} differs from the base ref (${source.ref}) — gating against the BASE baseline so this change cannot accept its own findings. It takes effect once merged.`
+	} : { keys: base };
+}
+/** Why a baseline file that is there accepts nothing. */
+function unreadableNote(where) {
+	return `${BASELINE_FILENAME}${where} is malformed or not a version ${BASELINE_VERSION} baseline, so no baseline applies and every finding is new — write it again with --write-baseline.`;
+}
+function meetsGate(severity, threshold) {
+	return SEVERITY_RANK[severity] >= SEVERITY_RANK[threshold];
+}
+/**
+* Evaluate the gate. `concerns` should already be the ACTIVE set (suppressed
+* concerns excluded — a suppression keeps a finding out of the gate by design).
+* With no baseline (`baselineKeys` null) every active concern counts as new, so
+* the gate behaves as a plain High/Critical gate. `lineageOf` must read the tree the
+* concerns were scanned from (`lineageResolver(repoFileReader(cwd))`), as the baseline's keys
+* were made: a key made without the enclosing resource matches none made with it, so every
+* finding is new.
+*/
+function evaluateGate(concerns, baselineKeys, threshold = DEFAULT_GATE_SEVERITY, lineageOf = lineageResolver()) {
+	const keys = baselineKeys ? occurrenceKeys(concerns, lineageOf) : [];
+	const newConcerns = baselineKeys ? concerns.filter((_, i) => !baselineKeys.has(keys[i])) : [...concerns];
+	const gating = newConcerns.filter((c) => meetsGate(c.severity, threshold));
+	return {
+		newConcerns,
+		gating,
+		pass: gating.length === 0,
+		hasBaseline: baselineKeys !== null
+	};
+}
+// src/mcp/terraform/decisions.ts
+/**
+* Resolve the canonical documentation URL for a concern's rule, for the PR's
+* per-finding explanation. Prefers the scanner's own `remediation_hint` when it
+* is already a URL (checkov guideline, tflint rule link, trivy reference).
+* Otherwise derives the well-known page deterministically: a trivy `AVD-*` rule
+* maps to its Aqua Vulnerability Database page. Returns null when no canonical
+* URL is known (the agent then explains from `evidence` alone).
+*/
+function ruleDocUrl(concern) {
+	const hint = concern.remediation_hint?.trim();
+	if (hint && /^https?:\/\//i.test(hint)) return hint;
+	const trivyMatch = concern.rule_id.match(/^trivy:((?:AVD-)?[A-Z]+-\d+)$/i);
+	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
+	return null;
 }
 // src/mcp/terraform/scannerJson.ts
 /**
@@ -48389,35 +48506,6 @@ function severityToSarifLevel(s) {
 function securitySeverityScore(s) {
 	return cvssScoreForSeverity(s).toFixed(1);
 }
-/**
-* Each concern's lineage fingerprint, made unique within the report. The lineage
-* key names rule, file and enclosing resource, so two hits of one rule inside
-* one resource (two `ingress` blocks) share it — and code scanning reads results
-* with equal fingerprints as ONE alert. A repeat therefore gets an occurrence
-* suffix in line order, `key:2`, `key:3`, as GitHub's own `primaryLocationLineHash`
-* does. The first occurrence keeps the bare key, so an existing alert keeps its
-* identity; an ordinal moves only when a hit is added or removed ahead of
-* another in the same resource, never on a plain line shift.
-*/
-function occurrenceFingerprints(concerns, lineageOf) {
-	const keys = concerns.map(lineageOf);
-	const groups = /* @__PURE__ */ new Map();
-	keys.forEach((key, i) => {
-		groups.set(key, [...groups.get(key) ?? [], i]);
-	});
-	const out = [...keys];
-	for (const [key, indices] of groups) {
-		if (indices.length < 2) continue;
-		indices.sort((a, b) => {
-			const ca = concerns[a];
-			const cb = concerns[b];
-			return (ca.location.line ?? 0) - (cb.location.line ?? 0) || compareText(ca.id, cb.id) || a - b;
-		}).forEach((index, n) => {
-			if (n > 0) out[index] = `${key}:${n + 1}`;
-		});
-	}
-	return out;
-}
 function reintroducedProperty(hit) {
 	return hit ? { reintroduced: { resolved_at: hit.resolved_at } } : {};
 }
@@ -48448,7 +48536,7 @@ function ruleCwe(c) {
 * rule, file and enclosing resource, with no line in it. GitHub computes its own
 * line hash on upload; this one lets any consumer follow ONE finding across
 * edits without mistaking two resources in one file for the same alert — and,
-* via an occurrence ordinal (`occurrenceFingerprints`), two hits of one rule
+* via an occurrence ordinal (`occurrenceKeys`), two hits of one rule
 * inside one resource. `lineageOf` must read the tree the concerns were scanned
 * from — without it the key degrades to per-file. `resolved` is the baseline's
 * resolved ledger; a result it matches is marked `reintroduced`.
@@ -48484,7 +48572,8 @@ function buildSarifReport(concerns, opts = {}) {
 	const lineageOf = opts.lineageOf ?? lineageResolver();
 	const prefix = opts.pathPrefix ? `${opts.pathPrefix.replace(/\/+$/, "")}/` : "";
 	const uriOf = (file) => `${prefix}${file}`;
-	const reintroduced = new Map(findReintroduced(concerns, opts.resolved ?? /* @__PURE__ */ new Map()).map((r) => [r.concern_id, r]));
+	const fingerprints = occurrenceKeys(concerns, lineageOf);
+	const reintroduced = new Map(findReintroduced(concerns, opts.resolved ?? /* @__PURE__ */ new Map(), fingerprints).map((r) => [r.concern_id, r]));
 	const rulesById = /* @__PURE__ */ new Map();
 	for (const c of concerns) {
 		const known = rulesById.get(c.rule_id);
@@ -48502,8 +48591,7 @@ function buildSarifReport(concerns, opts = {}) {
 			...cwe ? { properties: { tags: [cwe] } } : {}
 		});
 	}
-	const fingerprints = occurrenceFingerprints(concerns, lineageOf);
-	const compared = opts.baseline ? baselineComparison(concerns, opts.baseline) : null;
+	const compared = opts.baseline ? baselineComparison(fingerprints, opts.baseline) : null;
 	const keys = compared?.keys;
 	const results = concerns.map((c, i) => {
 		const address = opts.addressOf?.(c) ?? null;
@@ -48511,7 +48599,7 @@ function buildSarifReport(concerns, opts = {}) {
 			ruleId: c.rule_id,
 			level: severityToSarifLevel(c.severity),
 			message: { text: redactSecrets(c.evidence) },
-			...keys ? { baselineState: keys.has(concernKeyOf(c)) ? "unchanged" : "new" } : {},
+			...keys ? { baselineState: keys.has(fingerprints[i]) ? "unchanged" : "new" } : {},
 			properties: {
 				"security-severity": securitySeverityScore(c.severity),
 				"arkwarden/scanner": c.source,
@@ -48578,12 +48666,12 @@ function sarifTitle(title) {
 * an absent result with no rule or file is no use and a fix left out would make
 * the states incomplete.
 */
-function baselineComparison(concerns, baseline) {
+function baselineComparison(present, baseline) {
 	const keys = new Set(baseline.keys);
-	const present = new Set(concerns.map((c) => concernKeyOf(c)));
+	const found = new Set(present);
 	const absent = [];
 	for (const key of [...keys].sort()) {
-		if (present.has(key)) continue;
+		if (found.has(key)) continue;
 		const entry = baseline.index?.[key];
 		if (!entry) return null;
 		absent.push([key, entry]);
@@ -48644,6 +48732,16 @@ function toPosixRepoPath(path) {
 function relativeToPrefix(repoPath, prefix) {
 	const p = toPosixRepoPath(repoPath);
 	return p.startsWith(prefix) ? p.slice(prefix.length) : null;
+}
+/**
+* A repository-root-relative path as the scan directory (`prefix` from
+* {@link scanPrefix}) names it: re-based onto it when it lies inside, and
+* `../`-relative from it when it lies outside (`../../modules/sg/main.tf`), the
+* way a scanner names a file of a local module the scanned root calls.
+*/
+function relativeToScanDir(repoPath, prefix) {
+	const p = toPosixRepoPath(repoPath);
+	return p.startsWith(prefix) ? p.slice(prefix.length) : posix.relative(prefix || ".", p);
 }
 /**
 * Check `ref` out in a detached worktree under `tmp`, or null when git cannot.
@@ -81784,10 +81882,32 @@ function scanNative(cwd, opts = {}) {
 }
 // src/utils/engineProgram.ts
 const enginePrograms = /* @__PURE__ */ new Map();
+/** the directory the Action's pinned, hash-verified install wrote the scanners to, when it ran */
+let installedToolsDir;
+/**
+* Make `dir`, where the pinned and verified scanners were installed, win over any other copy of
+* the same program. A root-owned `/usr/bin/trivy` on a self-hosted runner would otherwise run in
+* its place at whatever version it is, though every version check and hash covered only the
+* install. Not honoured inside the checkout, the runner's temp dir or the working directory,
+* which a run's shell can write.
+*/
+function preferInstalledTools(dir) {
+	installedToolsDir = dir;
+	enginePrograms.clear();
+}
+const isExecutableFile = (path) => {
+	try {
+		if (!statSync(path).isFile()) return false;
+		accessSync(path, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+};
 /**
 * The program one of the engine's own unsandboxed spawns runs for `name` (git, docker, sudo,
 * unshare, setpriv, a scanner), resolved once per process, as an absolute path on a CI run:
-* a root-owned copy ({@link trustedBinary}) first, else the first on `PATH` outside the
+* the copy the pinned install wrote ({@link preferInstalledTools}), else a root-owned copy ({@link trustedBinary}), else the first on `PATH` outside the
 * checkout, the runner's temp dir and the working directory ({@link findBinaryOutsideRoots}).
 * A run's shell can write a `PATH` entry inside the checkout (`node_modules/.bin` added through
 * `$GITHUB_PATH`), and a bare name would run what it planted there, with the run's secrets.
@@ -81807,6 +81927,11 @@ function engineProgram(name) {
 		runnerEnv.RUNNER_TEMP,
 		process.cwd()
 	].filter((root) => typeof root === "string" && root.startsWith("/"));
+	const installed = installedToolsDir && join(installedToolsDir, name);
+	if (installed && installedToolsDir?.startsWith("/") && !roots.some((root) => installed === root || installed.startsWith(`${root}/`)) && isExecutableFile(installed)) {
+		enginePrograms.set(name, installed);
+		return installed;
+	}
 	const path = trustedBinary(name) ?? findBinaryOutsideRoots(name, runnerEnv.PATH, roots) ?? (findBinaryOutsideRoots(name, runnerEnv.PATH, []) === void 0 ? name : void 0);
 	if (path === void 0) throw new Error(`${name} is on PATH only inside the checkout or the runner's temp dir, so it is not run`);
 	enginePrograms.set(name, path);
@@ -82523,11 +82648,13 @@ function fmtOutcome(r, cwd) {
 		ran: true,
 		concerns: []
 	};
-	return {
+	if (r.status === 3) return {
 		source: "terraform-fmt",
 		ran: true,
 		concerns: parseFmtOutput(r.stdout, cwd)
 	};
+	const tail = r.stderr.trim().split(/\r?\n/).at(-1)?.trim().slice(0, 200);
+	return skipped("terraform-fmt", `\`terraform fmt\` ${r.status === -1 ? "timed out or was killed" : `exited ${r.status}`}${tail ? ` (${tail})` : ""} without judging the tree, so formatting was not checked`);
 }
 /**
 * `terraform` when installed, else `tofu` — OpenTofu-only runners keep fmt
@@ -82570,6 +82697,7 @@ const VALIDATE_NOISE = [
 	"plugin did not respond",
 	"could not load plugin"
 ];
+const VALIDATE_INIT_HINT = /\brun(?:ning)?:?\s+["'`]?terraform init\b/;
 /**
 * A local module source that resolves to no Terraform configuration, for every
 * call the root reaches. Validate would report it only as "Module not
@@ -82594,6 +82722,7 @@ function missingLocalModules(root, snap) {
 }
 /** aggregate per-root validate outcomes. */
 function validateOutcome(outcomes) {
+	if (outcomes.length === 0) return skipped("terraform-validate", "no root module in scope, so nothing was validated");
 	const concerns = [];
 	let anyRan = false;
 	let sawMissing = false;
@@ -82657,8 +82786,9 @@ function parseValidateOutput(stdout, cwd = "") {
 	const diags = (parseScannerJson(ValidateOutput, stdout, "terraform validate").diagnostics ?? []).filter((d) => d.severity === "error");
 	const concerns = [];
 	for (const d of diags) {
-		const text = `${d.summary ?? ""} ${d.detail ?? ""}`.toLowerCase();
-		if (VALIDATE_NOISE.some((n) => text.includes(n))) continue;
+		const summary = (d.summary ?? "").toLowerCase();
+		if (VALIDATE_NOISE.some((n) => summary.includes(n))) continue;
+		if (VALIDATE_INIT_HINT.test((d.detail ?? "").toLowerCase())) continue;
 		concerns.push(buildConcern({
 			source: "terraform-validate",
 			rule: d.summary ?? "error",
@@ -82863,14 +82993,15 @@ const dataDirWritable = () => {
 		return false;
 	}
 };
-/** where an untrusted scan's tflint files go: the engine's private data dir the
-*  sandbox fences. The dir is otherwise only made for Codex auth, so it is
-*  made here when missing: a fork-PR review with no Codex run would find none,
-*  and tflint would never run on it. Undefined when it cannot be made (not CI,
-*  or no passwordless sudo): the temp dir is reachable by the agent, so tflint
-*  is then not run on an untrusted tree. */
+/** where an untrusted scan's engine-owned scanner files go. On a CI runner, the engine's private
+*  data dir the sandbox fences: it is made here when missing, since a fork-PR review would find
+*  none, and the scanner would never run on it. Undefined when it cannot be made (no
+*  passwordless sudo): the temp dir is reachable by what runs in the job, so the scanners that
+*  read their config from the tree are then not run on an untrusted tree. Off CI (the CLI, the
+*  Docker image on a workstation) nothing else runs beside the scan, so a private directory in
+*  the temp dir does, and the scanners run as they do on a runner. */
 function untrustedTflintBase() {
-	if (!isCiRun$1()) return void 0;
+	if (!isCiRun$1()) return tmpdir();
 	if (dataDirWritable()) return ARKWARDEN_DATA_DIR;
 	try {
 		bootstrapArkwardenDataDir();
@@ -83111,6 +83242,23 @@ async function scanTrivy(cwd, layout, scope, network) {
 	const untrusted = untrustedTreeReason() !== void 0;
 	using setup = untrusted ? untrustedScannerDir("iw-trivy-", UNTRUSTED_TRIVY_FILES) : void 0;
 	if (untrusted && !setup) return notRunUnsafeConfig("trivy", "its config and ignore file");
+	let cacheDir;
+	try {
+		cacheDir = mkdtempSync(join(tmpdir(), "iw-trivy-cache-"));
+	} catch (error) {
+		return skipped("trivy", `not run: its cache directory could not be made (${errorMessage(error)})`);
+	}
+	try {
+		return await scanTrivyIn(cwd, layout, scope, egress, setup, cacheDir);
+	} finally {
+		rmSync(cacheDir, {
+			recursive: true,
+			force: true
+		});
+	}
+}
+/** {@link scanTrivy} once its integrity check, engine-owned config and cache directory are in place. */
+async function scanTrivyIn(cwd, layout, scope, egress, setup, cacheDir) {
 	const runTrivy = async (args) => {
 		if (setup && !setup.intact()) return notRunChangedConfig("trivy");
 		const [sub, ...rest] = args;
@@ -83125,11 +83273,11 @@ async function scanTrivy(cwd, layout, scope, network) {
 		return trivyOutcome(await runAsync(scan.cmd, scan.args, cwd, egress ?? void 0), cwd, egress);
 	};
 	const [whole, ...perRoot] = trivyRuns(layout, scope);
-	const outcome = await runTrivy(trivyArgs(whole));
+	const outcome = await runTrivy(trivyArgs(whole, cacheDir));
 	if (!outcome.ran) return outcome;
 	const failedRuns = [];
 	const concerns = await mergeVariableRuns(outcome.concerns, perRoot, async (run) => {
-		const r = await runTrivy(trivyArgs(run));
+		const r = await runTrivy(trivyArgs(run, cacheDir));
 		if (!r.ran) {
 			log.warning(`» trivy with ${run.tfVars.join(", ")} did not run — ${r.skipped_reason}`);
 			failedRuns.push(run.tfVars.join(", "));
@@ -83188,14 +83336,19 @@ function trivyRuns(layout, scope) {
 	}
 	return runs;
 }
-/** `trivy config` arguments for one run over the scan directory. */
-function trivyArgs(run) {
+/**
+* `trivy config` arguments for one run over the scan directory, with `cacheDir`, an empty
+* directory made for this scan, as trivy's cache.
+*/
+function trivyArgs(run, cacheDir) {
 	const args = [
 		"config",
 		"--format",
 		"json",
 		"--quiet",
 		"--skip-check-update",
+		"--cache-dir",
+		cacheDir,
 		"--cache-backend",
 		"memory"
 	];
@@ -83652,8 +83805,9 @@ function changedTerraformFiles(cwd) {
 	const prefix = scanPrefix(cwd);
 	const files = [];
 	for (const raw of diff.stdout.split("\n")) {
-		const f = relativeToPrefix(raw.trim(), prefix);
-		if (!f) continue;
+		const path = raw.trim();
+		if (!path) continue;
+		const f = relativeToScanDir(path, prefix);
 		if (isTerraformFile(f)) files.push(f);
 	}
 	return new Set(files);
@@ -83707,13 +83861,20 @@ async function runScanners(cwd, opts = {}, snap = new TreeSnapshot()) {
 	const settled = await Promise.allSettled(parallel);
 	const rejection = settled.find((s) => s.status === "rejected");
 	if (rejection?.status === "rejected") throw rejection.reason;
-	const outcomes = [...settled.map((s) => s.value), scanNative(cwd, {
+	return keepInScope([...settled.map((s) => s.value), scanNative(cwd, {
 		repeatedLiteralThreshold: opts.repeatedLiteralThreshold,
 		identifierStyle: opts.identifierStyle,
 		naming: opts.naming,
 		plan: opts.plan,
 		snap
-	})];
+	})], scope);
+}
+/**
+* The outcomes with only the findings in `scope`'s directories (`scopeFor`); all of them when
+* there is no scope. A local module outside the scanned directory is one of them by its
+* `../` path (`../../modules/sg`), which is how its findings are named.
+*/
+function keepInScope(outcomes, scope) {
 	if (!scope) return outcomes;
 	const kept = new Set(scope);
 	const inScope = (c) => {
@@ -83916,24 +84077,6 @@ function unconstrainedProvider(c) {
 	if (c.source !== "tflint" || bareRuleOf(c.source, c.rule_id) !== "terraform_required_providers") return null;
 	return /provider "([^"]+)"/.exec(c.evidence)?.[1] ?? null;
 }
-/** Named blocks a finding outside a resource is keyed on. */
-const IDENTIFIED_BLOCKS = [
-	"terraform",
-	"provider",
-	"variable",
-	"output",
-	"module",
-	"locals"
-];
-/** The enclosing named block at `line`: `provider.aws`, `variable.region`, `terraform`. */
-function blockAt(content, line) {
-	if (line === null) return null;
-	for (const block of parseBlocks(content, IDENTIFIED_BLOCKS)) {
-		if (line < block.line || line > block.endLine) continue;
-		return block.labels[0] ? `${block.keyword}.${block.labels[0]}` : block.keyword;
-	}
-	return null;
-}
 const dirOf = (file) => {
 	const d = posix.dirname(file.replace(/\\/g, "/"));
 	return d === "." ? "" : d;
@@ -83965,7 +84108,7 @@ function computeScanDelta(input) {
 				dir,
 				address
 			};
-			const block = blockAt(content, c.location.line);
+			const block = namedBlockAt(content, c.location.line);
 			return block === null ? {
 				dir,
 				address
@@ -84200,9 +84343,12 @@ function planDigest(plan) {
 * Per-process cache for the READ-ONLY scan paths (the deferred 3.5 "tool-result
 * caching", scoped safely).
 *
-* The cache key is a CONTENT hash of the Terraform tree plus the active toolchain,
+* The cache key is a CONTENT hash of the WHOLE tree plus the active toolchain,
 * which makes it self-invalidating: any file edit — a remediation fix above all —
 * changes the hash, so a stale result can never be returned for a changed tree.
+* (A pull request's review scans its base and head through this cache in one
+* process, so a key that left out a file a scanner reads would show the two as
+* the same scan.)
 *
 * WHAT IS WIRED IN, AND WHY THAT SET. `terraform_scan`, and `runAssessmentPipeline`
 * — which means terraform_assess, terraform_emit_sarif, terraform_emit_evidence,
@@ -84252,91 +84398,334 @@ const cache = /* @__PURE__ */ new Map();
 * including the ones that go on to hit the cache and do no other work at all.
 */
 const HASH_CHUNK = Buffer.allocUnsafe(65536);
-/** Every file the scanners read that can change their result: configuration in
-*  both syntaxes and both dialects, and variable values. A `.tf`-only key served
-*  a PR that changed nothing but `terraform.tfvars` the scan of the tree before
-*  it. Not the lock file: the scan's own `terraform init` writes one, and keying
-*  on it would make every scan miss the entry the one before it stored. */
-const KEYED_SUFFIXES = [
+/** The Terraform files the scan's snapshot holds, so the readers that follow the key do not read
+*  them again. Every other file is hashed by streaming it. */
+const SNAPSHOT_SUFFIXES = [
 	".tf",
 	".tf.json",
 	".tofu",
 	".tfvars",
 	".tfvars.json"
 ];
-/** Scanner configuration at the root of the tree. These change what tflint,
-*  Trivy and Checkov report (rules enabled, findings ignored, a baseline) with
-*  no `.tf` change, so an edit to one must not be served the scan from before. */
-const KEYED_CONFIG_FILES = [
-	".tflint.hcl",
-	".trivyignore",
-	".trivyignore.yaml",
-	"trivy.yaml",
-	".checkov.yaml",
-	".checkov.yml",
-	".checkov.baseline"
-];
-const YAML_OR_JSON = [
-	".yaml",
-	".yml",
-	".json"
-];
-/** The files each non-Terraform Checkov framework reads. Without these a multi-language
-*  scan served the scan from before an edit to a manifest, a template or a Dockerfile,
-*  because the key held Terraform files only. Frameworks that are not listed (the
-*  Terraform pair, `pulumi`) add nothing. */
-const FRAMEWORK_SUFFIXES = {
-	cloudformation: YAML_OR_JSON,
-	serverless: YAML_OR_JSON,
-	kubernetes: YAML_OR_JSON,
-	kustomize: YAML_OR_JSON,
-	ansible: YAML_OR_JSON,
-	helm: [...YAML_OR_JSON, ".tpl"],
-	arm: [".json"],
-	bicep: [".bicep"],
-	dockerfile: ["Dockerfile", ".dockerfile"]
+/** Directories no scanner reads that a scan itself writes to or that hold other tools' trees:
+*  version control, `terraform init`'s output, the module cache and the dependency tree. Keying on
+*  them would make every scan miss the entry the one before it stored. The lock file is left out for
+*  the same reason: the scan's own `terraform init` writes one. */
+const UNKEYED_DIRS = /* @__PURE__ */ new Set([
+	".git",
+	".terraform",
+	".terragrunt-cache",
+	".external_modules",
+	"node_modules"
+]);
+const UNKEYED_FILES = /* @__PURE__ */ new Set([".terraform.lock.hcl"]);
+const KEY_LIMITS = {
+	files: 5e4,
+	dirs: 1e4,
+	bytes: 536870912
 };
-/** The suffixes the enabled Checkov frameworks add to the Terraform ones. Pure. */
-function frameworkSuffixes(frameworks) {
-	return [...new Set((frameworks ?? []).flatMap((fw) => FRAMEWORK_SUFFIXES[fw] ?? []))];
-}
-/** Content hash of every scanner-read file under `cwd` (sorted for determinism),
-*  mixed with an `extra` signature (the toolchain). Reading the files is cheap
-*  next to running Trivy/Checkov, and hashing CONTENT (not mtime) means an edit
-*  that rewrites a file in place still busts the key. `extraSuffixes` widens the
-*  walk to the files of the enabled non-Terraform frameworks. One walk covers every
-*  suffix, with the per-suffix file cap scaled to match. */
-function treeHash(cwd, extra, extraSuffixes = [], snap = new TreeSnapshot()) {
-	const h = createHash("sha256");
-	const suffixes = [.../* @__PURE__ */ new Set([...KEYED_SUFFIXES, ...extraSuffixes])];
-	const walk = snap.walk(cwd, suffixes, 8, 2e3 * suffixes.length);
-	if (walk.symlinks && walk.symlinks.length > 0) h.update(`symlinked\0${randomUUID()}\0`);
-	const files = /* @__PURE__ */ new Set([...walk.files, ...KEYED_CONFIG_FILES.filter((name) => existsSync(join(cwd, name)))]);
-	for (const rel of [...files].sort()) {
-		h.update(rel);
-		h.update("\0");
-		const held = snap.bytes(join(cwd, rel), MAX_TF_FILE_BYTES);
-		if (held) {
-			h.update(held);
-			h.update("\0");
+/** Pseudo-filesystems whose "files" are endless (`/dev/zero`), blocking (a FIFO or terminal) or
+*  report a size of 0 whatever they hold (`/proc`, `/sys`). No key follows into them. */
+const DEVICE_ROOTS = [
+	"/dev",
+	"/proc",
+	"/sys"
+];
+const inDeviceRoot = (path) => DEVICE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+/** The files whose text is read for the paths they name: HCL and JSON syntax, in either dialect. */
+const CONFIG_SUFFIXES = [
+	".tf",
+	".tf.json",
+	".tofu",
+	".tofu.json"
+];
+/**
+* A relative path a Terraform file names in a string: `"../modules/x"` (a module source, a
+* `file()` argument, a template), or `"${path.module}/../x"`. Matched anywhere in the text, so
+* more is found than a scanner reads, never less. The capture is the path from its first `.`.
+*/
+const RELATIVE_PATH = /(?:"|\$\{path\.(?:module|root)\}\/)(\.{1,2}(?:\/[^"\n$]*)?)/g;
+/** A call that reads a file or lists a directory, and the text of its first argument. */
+const FILE_CALL = /\b(?:file|templatefile|fileexists|fileset|filebase64(?:sha256|sha512)?|filemd5|filesha(?:1|256|512))\s*\(\s*([^,)\n]*)/g;
+/** A module source written as a quoted string (HCL `source = "…"`, JSON `"source": "…"`). */
+const MODULE_SOURCE = /\bsource"?\s*[=:]\s*"((?:[^"\\\n]|\\.)*)"/g;
+/** A path the directory scanned does not own, written out: the working directory's own, a home
+*  directory, a system directory, or a drive. Its content is the host's, not the tree's. */
+const HOST_PATH = /"(?:~[/\\]|\/(?:home|root|Users|Volumes|etc|proc|sys|mnt)\/|[A-Za-z]:[\\/])|\bpath\.cwd\b/;
+const isAbsoluteLike = (path) => /^(?:[/\\~]|[A-Za-z]:[\\/])/.test(path);
+/** The paths a configuration file's text names, each as the directory it is read from and the
+*  relative path read there; `unresolvable` when the text names a read the extraction cannot pin
+*  to a literal relative path, so the tree it belongs to has content no key vouches for. */
+function referencesIn(text, fileDir, root, json) {
+	const source = json ? text.replace(/\\"/g, "\"") : text;
+	const paths = [];
+	let unresolvable = HOST_PATH.test(source);
+	const both = (rel) => {
+		paths.push({
+			base: fileDir,
+			rel
+		}, {
+			base: root,
+			rel
+		});
+	};
+	for (const m of source.matchAll(RELATIVE_PATH)) both(m[1]);
+	for (const m of source.matchAll(FILE_CALL)) {
+		const arg = m[1].trim();
+		const literal = /^"((?:[^"\\]|\\.)*)"$/.exec(arg)?.[1];
+		if (literal === void 0) {
+			unresolvable = true;
 			continue;
 		}
-		let fd;
-		try {
-			fd = openSync(join(cwd, rel), "r");
-			let n;
-			while ((n = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null)) > 0) h.update(n === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, n));
-		} catch {
-			h.update("<unreadable>");
-		} finally {
-			if (fd !== void 0) try {
-				closeSync(fd);
-			} catch {}
+		const rel = literal.replace(/^\$\{path\.(?:module|root)\}\//, "");
+		if (isAbsoluteLike(rel) || /[$%]\{/.test(rel)) unresolvable = true;
+		else both(rel);
+	}
+	for (const m of source.matchAll(MODULE_SOURCE)) {
+		const src = m[1];
+		if (src === "." || src === ".." || /^\.\.?\//.test(src)) both(src);
+		else if (isAbsoluteLike(src)) unresolvable = true;
+	}
+	return {
+		paths,
+		unresolvable
+	};
+}
+/** The directory inside which a key follows references: the repository the scan is in, else the
+*  directory scanned. A reference that leaves it is not followed, and its tree is not cached. */
+function boundaryOf(root) {
+	const under = (path, top) => path === top || path.startsWith(top + sep);
+	try {
+		const top = realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], {
+			cwd: root,
+			encoding: "utf8",
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			],
+			timeout: 1e4
+		}).trim());
+		if (under(root, top)) return top;
+	} catch {}
+	return root;
+}
+/**
+* The content of EVERY file the scanners can read, hashed once, mixed with `extra` (the toolchain)
+* and the directory scanned.
+*
+* A scanner reads more than the Terraform files: a policy document through `file()`, a template,
+* a nested `.checkov.yaml` or `.tflint.hcl`, a Terraform file at any depth, a module the
+* configuration calls from a directory beside the one scanned (`source = "../modules/x"`). A key
+* over a chosen set of those served a pull request whose only change was a file outside it the scan
+* of the tree before it, so a review's base and head, which share this cache, read as identical. So
+* the key is the whole tree: every regular file, its path and bytes, and the same for each
+* directory outside it that a Terraform file names by a relative path (followed from there too),
+* as long as that directory is inside the repository. It names the directory scanned as well, so
+* two directories never share an entry, whatever they hold. Hashing CONTENT (not mtime) means an
+* edit that rewrites a file in place still busts it.
+*
+* A tree the key cannot vouch for is not cacheable, and the rule throughout is that when in doubt
+* it is not: one past a bound on files, directories or bytes read; a file it cannot read, or that is
+* not a regular file (a FIFO, a device, anything in `/dev`, `/proc` or `/sys`); a symlink to a
+* directory, or to a file outside the repository; a reference that leaves the repository, reaches
+* the directories the key leaves out, or that it cannot resolve to a literal relative path (an
+* absolute path, `path.cwd`, a `file()` of a variable). Its key is unique, so no other scan is ever
+* served it and it is never kept.
+*/
+function hashTree(cwd, extra, snap, limits = KEY_LIMITS) {
+	const h = createHash("sha256");
+	let root = resolve(cwd);
+	try {
+		root = realpathSync(root);
+	} catch {}
+	const boundary = boundaryOf(root);
+	const inside = (path) => path === boundary || path.startsWith(boundary + sep);
+	let cacheable = true;
+	let files = 0;
+	let dirCount = 0;
+	let total = 0;
+	/** the directories hashed so far, absolute: a path inside one needs no second look */
+	const covered = [];
+	const queue = [{
+		dir: root,
+		label: ""
+	}];
+	const isCovered = (path) => covered.some((dir) => path === dir || path.startsWith(dir + sep));
+	/** every file under `dir`, relative and sorted; marks the tree uncacheable when it cannot list one */
+	const filesUnder = (dir) => {
+		const out = [];
+		const visit = (at, rel) => {
+			if (++dirCount > limits.dirs) {
+				cacheable = false;
+				return;
+			}
+			let entries;
+			try {
+				entries = readdirSync(at, { withFileTypes: true });
+			} catch {
+				cacheable = false;
+				return;
+			}
+			for (const e of entries) {
+				if (!cacheable) return;
+				const path = rel ? `${rel}/${e.name}` : e.name;
+				if (e.isDirectory()) {
+					if (!UNKEYED_DIRS.has(e.name)) visit(join(at, e.name), path);
+				} else if (e.isFile() || e.isSymbolicLink()) {
+					if (UNKEYED_FILES.has(e.name)) continue;
+					if (++files > limits.files) {
+						cacheable = false;
+						return;
+					}
+					out.push(path);
+				} else {
+					cacheable = false;
+					return;
+				}
+			}
+		};
+		visit(dir, "");
+		return out.sort();
+	};
+	/** hash one file's bytes; the file's bytes when it is a Terraform file the snapshot should hold */
+	const hashFile = (abs, held) => {
+		const entry = lstatSync(abs);
+		let real = abs;
+		if (entry.isSymbolicLink()) {
+			h.update(readlinkSync(abs));
+			h.update("\0");
+			try {
+				real = realpathSync(abs);
+			} catch (error) {
+				if (error.code === "ENOENT") return null;
+				throw error;
+			}
+			if (inDeviceRoot(real) || !inside(real)) {
+				cacheable = false;
+				return null;
+			}
+		} else if (!entry.isFile()) {
+			cacheable = false;
+			return null;
 		}
-		h.update("\0");
+		const fd = openSync(real, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+		try {
+			const opened = fstatSync(fd);
+			if (!opened.isFile() || total + opened.size > limits.bytes) {
+				cacheable = false;
+				return null;
+			}
+			const bytes = held ? snap.bytes(abs, MAX_TF_FILE_BYTES) : null;
+			if (bytes) {
+				total += bytes.length;
+				if (total > limits.bytes) {
+					cacheable = false;
+					return null;
+				}
+				h.update(bytes);
+			} else {
+				let n;
+				while ((n = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null)) > 0) {
+					total += n;
+					if (total > limits.bytes) {
+						cacheable = false;
+						return null;
+					}
+					h.update(n === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, n));
+				}
+			}
+			h.update("\0");
+			return bytes;
+		} finally {
+			closeSync(fd);
+		}
+	};
+	/** where a named path really is, or null (the tree is then not cacheable) when the key may not
+	*  follow it: out of the repository, into a device, or into what the key leaves out */
+	const place = (base, rel) => {
+		let path;
+		try {
+			path = realpathSync(`${base}${sep}${rel}`);
+		} catch (error) {
+			if (error.code !== "ENOENT") {
+				cacheable = false;
+				return null;
+			}
+			path = resolve(base, rel);
+		}
+		const parts = relative(boundary, path).split(sep);
+		if (!inside(path) || inDeviceRoot(path) || parts.some((part) => UNKEYED_DIRS.has(part) || UNKEYED_FILES.has(part))) {
+			cacheable = false;
+			return null;
+		}
+		return path;
+	};
+	/** the paths outside every hashed directory that a configuration file's text names */
+	const outsideRefs = (text, fileDir, json) => {
+		const found = /* @__PURE__ */ new Set();
+		const named = referencesIn(text, fileDir, root, json);
+		if (named.unresolvable) cacheable = false;
+		for (const { base, rel } of named.paths) {
+			const path = place(base, rel);
+			if (path && !isCovered(path)) found.add(path);
+		}
+		return [...found].sort();
+	};
+	h.update(`dir\0${root}\0`);
+	for (let next = queue.shift(); next && cacheable; next = queue.shift()) {
+		covered.push(next.dir);
+		const refs = /* @__PURE__ */ new Set();
+		for (const rel of filesUnder(next.dir)) {
+			if (!cacheable) break;
+			const abs = join(next.dir, rel);
+			h.update(`${next.label}${rel}\0`);
+			try {
+				const bytes = hashFile(abs, SNAPSHOT_SUFFIXES.some((suffix) => rel.endsWith(suffix)));
+				if (cacheable && CONFIG_SUFFIXES.some((suffix) => rel.endsWith(suffix))) {
+					if (!bytes && statSync(abs).size > 5242880) {
+						cacheable = false;
+						break;
+					}
+					const text = (bytes ?? readFileSync(abs)).toString("utf8");
+					for (const ref of outsideRefs(text, dirname(abs), rel.endsWith(".json"))) refs.add(ref);
+				}
+			} catch {
+				cacheable = false;
+			}
+		}
+		for (const ref of [...refs].sort()) {
+			if (!cacheable) break;
+			if (isCovered(ref)) continue;
+			let target;
+			try {
+				target = statSync(ref);
+			} catch {
+				h.update(`missing\0${ref}\0`);
+				continue;
+			}
+			if (target.isDirectory()) {
+				queue.push({
+					dir: ref,
+					label: `${ref}/`
+				});
+				covered.push(ref);
+				continue;
+			}
+			h.update(`file\0${ref}\0`);
+			try {
+				hashFile(ref, false);
+			} catch {
+				cacheable = false;
+			}
+		}
 	}
 	h.update(extra);
-	return h.digest("hex");
+	if (!cacheable) h.update(`uncacheable\0${randomUUID()}`);
+	return {
+		key: h.digest("hex"),
+		cacheable
+	};
 }
 /** Stable signature of the run's toolchain — the selected tools (the `enabled`
 *  method is dropped by JSON, leaving the gated/disabled config) plus whether a
@@ -84373,7 +84762,8 @@ function toolchainSignature(opts) {
 async function runScannersCached(cwd, opts = {}) {
 	const stateFiles = JSON.stringify(findCommittedStateFiles(cwd));
 	const snap = new TreeSnapshot();
-	const key = treeHash(cwd, `${toolchainSignature(opts)}\0${stateFiles}`, frameworkSuffixes(opts.checkovFrameworks), snap);
+	const { key, cacheable } = hashTree(cwd, `${toolchainSignature(opts)}\0${stateFiles}`, snap);
+	if (!cacheable) return runScanners(cwd, opts, snap);
 	const hit = cache.get(key);
 	if (hit) {
 		cache.delete(key);
@@ -84813,16 +85203,19 @@ function readRegular(path) {
 		return null;
 	}
 }
+/** The files whose comments a scanner reads as skip directives. */
+const holdsSkipComments = (rel) => /\.(?:tf|tofu)$/i.test(rel);
 function headEntry(cwd, rel) {
 	const path = join(cwd, rel);
 	const st = lstatOrNull(path);
 	if (!st) return { kind: "none" };
 	if (st.isFile()) {
 		const text = readRegular(path);
-		return text === null ? { kind: "none" } : {
+		if (text !== null) return {
 			kind: "file",
 			text
 		};
+		return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
 	}
 	if (!st.isSymbolicLink()) return { kind: "none" };
 	let target;
@@ -84834,13 +85227,14 @@ function headEntry(cwd, rel) {
 	if (!within(realpathSync(cwd), target)) return { kind: "outside" };
 	try {
 		const tst = statSync(target);
-		if (!tst.isFile() || tst.size > MAX_FILE_BYTES) return { kind: "none" };
+		if (!tst.isFile()) return { kind: "none" };
+		if (tst.size > MAX_FILE_BYTES) return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
 		return {
 			kind: "link",
 			text: readFileSync(target, "utf-8")
 		};
 	} catch {
-		return { kind: "none" };
+		return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
 	}
 }
 /**
@@ -84873,9 +85267,11 @@ function baseFile(cwd, base, file) {
 function unreviewedSkips(cwd, base, files) {
 	const out = [];
 	const outside = [];
+	const unread = [];
 	for (const file of files) {
 		const entry = headEntry(cwd, file);
 		if (entry.kind === "outside") outside.push(file);
+		if (entry.kind === "unread") unread.push(file);
 		if (entry.kind !== "file" && entry.kind !== "link") continue;
 		const head = entry.text;
 		const lines = head.split(/(?<=\n)/);
@@ -84901,7 +85297,8 @@ function unreviewedSkips(cwd, base, files) {
 	}
 	return {
 		skips: out,
-		outside
+		outside,
+		unread
 	};
 }
 /**
@@ -84945,8 +85342,37 @@ function baseConfigPaths(cwd, base) {
 		return "unavailable";
 	}
 }
+/**
+* The keys of a scanner config that name another file whose content silences findings: Checkov's
+* `baseline`, Trivy's `ignore-policy` (a Rego file) and `ignorefile`. Read line by line, more
+* widely than a YAML parser would, so a nested or quoted key is found too.
+*/
+const CONFIG_REFERENCE = /^[ \t]*(?:baseline|ignore-policy|ignorefile|ignore-file)[ \t]*:[ \t]*["']?([^"'#\r\n]*?)["']?[ \t]*(?:#.*)?$/gim;
+/**
+* The files the config `file` (read from the target branch) names, relative to the scanned
+* directory: against the config's own directory and against the root, as the scanner may resolve
+* either. A name that leaves the scanned directory cannot be put in the review's copy, so it is
+* `unreachable`.
+*/
+function referencedFiles(file, text) {
+	const dir = posix.dirname(file) === "." ? "" : posix.dirname(file);
+	const paths = /* @__PURE__ */ new Set();
+	const unreachable = /* @__PURE__ */ new Set();
+	for (const m of text.matchAll(CONFIG_REFERENCE)) {
+		const named = (m[1] ?? "").trim();
+		if (named === "") continue;
+		for (const candidate of /* @__PURE__ */ new Set([posix.join(dir, named), posix.normalize(named)])) if (posix.isAbsolute(named) || /^[a-z]:[\\/]/i.test(named) || candidate.startsWith("..")) unreachable.add(named);
+		else paths.add(candidate);
+	}
+	return {
+		paths: [...paths],
+		unreachable: [...unreachable]
+	};
+}
 function changedConfig(cwd, base, files) {
 	const out = [];
+	const unreachable = [];
+	const named = /* @__PURE__ */ new Set();
 	const onBaseList = baseConfigPaths(cwd, base);
 	for (const file of configPaths(files)) {
 		const st = lstatOrNull(join(cwd, file));
@@ -84970,8 +85396,32 @@ function changedConfig(cwd, base, files) {
 			file,
 			base: onBase
 		});
+		if (typeof onBase === "string") {
+			const refs = referencedFiles(file, onBase);
+			for (const path of refs.paths) named.add(path);
+			unreachable.push(...refs.unreachable);
+		}
 	}
-	return out;
+	const listed = new Set(out.map((c) => c.file));
+	for (const file of [...named].sort()) {
+		if (listed.has(file)) continue;
+		const st = lstatOrNull(join(cwd, file));
+		const head = st?.isFile() ? readRegular(join(cwd, file)) ?? void 0 : st ? void 0 : null;
+		const onBase = baseFile(cwd, base, file);
+		if (onBase === "unavailable") {
+			if (head !== null) out.push({
+				file,
+				base: null
+			});
+		} else if (head !== onBase) out.push({
+			file,
+			base: onBase
+		});
+	}
+	return {
+		changes: out,
+		unreachable: [...new Set(unreachable)].sort()
+	};
 }
 /** Only the scanners with suppressions of their own, and only those the run already had on. */
 function suppressingOnly(selection) {
@@ -84994,8 +85444,8 @@ async function reviewScannerSuppressions(cwd, outcomes, opts, tmp, deps = {}) {
 	if (base.kind === "not-a-pr") return void 0;
 	const configApplies = untrustedTreeReason() === void 0;
 	const files = candidateFiles(cwd);
-	const { skips, outside } = unreviewedSkips(cwd, base, files);
-	const config = changedConfig(cwd, base, files);
+	const { skips, outside, unread } = unreviewedSkips(cwd, base, files);
+	const { changes: config, unreachable } = changedConfig(cwd, base, files);
 	const review = {
 		reraised: [],
 		addedSkips: skips.flatMap((s) => s.sites),
@@ -85005,8 +85455,12 @@ async function reviewScannerSuppressions(cwd, outcomes, opts, tmp, deps = {}) {
 	};
 	if (review.configChanged.length > 0) log.warning(`» this change edits scanner config (${review.configChanged.join(", ")}); ` + (configApplies ? "the target branch's copy is what judges it" : "the tree is untrusted, so the scanners do not read it"));
 	const ran = outcomes.filter((o) => o.ran && SUPPRESSING_SOURCES.has(o.source));
-	if (outside.length > 0) {
-		const reason = `${outside.slice(0, 3).join(", ")} links outside the checkout, so the suppressions the scanners read through it cannot be judged`;
+	if (outside.length > 0 || unread.length > 0 || configApplies && unreachable.length > 0) {
+		const reason = [
+			outside.length > 0 ? `${outside.slice(0, 3).join(", ")} links outside the checkout, so the suppressions the scanners read through it cannot be judged` : "",
+			unread.length > 0 ? `${unread.slice(0, 3).join(", ")} is too large or cannot be read, so the skip comments in it cannot be judged` : "",
+			configApplies && unreachable.length > 0 ? `scanner config names ${unreachable.slice(0, 3).join(", ")}, outside the scanned directory, so what it silences cannot be judged` : ""
+		].filter(Boolean).join("; ");
 		for (const o of ran) review.unchecked.push({
 			source: o.source,
 			reason
@@ -85184,16 +85638,32 @@ function resolveModuleCredentialEnv(payload, opts = {}) {
 	return Object.keys(env).length > 0 ? env : void 0;
 }
 // src/mcp/terraform/gateScan.ts
+/** The files that hold Terraform or OpenTofu configuration: HCL in either dialect, and JSON syntax. */
+const CONFIGURATION_SUFFIXES = [
+	".tf",
+	".tofu",
+	".tf.json"
+];
+/** The configuration files under `cwd`, so a tree of `.tf.json` (CDK for Terraform output) or
+*  `.tofu` files only is a tree the gate scans, not "nothing to scan". */
+function configurationFiles(cwd) {
+	return walkFilesBySuffix(cwd, CONFIGURATION_SUFFIXES);
+}
+/** The HCL files under `cwd`: the ones that carry comments, resource blocks and `moved` blocks. */
+function hclFiles(cwd) {
+	return walkFilesBySuffix(cwd, [".tf", ".tofu"]);
+}
 const realScanners = {
 	runScannersCached,
+	runScanners,
 	changedTerraformFiles
 };
 /** {@link runGateScan} with what the scan could not look at (`scanCoverage.ts`). */
 async function gateScanOf(ctx, scanners) {
 	const cwd = ctx.payload.cwd ?? process.cwd();
-	if (walkTfFiles(cwd).length === 0) return void 0;
+	if (configurationFiles(cwd).length === 0) return void 0;
 	let outcomes = [];
-	const head = await scanTree(ctx, cwd, diffScope(ctx, cwd, scanners), scanners, void 0, void 0, (o) => {
+	const head = await scanTree(ctx, cwd, diffScope(ctx, cwd, scanners), scanners, reviewedConcern, void 0, (o) => {
 		outcomes = o;
 	}, inlineAcceptedForRun(cwd, { countsOnly: ctx.countsOnly }), true);
 	const failures = initFailures(cwd);
@@ -85228,7 +85698,7 @@ async function scanTree(ctx, cwd, changed, scanners, isTerraform, scope, onOutco
 	};
 	const scanned = await scanners.runScannersCached(cwd, options);
 	const outcomes = reviewSuppressions ? applySuppressionReview(scanned, await reviewScannerSuppressions(cwd, scanned, options, ctx.tmpdir, {
-		scan: scanners.runScannersCached,
+		scan: scanners.runScanners,
 		countsOnly: ctx.countsOnly
 	})) : scanned;
 	onOutcomes?.(outcomes);
@@ -85251,7 +85721,7 @@ async function scanTree(ctx, cwd, changed, scanners, isTerraform, scope, onOutco
 function reviewedInlineKeys(base) {
 	const read = repoFileReader(base.cwd);
 	const keys = /* @__PURE__ */ new Set();
-	for (const rel of walkTfFiles(base.cwd)) {
+	for (const rel of hclFiles(base.cwd)) {
 		const content = read(rel);
 		if (content === null) continue;
 		for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
@@ -85262,7 +85732,7 @@ function reviewedInlineKeys(base) {
 function unreviewedInlineDirectives(cwd, reviewed) {
 	const read = repoFileReader(cwd);
 	const out = [];
-	for (const rel of walkTfFiles(cwd)) {
+	for (const rel of hclFiles(cwd)) {
 		const content = read(rel);
 		if (content === null) continue;
 		for (const d of inlineDirectivesOf(content, rel)) if (!reviewed.has(inlineDirectiveKey(content, d))) out.push(`${rel}:${d.line} ${d.rule}`);
@@ -85301,7 +85771,11 @@ async function checkOutBase(cwd, pr, tmp) {
 		close: worktree.close
 	};
 }
-/** Every file the PR changed, relative to `cwd`; null when git cannot say. */
+/**
+* Every file the PR changed, relative to `cwd`; null when git cannot say. A file outside `cwd`
+* is `../`-relative (`../../modules/sg/main.tf`): a module the scanned root calls from there is
+* part of what the review judges.
+*/
 function changedSince(cwd, mergeBase) {
 	const diff = run("git", [
 		"diff",
@@ -85312,19 +85786,42 @@ function changedSince(cwd, mergeBase) {
 	], cwd);
 	if (diff.status !== 0) return null;
 	const prefix = scanPrefix(cwd);
-	return diff.stdout.split("\n").map((f) => f.trim()).filter((f) => f !== "").flatMap((f) => relativeToPrefix(f, prefix) ?? []);
+	return diff.stdout.split("\n").map((f) => f.trim()).filter((f) => f !== "").map((f) => relativeToScanDir(f, prefix));
+}
+/**
+* The local modules of `layout` outside the scanned directory that cannot be placed in this
+* repository: no Terraform configuration there, or a path that leaves the repository (so no diff
+* can name it). `prefix` is the scanned directory's path from the repository root.
+*/
+function unresolvedModuleDirs(layout, prefix) {
+	const found = new Set(layout.unresolvedModules.map((m) => m.dir));
+	for (const root of layout.roots) for (const dir of root.closure) {
+		if (!isOutsideScanDir(dir)) continue;
+		if (isOutsideScanDir(posix.normalize(posix.join(prefix, dir)))) found.add(dir);
+	}
+	return [...found].sort();
 }
 /**
 * The directories both scans of a review cover: the root modules the PR's
 * changes reach, on either side, with their local modules. A root the PR cannot
 * reach has the same findings on both sides, so scanning it changes no count
 * the review reports or the gate judges — only how long it takes. Undefined
-* (the whole tree) when the change cannot be attributed.
+* (the whole tree) when the change cannot be attributed. A local module outside the scanned
+* directory counts as part of the root that calls it; one that cannot be resolved to a directory
+* of this repository leaves the change unattributable, which is a gap in `gaps`.
 */
-function reviewScope(ctx, cwd, base) {
+function reviewScope(ctx, cwd, base, gaps) {
 	const changed = changedSince(cwd, base.mergeBase);
 	if (!changed) return void 0;
 	const head = treeLayout(cwd, ctx.payload.varFiles);
+	const unresolved = unresolvedModuleDirs(head, scanPrefix(cwd));
+	if (unresolved.length > 0) {
+		const shown = unresolved.slice(0, 5).join(", ");
+		const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : "";
+		log.warning(`» scan delta: ${unresolved.length} local module(s) outside the scanned directory could not be resolved (${shown}${more}) — scanning every root module`);
+		gaps.push(`the review cannot tell which changes reach the scanned root, because ${unresolved.length} local module(s) it calls from outside the scanned directory could not be resolved (${shown}${more})`);
+		return;
+	}
 	const scope = scopeFor([head, treeLayout(base.cwd, ctx.payload.varFiles)], changed);
 	if (!scope) {
 		log.info("» scan delta: a scanner setting changed — scanning every root module");
@@ -85342,7 +85839,7 @@ function reviewScope(ctx, cwd, base) {
 */
 async function reviewScans(ctx, pr, scanners) {
 	const cwd = ctx.payload.cwd ?? process.cwd();
-	if (walkTfFiles(cwd).length === 0) return void 0;
+	if (configurationFiles(cwd).length === 0) return void 0;
 	const base = await checkOutBase(cwd, pr, ctx.tmpdir);
 	const headReader = repoFileReader(cwd);
 	const readHeadFile = (rel) => headReader(rel) ?? "";
@@ -85351,7 +85848,8 @@ async function reviewScans(ctx, pr, scanners) {
 	const secretGaps = [];
 	try {
 		const changed = diffScope(ctx, cwd, scanners);
-		const scope = base ? reviewScope(ctx, cwd, base) : void 0;
+		const scopeGaps = [];
+		const scope = base ? reviewScope(ctx, cwd, base, scopeGaps) : void 0;
 		const reviewedInline = base ? reviewedInlineKeys(base) : void 0;
 		const started = Date.now();
 		const scanBase = async (b) => existsSync(b.cwd) ? scanTree(ctx, b.cwd, changed, scanners, reviewedConcern, scope, (o) => {
@@ -85373,6 +85871,7 @@ async function reviewScans(ctx, pr, scanners) {
 			gaps.push(text);
 			counted.push(countedText);
 		};
+		for (const text of scopeGaps) gap(text);
 		if (reviewedInline) {
 			const pending = unreviewedInlineDirectives(cwd, reviewedInline);
 			if (pending.length > 0) {
@@ -85396,7 +85895,7 @@ async function reviewScans(ctx, pr, scanners) {
 				counted
 			};
 		}
-		if (ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
+		if (existsSync(base.cwd) && ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
 			log.warning(`» scan delta: the same scanners did not run on the base and the head (base: [${ranSet(baseOutcomes)}], head: [${ranSet(headOutcomes)}]) — no delta, every finding is judged on the head`);
 			gap("the base and head scans ran different scanners, so no delta was computed");
 			return {
@@ -85461,7 +85960,7 @@ function deltaOf(cwd, base, head, baseConcerns) {
 	const modules = /* @__PURE__ */ new Map();
 	const addresses = /* @__PURE__ */ new Map();
 	const readHead = repoFileReader(cwd);
-	for (const rel of walkTfFiles(cwd)) {
+	for (const rel of hclFiles(cwd)) {
 		const src = readHead(rel);
 		if (src === null) continue;
 		const dir = posix.dirname(rel.replace(/\\/g, "/"));
@@ -85474,7 +85973,7 @@ function deltaOf(cwd, base, head, baseConcerns) {
 	}
 	const readBase = repoFileReader(base.cwd);
 	const baseAddresses = /* @__PURE__ */ new Map();
-	for (const rel of walkTfFiles(base.cwd)) {
+	for (const rel of hclFiles(base.cwd)) {
 		const src = readBase(rel);
 		if (src === null) continue;
 		const dir = posix.dirname(rel.replace(/\\/g, "/"));
@@ -85493,6 +85992,16 @@ function deltaOf(cwd, base, head, baseConcerns) {
 		headAddresses: (dir) => addresses.get(dir) ?? /* @__PURE__ */ new Set(),
 		baseAddresses: (dir) => baseAddresses.get(dir) ?? /* @__PURE__ */ new Set()
 	});
+}
+/**
+* Why a tree with no Terraform in the walk's reach may still hold some: its walk stops at a depth
+* limit, and a tree whose only configuration lies below it would otherwise read as "nothing to
+* scan", a pass by omission. Undefined when the walk saw the whole tree.
+*/
+function unreadTerraform(cwd) {
+	const walk = walkFilesBySuffixDetailed(cwd, CONFIGURATION_SUFFIXES);
+	if (walk.files.length > 0 || !walk.truncated) return void 0;
+	return `no Terraform was found within ${walk.truncated.maxDepth} directory levels of the scanned directory, and deeper directories exist that were not read, so the scan covered nothing; point the scan at the directory that holds the configuration`;
 }
 /**
 * The findings gate's scan, with what it found ({@link GateScanResult}) for the
@@ -85516,7 +86025,13 @@ async function scanGateInner(ctx, scanners, review) {
 	const result = {};
 	try {
 		const scanned = review ? await reviewScans(ctx, review, scanners) : await gateScanOf(ctx, scanners);
-		if (!scanned) return void 0;
+		if (!scanned) {
+			const unread = unreadTerraform(ctx.payload.cwd ?? process.cwd());
+			if (!unread) return void 0;
+			result.inconclusive = [unread];
+			log.warning(`» findings gate: ${unread}`);
+			return result;
+		}
 		const concerns = scanned.head;
 		if (scanned.delta) result.delta = scanned.delta;
 		const cwd = ctx.payload.cwd ?? process.cwd();
@@ -85624,7 +86139,8 @@ async function runFindingsGate(options, scan = realScan) {
 			scanned: true,
 			verdict: "inconclusive",
 			failed: true,
-			gaps: [why]
+			gaps: [why],
+			settingsError: why
 		};
 	}
 	const { config } = settings;
@@ -85640,7 +86156,6 @@ async function runFindingsGate(options, scan = realScan) {
 		...local,
 		payload: {
 			...local.payload,
-			iacLanguages: config.iacLanguages,
 			repeatedLiteralThreshold: config.repeatedLiteralThreshold,
 			identifierStyle: config.identifierStyle,
 			naming: config.naming,
@@ -85689,12 +86204,13 @@ function judge(result, options) {
 	const delta = result.delta;
 	const baseline = options.ignoreBaseline ? { keys: null } : result.baseline ?? { keys: null };
 	const judged = delta ? delta.introduced.map((f) => f.concern) : open;
-	const gate = delta ? evaluateGate(judged, null) : evaluateGate(open, baseline.keys);
+	const lineage = result.lineage;
+	const lineageOf = (c) => lineage?.get(c.id) ?? lineageKeyOf(c, null);
+	const gate = delta ? evaluateGate(judged, null) : evaluateGate(open, baseline.keys, void 0, lineageOf);
 	const gaps = result.coverage?.gaps ?? [];
 	const verdict = !gate.pass ? "fail" : gaps.length > 0 ? "inconclusive" : "pass";
-	const lineage = result.lineage;
 	const sarif = buildSarifReport(concerns, {
-		...lineage ? { lineageOf: (c) => lineage.get(c.id) ?? lineageKeyOf(c, null) } : {},
+		...lineage ? { lineageOf } : {},
 		...result.resolved ? { resolved: result.resolved } : {},
 		pathPrefix: scanPrefix(options.cwd)
 	});
@@ -85779,6 +86295,7 @@ function renderMarkdown(run, options) {
 	if (run.failed) {
 		lines.push("The scan did not complete, so no finding was judged.");
 		if (options.details) for (const g of run.gaps) lines.push(`- ${cell(g, 500)}`);
+		else if (run.settingsError) lines.push(`- ${cell(run.settingsError, 500)}`);
 		return `${lines.join("\n")}\n`;
 	}
 	const open = countBySeverity(run.open);
@@ -85816,7 +86333,7 @@ function renderMarkdown(run, options) {
 * read them by name: `findings-count` (open findings), `findings-new-count` (new ones),
 * `findings-required-count` (always 0: this scanner has no required controls),
 * `findings-gate` (`pass` / `fail` / `inconclusive`) and `findings-sarif-path` (an absolute
-* path to `arkwarden.sarif` in the workspace). All are unset when the tree has no Terraform;
+* path to the step's own `arkwarden-<step>.sarif` in the workspace, see {@link sarifFileFor}). All are unset when the tree has no Terraform;
 * when the scan itself failed only `findings-gate` is set, to `inconclusive`.
 *
 * What the log, the job summary and the annotations may say depends on the repository's
@@ -85825,6 +86342,8 @@ function renderMarkdown(run, options) {
 * count the rest; the log carries counts and nothing the scan printed. The SARIF file still
 * holds everything, and stays on the runner unless a later step uploads it.
 */
+/** The variable the base fetch reads the Action's `token` input from (`baseRefRead.ts`). */
+const BASE_FETCH_TOKEN_ENV = "ARKWARDEN_BASE_FETCH_TOKEN";
 /** At most this many findings become annotations; the SARIF file has the rest. */
 const MAX_ANNOTATIONS = 50;
 /**
@@ -85835,6 +86354,16 @@ function failsStep(verdict, failOn) {
 	if (verdict === void 0 || failOn === "never") return false;
 	if (verdict === "fail") return true;
 	return verdict === "inconclusive" && failOn === "inconclusive";
+}
+/**
+* The SARIF file name for this step. The runner names each step of a job (`GITHUB_ACTION`: its
+* `id`, else a generated name that is unique within the job), so two steps of one job (two
+* directories, two flavors) write two files and each step's `findings-sarif-path` points at its
+* own report. Without the variable the name is plain `arkwarden.sarif`.
+*/
+function sarifFileFor(env) {
+	const step = (env.GITHUB_ACTION ?? "").replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^[._-]+/, "").slice(0, 64);
+	return step === "" ? SARIF_FILE : `${PRODUCT_SLUG}-${step}.sarif`;
 }
 /** The directory to scan: `working-directory` resolved inside the workspace, or an error. */
 function scanDirectory(workspace, workingDirectory) {
@@ -85899,6 +86428,11 @@ function gateVerdict(run, nothingScannedIsInconclusive) {
 	if (run.scanned) return run.verdict;
 	return nothingScannedIsInconclusive ? "inconclusive" : void 0;
 }
+/** The annotation level for a verdict: a gate that failed is an error, one that did not look a warning. */
+function verdictLevel(verdict) {
+	if (verdict === "fail") return "error";
+	return verdict === "inconclusive" ? "warning" : "notice";
+}
 function setOutputs(wf, run, sarifPath, nothingScannedIsInconclusive) {
 	if (!run.scanned) {
 		if (!nothingScannedIsInconclusive) return;
@@ -85948,6 +86482,7 @@ async function runAction(deps) {
 			env
 		});
 		(deps.setEnv ?? setEnvVar)("PATH", [bin, env.PATH].filter(Boolean).join(delimiter));
+		preferInstalledTools(bin);
 		wf.info(`scanners installed in ${bin}`);
 	} catch (error) {
 		wf.annotate({
@@ -85973,6 +86508,7 @@ async function runAction(deps) {
 		};
 		wf.info(`judging only the findings pull request #${pr.number} introduces against ${pr.baseRef}`);
 	}
+	if (inputs.token) (deps.setEnv ?? setEnvVar)(BASE_FETCH_TOKEN_ENV, inputs.token);
 	setLogSink("stderr");
 	const guard = (deps.guard ?? guardActionStdio)(details ? "neutralise" : "withhold");
 	let run;
@@ -85993,13 +86529,14 @@ async function runAction(deps) {
 	if (!details && guard.withheld() > 0) wf.info("the scanners' own log lines were withheld (public repository); set details: full to show them");
 	let sarifPath;
 	if (run.scanned && run.sarif) {
-		sarifPath = join(workspace, SARIF_FILE);
+		const sarifFile = sarifFileFor(env);
+		sarifPath = join(workspace, sarifFile);
 		try {
 			writeHarnessFile(sarifPath, `${JSON.stringify(run.sarif, null, 2)}\n`, 420, workspace);
 		} catch (error) {
 			wf.annotate({
 				level: "error",
-				message: `could not write ${SARIF_FILE}: ${errorMessage(error)}`
+				message: `could not write ${sarifFile}: ${errorMessage(error)}`
 			});
 			return 1;
 		}
@@ -86020,10 +86557,13 @@ async function runAction(deps) {
 	const introduced = detail === "introduced" ? introducedFindings(run) : [];
 	if (details) annotateFindings(wf, run, run.newConcerns, workspace, cwd);
 	else if (introduced.length > 0) annotateFindings(wf, run, introduced, workspace, cwd);
-	else if (run.scanned) wf.annotate({
-		level: run.verdict === "fail" ? "error" : "notice",
-		message: verdictLine(run)
-	});
+	if (run.scanned && (!(details || introduced.length > 0) || run.verdict === "inconclusive")) {
+		const why = run.settingsError ? ` — ${run.settingsError}` : "";
+		wf.annotate({
+			level: verdictLevel(run.verdict),
+			message: `${verdictLine(run)}${why}`
+		});
+	}
 	const verdict = gateVerdict(run, nothingScanned);
 	if (!failsStep(verdict, inputs.failOn)) return 0;
 	wf.info(`failing the step: the gate is ${verdict} and fail-on is ${inputs.failOn}`);
