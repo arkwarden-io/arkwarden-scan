@@ -101,9 +101,11 @@ steps:
       sarif_file: ${{ steps.scan.outputs.findings-sarif-path }}
 ```
 
-The step fails on a new high or critical finding, so the upload step above runs
-under `if: always()`. Set `fail-on: never` to only set the outputs and decide in
-the workflow. GitHub gives a pull request from a fork a read-only token, which
+The step fails on a new high or critical finding, and by default also when the scan
+could not cover everything or the `working-directory` holds no Terraform, so the
+upload step above runs under `if: always()`. Set `fail-on: fail` to fail the step
+only on a finding, or `fail-on: never` to only set the outputs and decide in the
+workflow. GitHub gives a pull request from a fork a read-only token, which
 `upload-sarif` cannot use, so the upload step is for pull requests from the same
 repository and for pushes.
 
@@ -120,7 +122,7 @@ or check out with `fetch-depth: 0`.
 | --- | --- | --- |
 | `working-directory` | `.` | the directory to scan, inside the workspace |
 | `flavor` | `default` | `full` adds TFLint, and Betterleaks on a pull request reviewed against its base |
-| `fail-on` | `fail` | `fail` fails the step on a new high or critical finding; `inconclusive` also fails it when the scan did not cover everything or a `working-directory` you named holds no Terraform; `never` only sets the outputs |
+| `fail-on` | `inconclusive` | `fail` fails the step only on a new high or critical finding; `inconclusive` (the default) also fails it when the scan did not cover everything or a `working-directory` you named holds no Terraform; `never` only sets the outputs |
 | `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
@@ -156,7 +158,7 @@ tool's version is checked after it is installed. The opt-out expects
 `terraform init` and `validate` run in a sandbox, which needs a Linux runner with `unshare` and
 `setpriv` (or passwordless `sudo` for them); GitHub-hosted `ubuntu-*` runners have both. Where
 the runner cannot give it, they are not run on the host: the verdict is `inconclusive` and the
-reason says so, and `fail-on: inconclusive` makes that fail the step. The Action has no input to
+reason says so, and the default `fail-on: inconclusive` makes that fail the step (`fail-on: fail` lets it through). The Action has no input to
 run them unsandboxed; the `arkwarden-scan` command does, with `--tools-network terraform=open`.
 
 ## `.arkwarden.yml`

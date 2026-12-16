@@ -206,8 +206,9 @@ describe("outputs", () => {
       /::warning::nothing was scanned: no Terraform in working-directory infra/,
     );
     expect(r.summary).toContain("nothing was scanned");
-    // the default fail-on does not fail on an inconclusive gate; fail-on: inconclusive does
-    expect(r.code).toBe(0);
+    // the default fail-on fails an inconclusive gate; fail-on: fail does not
+    expect(r.code).toBe(1);
+    expect((await act({ "fail-on": "fail" })).code).toBe(0);
     const strict = await act({ "fail-on": "inconclusive" });
     expect(strict.code).toBe(1);
     expect(strict.log).toContain("the gate is inconclusive and fail-on is inconclusive");
@@ -255,7 +256,7 @@ describe("fail-on", () => {
   it("fails the step on a new high or critical finding by default", async () => {
     const r = await act();
     expect(r.code).toBe(1);
-    expect(r.log).toContain("the gate is fail and fail-on is fail");
+    expect(r.log).toContain("the gate is fail and fail-on is inconclusive");
   });
 
   it("fails nothing with never, so a later upload step still runs", async () => {
@@ -285,7 +286,7 @@ describe("fail-on", () => {
     });
 
     it.each([
-      [undefined, 0],
+      [undefined, 1],
       ["never", 0],
       ["fail", 0],
       ["inconclusive", 1],

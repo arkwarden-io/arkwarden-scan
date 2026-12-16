@@ -349,8 +349,8 @@ export async function runAction(deps: ActionDeps): Promise<number> {
   const introduced = detail === "introduced" ? introducedFindings(run) : [];
   if (details) annotateFindings(wf, run, run.newConcerns, workspace, cwd);
   else if (introduced.length > 0) annotateFindings(wf, run, introduced, workspace, cwd);
-  // A gate that did not look is a warning whatever else is annotated: with the default fail-on
-  // the step stays green, and this annotation is what says the check did not cover everything.
+  // A gate that did not look is a warning whatever else is annotated: this annotation says the check
+  // did not cover everything, and with fail-on: fail it is all that does (the step stays green).
   if (run.scanned && (!(details || introduced.length > 0) || run.verdict === "inconclusive")) {
     // a scan that never started because its settings could not be read says why and how to fix it
     const why = run.settingsError ? ` — ${run.settingsError}` : "";
