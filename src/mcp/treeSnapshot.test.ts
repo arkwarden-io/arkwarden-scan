@@ -229,7 +229,7 @@ describe("one snapshot across the scan's readers", () => {
   });
 
   it("hashes a file too large to hold by streaming it, to the same digest", () => {
-    const cwd = tree({ "main.tf": "x".repeat(MAX_TF_FILE_BYTES + 10) });
+    const cwd = tree({ "big.json": "x".repeat(MAX_TF_FILE_BYTES + 10) });
     const { snap, reads } = counting();
     expect(treeHash(cwd, "t", snap)).toBe(treeHash(cwd, "t"));
     expect(reads.size).toBe(0);

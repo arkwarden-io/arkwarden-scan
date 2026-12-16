@@ -30,20 +30,24 @@
  * `applySuppressions` all build new arrays and spread new Concern objects rather
  * than writing through to the originals.
  */
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   type Dirent,
+  fstatSync,
   lstatSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   readSync,
+  realpathSync,
   type Stats,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { MAX_TF_FILE_BYTES } from "#src/mcp/modules";
 import { planDigest } from "#src/mcp/terraform/plan";
 import { type RunScannersOptions, runScanners } from "#src/mcp/terraform/scanners";
@@ -106,10 +110,24 @@ const UNKEYED_DIRS: ReadonlySet<string> = new Set([
 ]);
 const UNKEYED_FILES: ReadonlySet<string> = new Set([".terraform.lock.hcl"]);
 
-/** The most a key reads. A tree past either bound is never cached: it is scanned every time, which
- *  is slower and never wrong. */
-const MAX_KEYED_FILES = 50_000;
-const MAX_KEYED_BYTES = 512 * 1024 * 1024;
+/** The most a key reads. A tree past any bound is never cached: it is scanned every time, which is
+ *  slower and never wrong. The bounds count what is READ: files and directories listed, and the
+ *  bytes actually read from them, not the size a `stat` reports. */
+interface KeyLimits {
+  files: number;
+  dirs: number;
+  bytes: number;
+}
+const KEY_LIMITS: KeyLimits = { files: 50_000, dirs: 10_000, bytes: 512 * 1024 * 1024 };
+
+/** Pseudo-filesystems whose "files" are endless (`/dev/zero`), blocking (a FIFO or terminal) or
+ *  report a size of 0 whatever they hold (`/proc`, `/sys`). No key follows into them. */
+const DEVICE_ROOTS = ["/dev", "/proc", "/sys"];
+const inDeviceRoot = (path: string): boolean =>
+  DEVICE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+
+/** The files whose text is read for the paths they name: HCL and JSON syntax, in either dialect. */
+const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tofu.json"] as const;
 
 /** Where a run's key stands: the digest, and whether a result may be kept under it. */
 interface TreeKey {
@@ -124,6 +142,77 @@ interface TreeKey {
  */
 const RELATIVE_PATH = /(?:"|\$\{path\.(?:module|root)\}\/)(\.{1,2}(?:\/[^"\n$]*)?)/g;
 
+/** A call that reads a file or lists a directory, and the text of its first argument. */
+const FILE_CALL =
+  /\b(?:file|templatefile|fileexists|fileset|filebase64(?:sha256|sha512)?|filemd5|filesha(?:1|256|512))\s*\(\s*([^,)\n]*)/g;
+
+/** A module source written as a quoted string (HCL `source = "…"`, JSON `"source": "…"`). */
+const MODULE_SOURCE = /\bsource"?\s*[=:]\s*"((?:[^"\\\n]|\\.)*)"/g;
+
+/** A path the directory scanned does not own, written out: the working directory's own, a home
+ *  directory, a system directory, or a drive. Its content is the host's, not the tree's. */
+const HOST_PATH =
+  /"(?:~[/\\]|\/(?:home|root|Users|Volumes|etc|proc|sys|mnt)\/|[A-Za-z]:[\\/])|\bpath\.cwd\b/;
+
+const isAbsoluteLike = (path: string): boolean => /^(?:[/\\~]|[A-Za-z]:[\\/])/.test(path);
+
+/** The paths a configuration file's text names, each as the directory it is read from and the
+ *  relative path read there; `unresolvable` when the text names a read the extraction cannot pin
+ *  to a literal relative path, so the tree it belongs to has content no key vouches for. */
+function referencesIn(
+  text: string,
+  fileDir: string,
+  root: string,
+  json: boolean,
+): { paths: { base: string; rel: string }[]; unresolvable: boolean } {
+  // JSON syntax escapes the quotes of an expression: `"${file(\"../x\")}"`
+  const source = json ? text.replace(/\\"/g, '"') : text;
+  const paths: { base: string; rel: string }[] = [];
+  let unresolvable = HOST_PATH.test(source);
+  // `path.root` is the scanned directory, not the file's: both are looked at
+  const both = (rel: string): void => {
+    paths.push({ base: fileDir, rel }, { base: root, rel });
+  };
+  for (const m of source.matchAll(RELATIVE_PATH)) both(m[1] as string);
+  for (const m of source.matchAll(FILE_CALL)) {
+    const arg = (m[1] as string).trim();
+    const literal = /^"((?:[^"\\]|\\.)*)"$/.exec(arg)?.[1];
+    if (literal === undefined) {
+      unresolvable = true; // a variable, a function or an expression: not a literal path
+      continue;
+    }
+    const rel = literal.replace(/^\$\{path\.(?:module|root)\}\//, "");
+    if (isAbsoluteLike(rel) || /[$%]\{/.test(rel)) unresolvable = true;
+    else both(rel);
+  }
+  for (const m of source.matchAll(MODULE_SOURCE)) {
+    const src = m[1] as string;
+    if (src === "." || src === ".." || /^\.\.?\//.test(src)) both(src);
+    else if (isAbsoluteLike(src)) unresolvable = true;
+  }
+  return { paths, unresolvable };
+}
+
+/** The directory inside which a key follows references: the repository the scan is in, else the
+ *  directory scanned. A reference that leaves it is not followed, and its tree is not cached. */
+function boundaryOf(root: string): string {
+  const under = (path: string, top: string): boolean => path === top || path.startsWith(top + sep);
+  try {
+    const top = realpathSync(
+      execFileSync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 10_000,
+      }).trim(),
+    );
+    if (under(root, top)) return top;
+  } catch {
+    // not a repository, or git is not there: the directory scanned is the whole boundary
+  }
+  return root;
+}
+
 /**
  * The content of EVERY file the scanners can read, hashed once, mixed with `extra` (the toolchain)
  * and the directory scanned.
@@ -133,21 +222,38 @@ const RELATIVE_PATH = /(?:"|\$\{path\.(?:module|root)\}\/)(\.{1,2}(?:\/[^"\n$]*)
  * configuration calls from a directory beside the one scanned (`source = "../modules/x"`). A key
  * over a chosen set of those served a pull request whose only change was a file outside it the scan
  * of the tree before it, so a review's base and head, which share this cache, read as identical. So
- * the key is the whole tree: every regular file, its path and bytes, with no depth or count bound,
- * and the same for each directory outside it that a Terraform file names by a relative path
- * (followed from there too). It names the directory scanned as well, so two directories never share
- * an entry, whatever they hold. Hashing CONTENT (not mtime) means an edit that rewrites a file in
- * place still busts it.
+ * the key is the whole tree: every regular file, its path and bytes, and the same for each
+ * directory outside it that a Terraform file names by a relative path (followed from there too),
+ * as long as that directory is inside the repository. It names the directory scanned as well, so
+ * two directories never share an entry, whatever they hold. Hashing CONTENT (not mtime) means an
+ * edit that rewrites a file in place still busts it.
  *
- * A tree the key cannot vouch for is not cacheable: one past the size bounds, a file it cannot read,
- * or a symlink to a directory (what lies behind it is not in the digest). Its key is unique, so no
- * other scan is ever served it and it is never kept.
+ * A tree the key cannot vouch for is not cacheable, and the rule throughout is that when in doubt
+ * it is not: one past a bound on files, directories or bytes read; a file it cannot read, or that is
+ * not a regular file (a FIFO, a device, anything in `/dev`, `/proc` or `/sys`); a symlink to a
+ * directory, or to a file outside the repository; a reference that leaves the repository, reaches
+ * the directories the key leaves out, or that it cannot resolve to a literal relative path (an
+ * absolute path, `path.cwd`, a `file()` of a variable). Its key is unique, so no other scan is ever
+ * served it and it is never kept.
  */
-function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
+function hashTree(
+  cwd: string,
+  extra: string,
+  snap: TreeSnapshot,
+  limits: KeyLimits = KEY_LIMITS,
+): TreeKey {
   const h = createHash("sha256");
-  const root = resolve(cwd);
+  let root = resolve(cwd);
+  try {
+    root = realpathSync(root);
+  } catch {
+    // unreadable: the walk below marks the tree uncacheable
+  }
+  const boundary = boundaryOf(root);
+  const inside = (path: string): boolean => path === boundary || path.startsWith(boundary + sep);
   let cacheable = true;
-  let count = 0;
+  let files = 0;
+  let dirCount = 0;
   let total = 0;
   /** the directories hashed so far, absolute: a path inside one needs no second look */
   const covered: string[] = [];
@@ -159,6 +265,10 @@ function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
   const filesUnder = (dir: string): string[] => {
     const out: string[] = [];
     const visit = (at: string, rel: string): void => {
+      if (++dirCount > limits.dirs) {
+        cacheable = false;
+        return;
+      }
       let entries: Dirent[];
       try {
         entries = readdirSync(at, { withFileTypes: true });
@@ -167,13 +277,21 @@ function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
         return;
       }
       for (const e of entries) {
-        if (!cacheable || count > MAX_KEYED_FILES) return;
+        if (!cacheable) return;
         const path = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
           if (!UNKEYED_DIRS.has(e.name)) visit(join(at, e.name), path);
-        } else if ((e.isFile() || e.isSymbolicLink()) && !UNKEYED_FILES.has(e.name)) {
-          count++;
+        } else if (e.isFile() || e.isSymbolicLink()) {
+          if (UNKEYED_FILES.has(e.name)) continue;
+          if (++files > limits.files) {
+            cacheable = false;
+            return;
+          }
           out.push(path);
+        } else {
+          // a FIFO, a socket or a device: nothing a key can read, and a read of it may never end
+          cacheable = false;
+          return;
         }
       }
     };
@@ -183,59 +301,101 @@ function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
 
   /** hash one file's bytes; the file's bytes when it is a Terraform file the snapshot should hold */
   const hashFile = (abs: string, held: boolean): Buffer | null => {
-    if (lstatSync(abs).isSymbolicLink()) {
+    const entry = lstatSync(abs);
+    let real = abs;
+    if (entry.isSymbolicLink()) {
       // the link's own text, and what it reaches: a file's bytes (below). A directory behind it is
       // not walked, and may be one the key leaves out (init's output, version control) or one
       // outside the tree: the content behind it is not in the digest, so no key stands for the tree
       h.update(readlinkSync(abs));
       h.update("\0");
-      let target: Stats;
       try {
-        target = statSync(abs);
-      } catch {
-        return null; // dangling: nothing is read through it
+        real = realpathSync(abs);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; // dangling: nothing is read through it
+        throw error;
       }
-      if (target.isDirectory()) {
+      // never into the devices, and never out of the repository
+      if (inDeviceRoot(real) || !inside(real)) {
         cacheable = false;
         return null;
       }
-      if (!target.isFile()) return null;
-    }
-    total += statSync(abs).size;
-    if (total > MAX_KEYED_BYTES) {
+    } else if (!entry.isFile()) {
       cacheable = false;
       return null;
     }
-    // A file the snapshot holds is hashed from it, so the layout, roots and native pack that read
-    // it next do not read it again. Any other file is streamed: the digest is its bytes either way.
-    const bytes = held ? snap.bytes(abs, MAX_TF_FILE_BYTES) : null;
-    if (bytes) {
-      h.update(bytes);
-    } else {
-      const fd = openSync(abs, "r");
-      try {
+    // a file the snapshot holds is hashed from it, so the layout, roots and native pack that read
+    // it next do not read it again; any other file is streamed: the digest is its bytes either way
+    // O_NONBLOCK so a FIFO swapped in after the check cannot hold the open
+    const fd = openSync(real, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || total + opened.size > limits.bytes) {
+        cacheable = false;
+        return null;
+      }
+      const bytes = held ? snap.bytes(abs, MAX_TF_FILE_BYTES) : null;
+      if (bytes) {
+        total += bytes.length;
+        if (total > limits.bytes) {
+          cacheable = false;
+          return null;
+        }
+        h.update(bytes);
+      } else {
         let n: number;
         // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic read-until-EOF
         while ((n = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null)) > 0) {
+          // the bytes actually read, not what stat said: a file may report 0 and never end
+          total += n;
+          if (total > limits.bytes) {
+            cacheable = false;
+            return null;
+          }
           h.update(n === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, n));
         }
-      } finally {
-        closeSync(fd);
       }
+      h.update("\0");
+      return bytes;
+    } finally {
+      closeSync(fd);
     }
-    h.update("\0");
-    return bytes;
   };
 
-  /** the paths outside every hashed directory that a Terraform file's text names */
-  const outsideRefs = (text: string, fileDir: string): string[] => {
-    const found = new Set<string>();
-    for (const m of text.matchAll(RELATIVE_PATH)) {
-      const named = m[1] as string;
-      // `path.root` is the scanned directory, not the file's: both are looked at
-      for (const path of [resolve(fileDir, named), resolve(root, named)]) {
-        if (!isCovered(path)) found.add(path);
+  /** where a named path really is, or null (the tree is then not cacheable) when the key may not
+   *  follow it: out of the repository, into a device, or into what the key leaves out */
+  const place = (base: string, rel: string): string | null => {
+    let path: string;
+    try {
+      // the text is not normalised first: `link/..` is the link target's parent, as the OS reads it
+      path = realpathSync(`${base}${sep}${rel}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        cacheable = false;
+        return null;
       }
+      path = resolve(base, rel);
+    }
+    const parts = relative(boundary, path).split(sep);
+    if (
+      !inside(path) ||
+      inDeviceRoot(path) ||
+      parts.some((part) => UNKEYED_DIRS.has(part) || UNKEYED_FILES.has(part))
+    ) {
+      cacheable = false;
+      return null;
+    }
+    return path;
+  };
+
+  /** the paths outside every hashed directory that a configuration file's text names */
+  const outsideRefs = (text: string, fileDir: string, json: boolean): string[] => {
+    const found = new Set<string>();
+    const named = referencesIn(text, fileDir, root, json);
+    if (named.unresolvable) cacheable = false;
+    for (const { base, rel } of named.paths) {
+      const path = place(base, rel);
+      if (path && !isCovered(path)) found.add(path);
     }
     return [...found].sort();
   };
@@ -251,9 +411,14 @@ function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
       try {
         const snapshot = SNAPSHOT_SUFFIXES.some((suffix) => rel.endsWith(suffix));
         const bytes = hashFile(abs, snapshot);
-        if (rel.endsWith(".tf") || rel.endsWith(".tf.json")) {
+        if (cacheable && CONFIG_SUFFIXES.some((suffix) => rel.endsWith(suffix))) {
+          // a file too large to read for its references names paths the key cannot know
+          if (!bytes && statSync(abs).size > MAX_TF_FILE_BYTES) {
+            cacheable = false;
+            break;
+          }
           const text = (bytes ?? readFileSync(abs)).toString("utf8");
-          for (const ref of outsideRefs(text, dirname(abs))) refs.add(ref);
+          for (const ref of outsideRefs(text, dirname(abs), rel.endsWith(".json"))) refs.add(ref);
         }
       } catch {
         // unreadable: the scanner may read what this walk cannot, so no key stands for the tree
@@ -288,13 +453,15 @@ function hashTree(cwd: string, extra: string, snap: TreeSnapshot): TreeKey {
   return { key: h.digest("hex"), cacheable };
 }
 
-/** The cache key of the tree at `cwd` under the toolchain signature `extra`: see {@link hashTree}. */
+/** The cache key of the tree at `cwd` under the toolchain signature `extra`: see {@link hashTree}.
+ *  `limits` lowers a bound, for a test that must reach one without building a tree that large. */
 export function treeHash(
   cwd: string,
   extra: string,
   snap: TreeSnapshot = new TreeSnapshot(),
+  limits: Partial<KeyLimits> = {},
 ): string {
-  return hashTree(cwd, extra, snap).key;
+  return hashTree(cwd, extra, snap, { ...KEY_LIMITS, ...limits }).key;
 }
 
 /** Stable signature of the run's toolchain — the selected tools (the `enabled`

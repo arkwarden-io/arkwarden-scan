@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { runScannersMock } = vi.hoisted(() => ({ runScannersMock: vi.fn(async () => []) }));
@@ -108,6 +116,8 @@ describe("treeHash — the cache's self-invalidation property", () => {
     function estate(): { root: string; prod: string } {
       const root = tmp();
       const prod = join(root, "envs", "prod");
+      // the repository the estate lives in: references are followed inside it
+      execFileSync("git", ["init", "-q"], { cwd: root });
       mkdirSync(prod, { recursive: true });
       mkdirSync(join(root, "modules", "sg"), { recursive: true });
       mkdirSync(join(root, "modules", "unused"), { recursive: true });
@@ -361,4 +371,226 @@ describe("runScannersCached — content behind a directory link", () => {
       expect(runScannersMock).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+/** a tree no key stands for hashes differently every time, so nothing is ever served it */
+const keptApart = (cwd: string): boolean => {
+  const [first, second] = [treeHash(cwd, "sig"), treeHash(cwd, "sig")];
+  return first !== second;
+};
+const kept = (cwd: string): boolean => !keptApart(cwd);
+
+/** an interpolation, written so the linter does not take it for a template literal gone wrong */
+const interp = (expression: string): string => ["$", "{", expression, "}"].join("");
+
+/** a repository holding `envs/prod` (the directory scanned), with `files` written under it */
+function repo(files: Record<string, string>): { root: string; prod: string } {
+  const root = tmp();
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const prod = join(root, "envs", "prod");
+  mkdirSync(prod, { recursive: true });
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return { root, prod };
+}
+
+describe("treeHash — a file the key cannot safely read", () => {
+  it.skipIf(process.platform === "win32")("does not read a FIFO in the tree", () => {
+    const d = tmp();
+    writeFileSync(join(d, "main.tf"), "x = 1\n");
+    execFileSync("mkfifo", [join(d, "events")]);
+    expect(keptApart(d)).toBe(true);
+  });
+
+  it.skipIf(!existsSync("/dev/zero"))("does not follow a link to a device", () => {
+    const d = tmp();
+    writeFileSync(join(d, "main.tf"), "x = 1\n");
+    symlinkSync("/dev/zero", join(d, "policy.json"));
+    expect(keptApart(d)).toBe(true);
+  });
+
+  it.skipIf(!existsSync("/proc/self/status"))(
+    "does not follow a link into /proc, whose files report a size of 0",
+    () => {
+      const d = tmp();
+      writeFileSync(join(d, "main.tf"), "x = 1\n");
+      symlinkSync("/proc/self/status", join(d, "policy.json"));
+      expect(keptApart(d)).toBe(true);
+    },
+  );
+
+  it.skipIf(!existsSync("/dev/zero"))("does not follow a reference into a device", () => {
+    const { prod } = repo({});
+    const toDevice = relative(prod, "/dev/zero");
+    writeFileSync(join(prod, "main.tf"), `locals { z = file("${toDevice}") }\n`);
+    expect(keptApart(prod)).toBe(true);
+  });
+
+  it("counts the bytes it reads against the bound, not the size a stat reports", () => {
+    const d = tmp();
+    writeFileSync(join(d, "main.tf"), "x = 1\n");
+    writeFileSync(join(d, "data.json"), "y".repeat(100));
+    const limit = { bytes: 50 };
+    expect(treeHash(d, "sig", undefined, limit)).not.toBe(treeHash(d, "sig", undefined, limit));
+    expect(kept(d)).toBe(true);
+  });
+});
+
+describe("treeHash — the bounds on the walk", () => {
+  it("is not cacheable past the file bound (the walk does not stop short and keep the key)", () => {
+    const d = tmp();
+    for (const name of ["a.tf", "b.tf", "c.tf", "d.tf"]) writeFileSync(join(d, name), "x = 1\n");
+    const limit = { files: 3 };
+    expect(treeHash(d, "sig", undefined, limit)).not.toBe(treeHash(d, "sig", undefined, limit));
+    expect(kept(d)).toBe(true);
+  });
+
+  it("is not cacheable past the directory bound", () => {
+    const d = tmp();
+    for (const name of ["a", "b", "c", "d"]) mkdirSync(join(d, name));
+    const limit = { dirs: 3 };
+    expect(treeHash(d, "sig", undefined, limit)).not.toBe(treeHash(d, "sig", undefined, limit));
+    expect(kept(d)).toBe(true);
+  });
+
+  it("is not cacheable past the directory bound through the directories references reach", () => {
+    const { prod } = repo({
+      "envs/prod/main.tf": 'module "a" {\n  source = "../../modules/a"\n}\n',
+      "modules/a/main.tf": 'module "b" {\n  source = "./b"\n}\n',
+      "modules/a/b/main.tf": "x = 1\n",
+    });
+    const limit = { dirs: 2 }; // the directory scanned and one module: the second module is past it
+    expect(treeHash(prod, "sig", undefined, limit)).not.toBe(
+      treeHash(prod, "sig", undefined, limit),
+    );
+    expect(kept(prod)).toBe(true);
+  });
+});
+
+describe("treeHash — references stay inside the repository", () => {
+  it.each([
+    ["a module source", 'module "m" {\n  source = "OUTSIDE"\n}\n'],
+    ["a path.module reference", `locals { p = "${interp("path.module")}/OUTSIDE/x.json" }\n`],
+    ["a file() argument", 'locals { p = file("OUTSIDE/x.json") }\n'],
+  ])("is not cacheable when %s leaves it", (_what, text) => {
+    const { root, prod } = repo({});
+    // a directory beside the repository, so outside it
+    const outside = `${root}-outside`;
+    dirs.push(outside);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "x.json"), "{}\n");
+    writeFileSync(
+      join(prod, "main.tf"),
+      text.replaceAll("OUTSIDE", `../../../${basename(outside)}`),
+    );
+    expect(keptApart(prod)).toBe(true);
+  });
+
+  it("is not cacheable when a reference leaves a directory that is no repository", () => {
+    const root = tmp();
+    mkdirSync(join(root, "envs", "prod"), { recursive: true });
+    mkdirSync(join(root, "modules", "sg"), { recursive: true });
+    writeFileSync(join(root, "modules", "sg", "main.tf"), "x = 1\n");
+    writeFileSync(
+      join(root, "envs", "prod", "main.tf"),
+      'module "sg" {\n  source = "../../modules/sg"\n}\n',
+    );
+    expect(keptApart(join(root, "envs", "prod"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "is not cacheable for a link to a file outside it",
+    () => {
+      const outside = tmp();
+      writeFileSync(join(outside, "policy.json"), "{}\n");
+      const { prod } = repo({ "envs/prod/main.tf": "x = 1\n" });
+      symlinkSync(join(outside, "policy.json"), join(prod, "policy.json"));
+      expect(keptApart(prod)).toBe(true);
+    },
+  );
+
+  it("still keys a reference that stays inside it", () => {
+    const { root, prod } = repo({
+      "envs/prod/main.tf": 'module "sg" {\n  source = "../../modules/sg"\n}\n',
+      "modules/sg/main.tf": "x = 1\n",
+    });
+    expect(kept(prod)).toBe(true);
+    const key = treeHash(prod, "sig");
+    writeFileSync(join(root, "modules", "sg", "main.tf"), "x = 2\n");
+    expect(treeHash(prod, "sig")).not.toBe(key);
+  });
+});
+
+describe("treeHash — the references it reads", () => {
+  it.each([
+    ["main.tofu", 'module "sg" {\n  source = "../../modules/sg"\n}\n'],
+    ["main.tofu.json", '{"module": {"sg": {"source": "../../modules/sg"}}}\n'],
+    ["main.tf.json", '{"module": {"sg": {"source": "../../modules/sg"}}}\n'],
+  ])("follows a module named in %s", (name, text) => {
+    const { root, prod } = repo({ "modules/sg/main.tf": "x = 1\n" });
+    writeFileSync(join(prod, name), text);
+    const key = treeHash(prod, "sig");
+    writeFileSync(join(root, "modules", "sg", "main.tf"), "x = 2\n");
+    expect(treeHash(prod, "sig")).not.toBe(key);
+  });
+
+  it("follows a file read through an escaped file() call in JSON syntax", () => {
+    const { root, prod } = repo({ "shared/policy.json": "{}\n" });
+    writeFileSync(
+      join(prod, "main.tf.json"),
+      `{"locals": {"p": "${interp('file(\\"../../shared/policy.json\\")')}"}}\n`,
+    );
+    const key = treeHash(prod, "sig");
+    writeFileSync(join(root, "shared", "policy.json"), '{"a": 1}\n');
+    expect(treeHash(prod, "sig")).not.toBe(key);
+  });
+
+  it.each([
+    ["path.cwd", "locals { p = path.cwd }\n"],
+    ["an absolute file() path", 'locals { p = file("/opt/policy.json") }\n'],
+    ["a file() of a variable", "locals { p = file(var.policy) }\n"],
+    [
+      "a templatefile() of an expression",
+      `locals { p = templatefile("${interp("var.dir")}/t.tpl", {}) }\n`,
+    ],
+    ["a file() of a computed path", 'locals { p = file(format("%s/x", path.module)) }\n'],
+    ["an absolute module source", 'module "m" {\n  source = "/srv/modules/m"\n}\n'],
+    ["a home-directory path", 'locals { p = "~/policy.json" }\n'],
+  ])("is not cacheable for %s", (_what, text) => {
+    const { prod } = repo({});
+    writeFileSync(join(prod, "main.tf"), text);
+    expect(keptApart(prod)).toBe(true);
+  });
+
+  it("is not cacheable for the same text in a .tofu file", () => {
+    const { prod } = repo({});
+    writeFileSync(join(prod, "main.tofu"), "locals { p = path.cwd }\n");
+    expect(keptApart(prod)).toBe(true);
+  });
+
+  it("keeps a tree whose file() calls name literal paths in it", () => {
+    const { prod } = repo({
+      "envs/prod/policy.json": "{}\n",
+      "envs/prod/main.tf": `locals { p = file("${interp("path.module")}/policy.json") }\n`,
+    });
+    expect(kept(prod)).toBe(true);
+  });
+
+  it.each([
+    ["inside the directory scanned", "./.terraform/modules/m/main.tf"],
+    ["in a directory beside it", "../shared/.terraform/x.json"],
+    ["in the version control directory", "../../.git/config"],
+  ])("is not cacheable when a reference reaches what the key leaves out (%s)", (_where, ref) => {
+    const { prod } = repo({ "envs/shared/.terraform/x.json": "{}\n" });
+    writeFileSync(join(prod, "main.tf"), `locals { p = file("${ref}") }\n`);
+    expect(keptApart(prod)).toBe(true);
+  });
+
+  it("is not cacheable when a configuration file is too large to read for its references", () => {
+    const { prod } = repo({});
+    writeFileSync(join(prod, "main.tf"), `# ${"x".repeat(6 * 1024 * 1024)}\n`);
+    expect(keptApart(prod)).toBe(true);
+  });
 });
