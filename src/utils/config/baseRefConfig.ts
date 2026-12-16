@@ -169,7 +169,8 @@ export function readConfigAtBaseRef(
   if (ref) {
     result = { kind: "absent", ref };
     for (const name of ARKWARDEN_CONFIG_FILENAMES) {
-      const raw = showAtRef(cwd, ref, name);
+      // `./` makes the path relative to `cwd` (the scanned directory), not the repository root
+      const raw = showAtRef(cwd, ref, `./${name}`);
       if (raw === null) continue;
       result = {
         kind: "file",
