@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from "node:fs";
 import { posix } from "node:path";
-import { walkFilesBySuffix } from "#src/mcp/modules";
+import { walkFilesBySuffix, walkFilesBySuffixDetailed } from "#src/mcp/modules";
 import { completeRange, fetchCommit, hasCommit, mergeBaseOf } from "#src/mcp/terraform/baseHistory";
 import { loadBaselineForRun, loadResolvedLedger } from "#src/mcp/terraform/baseline";
 import { checkOutDetached, relativeToScanDir, scanPrefix } from "#src/mcp/terraform/gitScope";
@@ -608,6 +608,21 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
 }
 
 /**
+ * Why a tree with no Terraform in the walk's reach may still hold some: its walk stops at a depth
+ * limit, and a tree whose only configuration lies below it would otherwise read as "nothing to
+ * scan", a pass by omission. Undefined when the walk saw the whole tree.
+ */
+function unreadTerraform(cwd: string): string | undefined {
+  const walk = walkFilesBySuffixDetailed(cwd, CONFIGURATION_SUFFIXES);
+  if (walk.files.length > 0 || !walk.truncated) return undefined;
+  return (
+    `no Terraform was found within ${walk.truncated.maxDepth} directory levels of the scanned directory, and deeper ` +
+    "directories exist that were not read, so the scan covered nothing; point the scan at the " +
+    "directory that holds the configuration"
+  );
+}
+
+/**
  * The findings gate's scan, with what it found ({@link GateScanResult}) for the
  * host to record. Undefined when the checkout has no Terraform. A failure is
  * returned as `inconclusive` (never a pass, and no `concerns`) and must not
@@ -642,7 +657,15 @@ async function scanGateInner(
     const scanned: ScannedGate | undefined = review
       ? await reviewScans(ctx, review, scanners)
       : await gateScanOf(ctx, scanners);
-    if (!scanned) return undefined;
+    if (!scanned) {
+      // no Terraform in the part of the tree the walk reads is "nothing to scan" only when the
+      // walk read all of it: one that stopped at its depth limit has not looked deeper
+      const unread = unreadTerraform(ctx.payload.cwd ?? process.cwd());
+      if (!unread) return undefined;
+      result.inconclusive = [unread];
+      log.warning(`» findings gate: ${unread}`);
+      return result;
+    }
     const concerns = scanned.head;
     if (scanned.delta) result.delta = scanned.delta;
     // the baseline is part of the verdict, so it is resolved NOW too, from the

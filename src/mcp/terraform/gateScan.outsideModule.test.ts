@@ -75,31 +75,29 @@ function setUp(files: Record<string, string>, change: Record<string, string>): [
 
 /** the scoped scans the double was asked for, and the findings it names */
 function doubleScanners(scopes: (string[] | undefined)[]): ScanScanners {
-  return {
-    changedTerraformFiles: () => null,
-    runScannersCached: async (cwd: string, options?: RunScannersOptions) => {
-      scopes.push(options?.scope);
-      const { readFileSync } = await import("node:fs");
-      const concerns = [];
-      const sg = readFileSync(join(cwd, "../../modules/sg/main.tf"), "utf8");
-      if (sg.includes("0.0.0.0/0")) {
-        concerns.push(
-          buildConcern({
-            source: "trivy",
-            rule: "AVD-AWS-0107",
-            file: "../../modules/sg/main.tf",
-            line: 2,
-            severity: "high",
-            category: "security",
-            evidence: "an ingress rule allows 0.0.0.0/0",
-            remediation_hint: null,
-          }),
-        );
-      }
-      const outcomes: ScannerOutcome[] = [{ source: "trivy", ran: true, concerns }];
-      return keepInScope(outcomes, options?.scope);
-    },
+  const run = async (cwd: string, options?: RunScannersOptions) => {
+    scopes.push(options?.scope);
+    const { readFileSync } = await import("node:fs");
+    const concerns = [];
+    const sg = readFileSync(join(cwd, "../../modules/sg/main.tf"), "utf8");
+    if (sg.includes("0.0.0.0/0")) {
+      concerns.push(
+        buildConcern({
+          source: "trivy",
+          rule: "AVD-AWS-0107",
+          file: "../../modules/sg/main.tf",
+          line: 2,
+          severity: "high",
+          category: "security",
+          evidence: "an ingress rule allows 0.0.0.0/0",
+          remediation_hint: null,
+        }),
+      );
+    }
+    const outcomes: ScannerOutcome[] = [{ source: "trivy", ran: true, concerns }];
+    return keepInScope(outcomes, options?.scope);
   };
+  return { changedTerraformFiles: () => null, runScannersCached: run, runScanners: run };
 }
 
 function ctx(cwd: string): GateScanContext {

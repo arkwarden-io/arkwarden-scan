@@ -218,3 +218,30 @@ describe("scanGate: the baseline", () => {
     expect(result?.baseline?.keys).toEqual(new Set([lineageKeyOf(c, "aws_s3_bucket.b")]));
   });
 });
+
+describe("scanGate: Terraform below the walk's depth", () => {
+  const DEEP = "a/b/c/d/e/f/g/h/i/main.tf";
+
+  it("is inconclusive, not a scan of nothing, when the only Terraform lies below the depth limit", async () => {
+    const dir = makeDir({ [DEEP]: TF, "README.md": "docs\n" });
+    const scanners = fakeScanners([]);
+    const result = await scanGate(makeCtx(dir), scanners);
+    expect(result?.inconclusive?.join(" ")).toMatch(
+      /no Terraform was found within 8 directory levels/,
+    );
+    expect(result?.concerns).toBeUndefined();
+    expect(scanners.runScannersCached).not.toHaveBeenCalled();
+  });
+
+  it("still scans nothing, and says so, for a tree with no Terraform at all", async () => {
+    const dir = makeDir({ "README.md": "docs\n", "a/b/notes.txt": "x\n" });
+    expect(await scanGate(makeCtx(dir), fakeScanners([]))).toBeUndefined();
+  });
+
+  it("scans the Terraform it reaches when only some of it lies below the limit (the native pack names that depth as its own gap)", async () => {
+    const dir = makeDir({ "main.tf": TF, [DEEP]: TF });
+    const result = await scanGate(makeCtx(dir), fakeScanners([]));
+    expect(result?.inconclusive).toBeUndefined();
+    expect(result?.concerns).toBeDefined();
+  });
+});
