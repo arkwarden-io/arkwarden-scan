@@ -80,7 +80,9 @@ lists every option.
 
 ```yaml
 permissions:
-  contents: read
+  contents: read # the checkout, and the Action's fetch of a pull request's base branch
+  security-events: write # upload-sarif
+  actions: read # upload-sarif, on a private repository
 
 steps:
   - uses: actions/checkout@<sha> # pin a full commit SHA
@@ -91,14 +93,25 @@ steps:
     with:
       working-directory: infra
   - if: always() && steps.scan.outputs.findings-sarif-path != ''
-    uses: github/codeql-action/upload-sarif@<sha> # needs security-events: write
+    uses: github/codeql-action/upload-sarif@<sha>
     with:
       sarif_file: ${{ steps.scan.outputs.findings-sarif-path }}
 ```
 
 The step fails on a new high or critical finding, so the upload step above runs
 under `if: always()`. Set `fail-on: never` to only set the outputs and decide in
-the workflow.
+the workflow. GitHub gives a pull request from a fork a read-only token, which
+`upload-sarif` cannot use, so the upload step is for pull requests from the same
+repository and for pushes.
+
+A pull request run judges against the policy on its base branch, so a pull request
+cannot relax the gate that reviews it, and it fetches that branch (one commit) with
+the `token` input. The default, the workflow's `github.token`, is enough on a
+private or internal repository with a shallow checkout and `persist-credentials: false`:
+the token goes to that one `git fetch` as an HTTP header, as `actions/checkout` does, and is
+never written to the git config, the log, a scanner or Terraform. If the base cannot be
+fetched the step warns why and the gate is `inconclusive`; give the token `contents: read`
+or check out with `fetch-depth: 0`.
 
 | Input | Default | What it does |
 | --- | --- | --- |
@@ -109,6 +122,7 @@ the workflow.
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
 | `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request introduces) |
+| `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch (needs `contents: read`); used for that fetch only |
 
 | Output | Meaning |
 | --- | --- |
@@ -116,7 +130,7 @@ the workflow.
 | `findings-count` | open (unsuppressed) findings |
 | `findings-new-count` | open findings that are new against the baseline or the base |
 | `findings-required-count` | always `0` (there are no required controls) |
-| `findings-sarif-path` | absolute path of `arkwarden.sarif` in the workspace |
+| `findings-sarif-path` | absolute path of the step's report, `arkwarden-<step id>.sarif` in the workspace: one file per step, so two steps of a job keep separate reports. Read it from this output rather than hard-coding the name |
 
 On a public repository, or one whose visibility the event does not state,
 anyone can read the job summary, the annotations and the log. There the summary
