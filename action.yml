@@ -64,6 +64,13 @@ inputs:
       the same against the group's base commit; on other events, as 'file'.
     required: false
     default: file
+  require-sandbox:
+    description: >-
+      Refuse any command the runner cannot sandbox instead of running it unsandboxed, and sandbox
+      on a CI the sandbox does not recognise too. A command that is refused leaves the verdict
+      inconclusive. Set it to 'true' on self-hosted runners. Only true or false are accepted.
+    required: false
+    default: "false"
 
   token:
     description: >-

@@ -2,6 +2,7 @@
 /** The Action's inputs, read from `INPUT_*` and checked. A bad value fails the run. */
 
 import { FLAVORS, type Flavor, isFlavor } from "#src/gate/flavor";
+import { parseRequireSandbox } from "#src/mcp/sandboxHost";
 
 const ACTION_FAIL_ON = ["never", "fail", "inconclusive"] as const;
 export type ActionFailOn = (typeof ACTION_FAIL_ON)[number];
@@ -51,6 +52,14 @@ function bool(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean 
   if (["true", "yes", "on", "1"].includes(raw)) return true;
   if (["false", "no", "off", "0"].includes(raw)) return false;
   throw new Error(`input ${name}: "${raw}" is not true or false`);
+}
+
+/**
+ * The `require-sandbox` input, read on its own because the sandbox host is bound at start-up,
+ * before `runAction` reads the rest. Strictly true/false/1/0: a typo fails the run.
+ */
+export function readRequireSandbox(env: NodeJS.ProcessEnv): boolean {
+  return parseRequireSandbox(input(env, "require-sandbox"), "input require-sandbox");
 }
 
 export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {

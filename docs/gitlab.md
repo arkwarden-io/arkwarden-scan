@@ -85,6 +85,12 @@ refuses root, because a root command could undo its seals. So the template insta
 sandbox (as on a GitHub-hosted runner) and runs `arkwarden-scan` as `node`. Keep those lines if you
 copy the job.
 
+On a runner where the sandbox cannot be built (no `sudo`, no network namespaces), a command runs
+unsandboxed with a warning. To fail closed instead, uncomment `ARKWARDEN_REQUIRE_SANDBOX: "true"`
+in the template: a command the runner cannot sandbox is then refused and the verdict is
+`inconclusive`. Only `true`, `false`, `1` and `0` are accepted; anything else ends the job with
+no verdict.
+
 ## Set it up
 
 1. Copy [`templates/gitlab-ci.yml`](../templates/gitlab-ci.yml) into the repository as
