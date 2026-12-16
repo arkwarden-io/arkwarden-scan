@@ -59,7 +59,7 @@ everything (a scanner is missing, a root could not be validated) the verdict is
 | --- | --- |
 | 0 | the gate passed (or `--fail-on` let the verdict through) |
 | 1 | the gate failed |
-| 2 | no verdict: bad flags, an unreadable directory or base, or an incomplete scan |
+| 2 | no verdict: bad flags, an unreadable directory or base, no Terraform to scan, or an incomplete scan (`--fail-on fail` lets the last two through) |
 
 Without `--trust-tree` the directory is treated as someone else's code: `terraform
 init` and `validate`, which start the providers the code names, do not run, and
