@@ -379,14 +379,20 @@ export function initConcurrency(env: NodeJS.ProcessEnv = liveEnv()): number {
 /** shape a `terraform fmt` result into an outcome. */
 function fmtOutcome(r: RunResult, cwd: string): ScannerOutcome {
   if (r.missing) return skipped("terraform-fmt", "terraform (or tofu) not installed");
-  // exit 0 = all formatted; exit 3 = files need formatting (lists them on stdout);
-  // other non-zero = real error (e.g. parse failure) — surface nothing, validate covers it.
+  // exit 0 = all formatted; exit 3 = files need formatting (lists them on stdout). Anything else
+  // is fmt not having judged the tree: exit 2 (a file it could not parse), a timeout (-1) or a
+  // kill (a signal) print no list, which would read as "ran, nothing to format". That is a
+  // coverage gap, and on a tree whose validate does not run it is the only place a syntax error shows.
   if (r.status === 0) return { source: "terraform-fmt", ran: true, concerns: [] };
-  return {
-    source: "terraform-fmt",
-    ran: true,
-    concerns: parseFmtOutput(r.stdout, cwd),
-  };
+  if (r.status === 3) {
+    return { source: "terraform-fmt", ran: true, concerns: parseFmtOutput(r.stdout, cwd) };
+  }
+  const tail = r.stderr.trim().split(/\r?\n/).at(-1)?.trim().slice(0, 200);
+  const how = r.status === -1 ? "timed out or was killed" : `exited ${r.status}`;
+  return skipped(
+    "terraform-fmt",
+    `\`terraform fmt\` ${how}${tail ? ` (${tail})` : ""} without judging the tree, so formatting was not checked`,
+  );
 }
 
 /**
