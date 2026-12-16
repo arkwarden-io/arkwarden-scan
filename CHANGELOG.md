@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.5](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.4...v0.1.5) (2026-12-16)
+
+
+### Features
+
+* **exports:** export suppression review and trigger trust for Refactor ([#24](https://github.com/arkwarden-io/arkwarden-scan/issues/24)) ([cac8060](https://github.com/arkwarden-io/arkwarden-scan/commit/cac8060288c2b3713931124ffc100c304d3e468b6bf3e6c7a84609859ed4fae8))
+
+
+### Bug Fixes
+
+* **gate:** fail closed where a review could pass without looking, and fail the Action step on inconclusive by default ([#23](https://github.com/arkwarden-io/arkwarden-scan/issues/23)) ([5291a80](https://github.com/arkwarden-io/arkwarden-scan/commit/5291a80ebc6079272df6f8ba358add56dccf07d28f1375bc2bf7c821dbb4c965))
+
 ## [0.1.4](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.3...v0.1.4) (2026-12-15)
 
 
