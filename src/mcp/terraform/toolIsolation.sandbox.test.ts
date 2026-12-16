@@ -3,7 +3,15 @@
 // own home on a tmpfs the shell never sees, its own PATH, and git told to read no user or
 // system configuration and to start no program. The launcher is the real one; spawn is not.
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,9 +39,30 @@ class FakeProc extends EventEmitter {
   kill = vi.fn(() => true);
 }
 
+/** the environment the launcher was handed on its stdin (the descriptor is closed once spawn returns) */
+let launchEnv: Record<string, string> = {};
+
+/** `NAME=value` entries each ended by a NUL, up to the empty entry that ends the list. */
+function readLaunchEnv(fd: number): Record<string, string> {
+  const buffer = Buffer.alloc(fstatSync(fd).size);
+  readSync(fd, buffer, 0, buffer.length, 0);
+  const env: Record<string, string> = {};
+  for (const entry of buffer.toString("utf8").split("\0")) {
+    if (entry === "") break;
+    const at = entry.indexOf("=");
+    env[entry.slice(0, at)] = entry.slice(at + 1);
+  }
+  return env;
+}
+
 function finishNext(stdout: string, code = 0, stderr = ""): void {
   const proc = new FakeProc();
-  cp.spawn.mockReturnValue(proc);
+  launchEnv = {};
+  cp.spawn.mockImplementation((_cmd: string, _args: string[], opts: { stdio?: unknown }) => {
+    const stdin = Array.isArray(opts.stdio) ? opts.stdio[0] : undefined;
+    if (typeof stdin === "number") launchEnv = readLaunchEnv(stdin);
+    return proc;
+  });
   setImmediate(() => {
     proc.stdout.emit("data", Buffer.from(stdout));
     if (stderr) proc.stderr.emit("data", Buffer.from(stderr));
@@ -48,8 +77,9 @@ function spawned() {
     string[],
     { env: Record<string, string> },
   ];
-  // under `sudo` the command's environment rides as `env NAME=value ...` arguments, and the
-  // part of the script that runs after the privilege drop is one single-quoted word
+  // under `sudo` the command's environment is the head of the launcher's stdin, a few names
+  // ride as `env NAME=value ...` arguments, and the part of the script that runs after the
+  // privilege drop is one single-quoted word
   const rider: Record<string, string> = {};
   for (const arg of args.slice(1)) {
     const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(arg);
@@ -59,7 +89,7 @@ function spawned() {
   return {
     cmd,
     args,
-    env: { ...opts.env, ...rider },
+    env: { ...opts.env, ...rider, ...launchEnv },
     script: (args.at(-1) ?? "").replaceAll("'\\''", "'"),
   };
 }
@@ -85,6 +115,8 @@ beforeEach(() => {
   tempDir = mkdtempSync(join(tmpdir(), "iw-isolation-run-temp-"));
   outside = mkdtempSync(join(tmpdir(), "iw-isolation-run-bin-"));
   mkdirSync(outside, { recursive: true });
+  // the sandbox keeps a launch's stdin file under TMPDIR, so the directory it names must exist
+  mkdirSync(join(tempDir, "tmp"));
   const bin = join(outside, "infracost");
   writeFileSync(bin, "#!/bin/sh\n");
   chmodSync(bin, 0o755);
