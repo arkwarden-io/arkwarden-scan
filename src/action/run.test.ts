@@ -522,6 +522,58 @@ describe("install-tools", () => {
   });
 });
 
+describe("the base fetch's token", () => {
+  const TOKEN_ENV = "ARKWARDEN_BASE_FETCH_TOKEN";
+  const withToken = (setEnv: (n: string, v: string) => void, inputs: Record<string, string> = {}) =>
+    act({ token: "ghs_workflow", ...inputs }, PRIVATE, { setEnv });
+
+  it("hands the token input to the base fetch, under a name only that fetch reads", async () => {
+    const set = vi.fn();
+    await withToken(set);
+    expect(set).toHaveBeenCalledWith(TOKEN_ENV, "ghs_workflow");
+    expect(set).not.toHaveBeenCalledWith("GITHUB_TOKEN", expect.anything());
+    expect(set).not.toHaveBeenCalledWith("GH_TOKEN", expect.anything());
+  });
+
+  it("hands over nothing when the workflow gave no token", async () => {
+    const set = vi.fn();
+    await act({}, PRIVATE, { setEnv: set });
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("never prints it", async () => {
+    const set = vi.fn();
+    const r = await act({ token: "ghs_workflow" }, PRIVATE, { setEnv: set });
+    expect(r.log + r.summary).not.toContain("ghs_workflow");
+  });
+
+  describe("when the base branch still cannot be fetched", () => {
+    beforeEach(() => {
+      // a checkout with no origin to fetch the base from: the same path as a refused token
+      execFileSync("git", ["init", "-q", workspace]);
+    });
+    const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+
+    it("warns why and how to fix it, and leaves the gate inconclusive", async () => {
+      const r = await act({}, PRIVATE, { env: pr });
+      expect(r.outputs).toEqual({ "findings-gate": "inconclusive" });
+      expect(r.log).toMatch(/::warning::arkwarden-scan: inconclusive[^\n]*base branch "main"/);
+      expect(r.log).toContain("`token` input");
+      expect(r.log).toContain("fetch-depth: 0");
+      expect(r.log).not.toContain("::notice::");
+    });
+
+    it("says the same in the summary of a public repository, which names no finding", async () => {
+      const r = await act({}, PUBLIC, { env: pr });
+      expect(r.summary).toContain('the base branch "main" is not available locally');
+    });
+
+    it("fails the step with fail-on: inconclusive", async () => {
+      expect((await act({ "fail-on": "inconclusive" }, PRIVATE, { env: pr })).code).toBe(1);
+    });
+  });
+});
+
 describe("trust and review", () => {
   const prEvent = (head: string) => ({
     repository: { full_name: "o/r", visibility: "private" },

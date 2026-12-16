@@ -86,6 +86,7 @@ describe("the inputs", () => {
       trustTree: "auto",
       details: "auto",
       baseline: "file",
+      token: "",
     });
   });
 
@@ -98,6 +99,7 @@ describe("the inputs", () => {
       "INPUT_TRUST-TREE": "yes",
       INPUT_DETAILS: "counts",
       INPUT_BASELINE: "pull-request",
+      INPUT_TOKEN: " ghs_example ",
     });
     expect(inputs).toEqual({
       workingDirectory: "infra",
@@ -107,6 +109,7 @@ describe("the inputs", () => {
       trustTree: "true",
       details: "counts",
       baseline: "pull-request",
+      token: "ghs_example",
     });
     expect(readInputs({ "INPUT_TRUST-TREE": "off" }).trustTree).toBe("false");
   });
@@ -263,6 +266,10 @@ describe("action.yml", () => {
     expect(yml).toMatch(/using: node24\n\s+main: action\/dist\/index\.mjs/);
   });
 
+  it("defaults the base-fetch token to the workflow's own, so a private repository needs no setup", () => {
+    expect(yml).toMatch(/\n {2}token:\n[\s\S]*?default: \$\{\{ github\.token \}\}\n/);
+  });
+
   it("declares every input the Action reads and the outputs workflows rely on", () => {
     for (const name of [
       "working-directory",
@@ -272,6 +279,7 @@ describe("action.yml", () => {
       "trust-tree",
       "details",
       "baseline",
+      "token",
     ]) {
       expect(yml).toContain(`\n  ${name}:\n`);
     }

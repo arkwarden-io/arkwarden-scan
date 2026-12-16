@@ -84,6 +84,7 @@ export function renderMarkdown(run: FindingsGateRun, options: MarkdownOptions): 
   if (run.failed) {
     lines.push("The scan did not complete, so no finding was judged.");
     if (options.details) for (const g of run.gaps) lines.push(`- ${cell(g, 500)}`);
+    else if (run.settingsError) lines.push(`- ${cell(run.settingsError, 500)}`);
     return `${lines.join("\n")}\n`;
   }
   const open = countBySeverity(run.open);

@@ -65,6 +65,17 @@ inputs:
     required: false
     default: file
 
+  token:
+    description: >-
+      The token that authorises the one `git fetch` of a pull request's base branch, which a
+      shallow checkout with `persist-credentials: false` does not hold and a private or internal
+      repository will not serve anonymously. It is sent as an HTTP header on that fetch only (the
+      way actions/checkout sends it), never written to the git config or the log, and withheld
+      from every scanner and Terraform process. It needs `contents: read`. A GITHUB_TOKEN or
+      GH_TOKEN the step's env sets takes precedence.
+    required: false
+    default: ${{ github.token }}
+
 outputs:
   findings-count:
     description: Number of open (unsuppressed) findings. Unset when there was no Terraform to scan or the scan failed.

@@ -94,6 +94,12 @@ export interface FindingsGateRun {
   gaps: string[];
   /** the scan threw: no findings were judged */
   failed: boolean;
+  /**
+   * Set when the scan did not start because its settings (`.arkwarden.yml`, the base branch they
+   * are read from) could not be read: why, in words that name no finding, so a counts-only surface
+   * may print it.
+   */
+  settingsError?: string;
   /** whether a committed baseline was compared against */
   hasBaseline: boolean;
   /** why the baseline that applies is not the one in the tree, when it is not */
@@ -140,6 +146,7 @@ export async function runFindingsGate(
       verdict: "inconclusive",
       failed: true,
       gaps: [why],
+      settingsError: why,
     };
   }
   const { config } = settings;

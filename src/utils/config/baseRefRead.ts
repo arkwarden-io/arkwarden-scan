@@ -27,7 +27,9 @@ export class BaseRefUnavailableError extends Error {
       `the base branch "${baseRef}" is not available locally and could not be fetched (${detail}). ` +
         "The review reads the policy from the base so a pull request cannot relax it, and will not " +
         "fall back to the pull request's own files. Check that the base branch exists on origin " +
-        "and that the job's token can read it.",
+        "and that the job's token can read it. In the GitHub Action that token is the `token` " +
+        "input (the workflow's github.token unless set), which needs `contents: read`; checking " +
+        "out with `fetch-depth: 0` also brings the base.",
     );
     this.name = "BaseRefUnavailableError";
   }
@@ -166,8 +168,10 @@ export function ensureBaseRef(
   const depth = isShallow(cwd) ? ["--depth=1"] : [];
   // a checkout with `persist-credentials: false` leaves no credential behind, so
   // the job's own token authorises this one fetch through the process env, as
-  // module fetching does: nothing is written to the git config.
-  const token = (env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+  // module fetching does: nothing is written to the git config. The Action hands its `token`
+  // input over as ARKWARDEN_BASE_FETCH_TOKEN, which only this fetch reads, and a GITHUB_TOKEN or
+  // GH_TOKEN the workflow set itself wins.
+  const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
   const auth = token
     ? buildModuleFetchGitEnv(token, moduleFetchHosts())
     : (azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ??

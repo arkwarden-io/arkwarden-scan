@@ -23,6 +23,8 @@ export interface ActionInputs {
   trustTree: Trust;
   details: Details;
   baseline: Baseline;
+  /** authorises the one fetch of a pull request's base branch; empty when the workflow gave none */
+  token: string;
 }
 
 /** `INPUT_<NAME>`, the way the runner names an input: upper case, spaces as underscores. */
@@ -72,5 +74,6 @@ export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {
     trustTree,
     details: choice(env, "details", DETAILS, "auto"),
     baseline: choice(env, "baseline", BASELINES, "file"),
+    token: input(env, "token"),
   };
 }

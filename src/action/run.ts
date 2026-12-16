@@ -45,6 +45,9 @@ import { setLogSink } from "#src/utils/log";
 import { setEnvVar } from "#src/utils/processEnv";
 import { redactSecrets } from "#src/utils/redact";
 
+/** The variable the base fetch reads the Action's `token` input from (`baseRefRead.ts`). */
+const BASE_FETCH_TOKEN_ENV = "ARKWARDEN_BASE_FETCH_TOKEN";
+
 /** At most this many findings become annotations; the SARIF file has the rest. */
 const MAX_ANNOTATIONS = 50;
 
@@ -256,6 +259,11 @@ export async function runAction(deps: ActionDeps): Promise<number> {
     );
   }
 
+  // The base fetch's credential. It sits in this process's env under a name only that fetch reads,
+  // and every scanner and Terraform process gets an env without it (names ending in _TOKEN are
+  // stripped), so nothing the scanned tree can run sees it, on any trigger.
+  if (inputs.token) (deps.setEnv ?? setEnvVar)(BASE_FETCH_TOKEN_ENV, inputs.token);
+
   // scanner chatter goes to stderr, where the guard decides what reaches the log
   setLogSink("stderr");
   const guard = (deps.guard ?? guardActionStdio)(details ? "neutralise" : "withhold");
@@ -326,7 +334,9 @@ export async function runAction(deps: ActionDeps): Promise<number> {
   // A gate that did not look is a warning whatever else is annotated: with the default fail-on
   // the step stays green, and this annotation is what says the check did not cover everything.
   if (run.scanned && (!(details || introduced.length > 0) || run.verdict === "inconclusive")) {
-    wf.annotate({ level: verdictLevel(run.verdict), message: verdictLine(run) });
+    // a scan that never started because its settings could not be read says why and how to fix it
+    const why = run.settingsError ? ` — ${run.settingsError}` : "";
+    wf.annotate({ level: verdictLevel(run.verdict), message: `${verdictLine(run)}${why}` });
   }
 
   const verdict = gateVerdict(run, nothingScanned);
