@@ -1,7 +1,7 @@
 # ArkWarden Scan in GitLab CI
 
-**Status: pre-release.** `@arkwarden/scan` is not on npm yet, so the template cannot run until
-the first release. Its pins move to each release automatically.
+**Status: early releases (0.x).** The template pins a published `@arkwarden/scan` release, and its
+pins move to each release automatically.
 
 [`templates/gitlab-ci.yml`](../templates/gitlab-ci.yml) gates merge requests on GitLab.com with
 `arkwarden-scan`: `terraform fmt` and `terraform validate`, TFLint, Trivy and Checkov (and

@@ -1,7 +1,7 @@
 # ArkWarden Scan
 
-**Status: pre-release, under construction.** Nothing is published yet, and the
-interfaces below will change before the first release.
+**Status: early releases (0.x).** The package is on npm and each release has a GitHub Release;
+interfaces can still change between minor versions.
 
 ArkWarden Scan is a deterministic, model-free scanner for infrastructure as code.
 It runs the checks a reviewer expects on Terraform (`terraform fmt` and
@@ -23,7 +23,7 @@ and what is not:
   when there is none. Scan applies no release hold or minimum age to what `init`
   resolves; the sandbox around `init` and `validate` is what contains it.
 
-It will ship as:
+It ships as:
 
 - the npm package `@arkwarden/scan`: the scanning engine as a library, and the
   `arkwarden-scan` command line;
@@ -31,8 +31,9 @@ It will ship as:
 - templates for [Azure Pipelines](docs/azure-devops.md) and [GitLab CI](docs/gitlab.md),
   in [`templates/`](templates/);
 - a Docker image with the `arkwarden-scan` command, Node and the scanners at pinned versions
-  ([`Dockerfile`](Dockerfile)), published from each release as
-  `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats.
+  ([`Dockerfile`](Dockerfile)), which a release publishes as
+  `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats
+  once image publishing is switched on for the repository ([`docs/RELEASING.md`](docs/RELEASING.md)).
 
 ## The command line
 
