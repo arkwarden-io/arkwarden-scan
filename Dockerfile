@@ -9,8 +9,10 @@
 #
 # Pinned by digest (the :26.04 tag is for humans, the @sha256 is the authoritative pin) so a
 # re-tagged or compromised upstream image cannot be substituted. Bump both together:
-# `docker buildx imagetools inspect ubuntu:26.04` (or the Docker Hub tags API).
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+# `docker buildx imagetools inspect public.ecr.aws/docker/library/ubuntu:26.04`. The image is the
+# Docker official one, pulled from AWS's mirror of it (same digests) because Docker Hub's
+# token service has refused GitHub runners' anonymous pulls mid-release.
+FROM public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ENV DEBIAN_FRONTEND=noninteractive
 
