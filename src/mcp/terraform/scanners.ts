@@ -26,7 +26,7 @@ import {
 import { loadProvidersSchema, unknownArgsForResource } from "#src/mcp/providerSchema";
 import { DEFAULT_SHELL_NETWORK_HOSTS } from "#src/mcp/shellNetworkPolicy";
 import { CHECKOV_SEVERITIES } from "#src/mcp/terraform/checkovSeverities";
-import { relativeToPrefix, scanPrefix } from "#src/mcp/terraform/gitScope";
+import { relativeToScanDir, scanPrefix } from "#src/mcp/terraform/gitScope";
 import {
   maskNonCode,
   matchBraceBody,
@@ -379,14 +379,20 @@ export function initConcurrency(env: NodeJS.ProcessEnv = liveEnv()): number {
 /** shape a `terraform fmt` result into an outcome. */
 function fmtOutcome(r: RunResult, cwd: string): ScannerOutcome {
   if (r.missing) return skipped("terraform-fmt", "terraform (or tofu) not installed");
-  // exit 0 = all formatted; exit 3 = files need formatting (lists them on stdout);
-  // other non-zero = real error (e.g. parse failure) — surface nothing, validate covers it.
+  // exit 0 = all formatted; exit 3 = files need formatting (lists them on stdout). Anything else
+  // is fmt not having judged the tree: exit 2 (a file it could not parse), a timeout (-1) or a
+  // kill (a signal) print no list, which would read as "ran, nothing to format". That is a
+  // coverage gap, and on a tree whose validate does not run it is the only place a syntax error shows.
   if (r.status === 0) return { source: "terraform-fmt", ran: true, concerns: [] };
-  return {
-    source: "terraform-fmt",
-    ran: true,
-    concerns: parseFmtOutput(r.stdout, cwd),
-  };
+  if (r.status === 3) {
+    return { source: "terraform-fmt", ran: true, concerns: parseFmtOutput(r.stdout, cwd) };
+  }
+  const tail = r.stderr.trim().split(/\r?\n/).at(-1)?.trim().slice(0, 200);
+  const how = r.status === -1 ? "timed out or was killed" : `exited ${r.status}`;
+  return skipped(
+    "terraform-fmt",
+    `\`terraform fmt\` ${how}${tail ? ` (${tail})` : ""} without judging the tree, so formatting was not checked`,
+  );
 }
 
 /**
@@ -429,6 +435,10 @@ export function parseFmtOutput(stdout: string, cwd = ""): Concern[] {
 // dropped so a scan can't emit false positives from toolchain hiccups — e.g.
 // after `terraform init` (Bug 3), a crashed provider plugin surfaces as
 // "Failed to load plugin schemas", which is noise, not a defect in the HCL.
+//
+// Matched on the diagnostic's SUMMARY, which is Terraform's own wording. The detail quotes the
+// configuration, so a name in it (a resource called `uninitialized`) must not drop a real error;
+// only the instruction Terraform itself gives (`run "terraform init"`) is read there.
 const VALIDATE_NOISE = [
   "terraform init",
   "missing required provider",
@@ -440,6 +450,7 @@ const VALIDATE_NOISE = [
   "plugin did not respond",
   "could not load plugin",
 ];
+const VALIDATE_INIT_HINT = /\brun(?:ning)?:?\s+["'`]?terraform init\b/;
 
 /**
  * A local module source that resolves to no Terraform configuration, for every
@@ -477,6 +488,10 @@ function missingLocalModules(root: ResolvedRoot, snap: TreeSnapshot): Concern[] 
 
 /** aggregate per-root validate outcomes. */
 function validateOutcome(outcomes: ScannerOutcome[]): ScannerOutcome {
+  // a scoped scan can reach no root: nothing was validated, which is not "could not parse"
+  if (outcomes.length === 0) {
+    return skipped("terraform-validate", "no root module in scope, so nothing was validated");
+  }
   const concerns: Concern[] = [];
   let anyRan = false;
   let sawMissing = false;
@@ -588,8 +603,9 @@ export function parseValidateOutput(stdout: string, cwd = ""): Concern[] {
   const diags = (parsed.diagnostics ?? []).filter((d) => d.severity === "error");
   const concerns: Concern[] = [];
   for (const d of diags) {
-    const text = `${d.summary ?? ""} ${d.detail ?? ""}`.toLowerCase();
-    if (VALIDATE_NOISE.some((n) => text.includes(n))) continue;
+    const summary = (d.summary ?? "").toLowerCase();
+    if (VALIDATE_NOISE.some((n) => summary.includes(n))) continue;
+    if (VALIDATE_INIT_HINT.test((d.detail ?? "").toLowerCase())) continue;
     concerns.push(
       buildConcern({
         source: "terraform-validate",
@@ -1065,14 +1081,15 @@ const dataDirWritable = (): boolean => {
   }
 };
 
-/** where an untrusted scan's tflint files go: the engine's private data dir the
- *  sandbox fences. The dir is otherwise only made for Codex auth, so it is
- *  made here when missing: a fork-PR review with no Codex run would find none,
- *  and tflint would never run on it. Undefined when it cannot be made (not CI,
- *  or no passwordless sudo): the temp dir is reachable by the agent, so tflint
- *  is then not run on an untrusted tree. */
+/** where an untrusted scan's engine-owned scanner files go. On a CI runner, the engine's private
+ *  data dir the sandbox fences: it is made here when missing, since a fork-PR review would find
+ *  none, and the scanner would never run on it. Undefined when it cannot be made (no
+ *  passwordless sudo): the temp dir is reachable by what runs in the job, so the scanners that
+ *  read their config from the tree are then not run on an untrusted tree. Off CI (the CLI, the
+ *  Docker image on a workstation) nothing else runs beside the scan, so a private directory in
+ *  the temp dir does, and the scanners run as they do on a runner. */
 function untrustedTflintBase(): string | undefined {
-  if (!isCiRun()) return undefined;
+  if (!isCiRun()) return tmpdir();
   if (dataDirWritable()) return ARKWARDEN_DATA_DIR;
   try {
     bootstrapArkwardenDataDir();
@@ -1382,15 +1399,43 @@ async function scanTrivy(
   // (GHSA-69fq-xp46-6x23). Throws — a backdoored scanner is not a 'skip'.
   const egress = egressEnvFor("trivy", network);
   assertToolchainIntegrity("trivy", cwd, probeUnder("trivy", egress));
-  // `trivy config` runs the checks built into the pinned binary (`--skip-check-update`, see
-  // trivyArgs), so a changed checks bundle upstream cannot change a finding. It still resolves
-  // remote Terraform modules, so a denied trivy stays `partial`.
+  // `trivy config` runs the checks built into the pinned binary (`--skip-check-update` and an empty
+  // cache directory of its own, see trivyArgs), so neither a changed bundle upstream nor one an
+  // earlier run left on this host can change a finding. It still resolves remote Terraform
+  // modules, so a denied trivy stays `partial`.
   // `trivy.yaml` in the working directory names custom check directories, and
   // `.trivyignore` drops findings: on an untrusted tree trivy runs with
   // engine-owned versions of both (an explicit `--config` is read alone).
   const untrusted = untrustedTreeReason() !== undefined;
   using setup = untrusted ? untrustedScannerDir("iw-trivy-", UNTRUSTED_TRIVY_FILES) : undefined;
   if (untrusted && !setup) return notRunUnsafeConfig("trivy", "its config and ignore file");
+  // fresh and empty for this scan: trivy keeps its downloaded checks bundle in its cache directory
+  // and loads one found there even with `--skip-check-update`
+  let cacheDir: string;
+  try {
+    cacheDir = mkdtempSync(join(tmpdir(), "iw-trivy-cache-"));
+  } catch (error) {
+    return skipped(
+      "trivy",
+      `not run: its cache directory could not be made (${errorMessage(error)})`,
+    );
+  }
+  try {
+    return await scanTrivyIn(cwd, layout, scope, egress, setup, cacheDir);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+}
+
+/** {@link scanTrivy} once its integrity check, engine-owned config and cache directory are in place. */
+async function scanTrivyIn(
+  cwd: string,
+  layout: TreeLayout,
+  scope: readonly string[] | undefined,
+  egress: ReturnType<typeof egressEnvFor>,
+  setup: UntrustedScannerDir | undefined,
+  cacheDir: string,
+): Promise<ScannerOutcome> {
   const runTrivy = async (args: string[]) => {
     if (setup && !setup.intact()) return notRunChangedConfig("trivy");
     // `--ignorefile` belongs to the `config` subcommand, so both go after it
@@ -1414,13 +1459,13 @@ async function scanTrivy(
   };
   const plan = trivyRuns(layout, scope);
   const [whole, ...perRoot] = plan;
-  const outcome = await runTrivy(trivyArgs(whole as TrivyRun));
+  const outcome = await runTrivy(trivyArgs(whole as TrivyRun, cacheDir));
   if (!outcome.ran) return outcome;
   // a few at a time (see mergeVariableRuns): each run is a few seconds, and the
   // base and head of a review overlap on top of that
   const failedRuns: string[] = [];
   const merged = mergeVariableRuns(outcome.concerns, perRoot, async (run) => {
-    const r = await runTrivy(trivyArgs(run));
+    const r = await runTrivy(trivyArgs(run, cacheDir));
     if (!r.ran) {
       log.warning(`» trivy with ${run.tfVars.join(", ")} did not run — ${r.skipped_reason}`);
       failedRuns.push(run.tfVars.join(", "));
@@ -1497,18 +1542,26 @@ export function trivyRuns(layout: TreeLayout, scope: readonly string[] | undefin
   return runs;
 }
 
-/** `trivy config` arguments for one run over the scan directory. */
-export function trivyArgs(run: TrivyRun): string[] {
+/**
+ * `trivy config` arguments for one run over the scan directory, with `cacheDir`, an empty
+ * directory made for this scan, as trivy's cache.
+ */
+export function trivyArgs(run: TrivyRun, cacheDir: string): string[] {
   // the memory cache: concurrent runs over two trees would otherwise contend
   // for the lock on trivy's on-disk scan cache, which a config scan never reuses
-  // `--skip-check-update`: the checks built into the pinned binary, not a bundle fetched from a
-  // registry at run time, so the same input gives the same findings for one Trivy version
+  // `--skip-check-update` and `--cache-dir`: the checks built into the pinned binary. The flag
+  // alone only stops the download: trivy still loads a bundle an earlier run or another tool left
+  // in `~/.cache/trivy`, so a host's findings would depend on what ran there before. An empty
+  // directory leaves it only the built-in checks, so the same input gives the same findings for
+  // one Trivy version, wherever it runs.
   const args = [
     "config",
     "--format",
     "json",
     "--quiet",
     "--skip-check-update",
+    "--cache-dir",
+    cacheDir,
     "--cache-backend",
     "memory",
   ];
@@ -2210,14 +2263,15 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
   // GITHUB_WORKSPACE) the two path spaces disagree — e.g. git says
   // `infra/main.tf` while the concern says `main.tf` — and the in-scope check
   // would silently drop every concern. Re-base the diff paths onto `cwd` by
-  // stripping the cwd→root prefix and discarding anything outside it, so both
-  // sides are cwd-relative.
+  // stripping the cwd→root prefix, so both sides are cwd-relative. A file outside
+  // `cwd` stays, `../`-relative: a module the scanned root calls from there is
+  // part of what a diff-scoped scan judges.
   const prefix = scanPrefix(cwd);
   const files: string[] = [];
   for (const raw of diff.stdout.split("\n")) {
-    // null: the changed file lives outside the scanned subdir
-    const f = relativeToPrefix(raw.trim(), prefix);
-    if (!f) continue;
+    const path = raw.trim();
+    if (!path) continue;
+    const f = relativeToScanDir(path, prefix);
     // `isTerraformFile`, not a fourth private copy of the extension list. This
     // set filters which concerns a `scan_scope: "diff"` run keeps, so it must
     // admit exactly what `buildConcernResult` admits: a dialect this misses is
@@ -2382,6 +2436,18 @@ export async function runScanners(
       snap,
     }),
   ];
+  return keepInScope(outcomes, scope);
+}
+
+/**
+ * The outcomes with only the findings in `scope`'s directories (`scopeFor`); all of them when
+ * there is no scope. A local module outside the scanned directory is one of them by its
+ * `../` path (`../../modules/sg`), which is how its findings are named.
+ */
+export function keepInScope(
+  outcomes: ScannerOutcome[],
+  scope: readonly string[] | undefined,
+): ScannerOutcome[] {
   if (!scope) return outcomes;
   const kept = new Set(scope);
   const inScope = (c: Concern) => {

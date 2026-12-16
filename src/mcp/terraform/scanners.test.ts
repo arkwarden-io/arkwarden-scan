@@ -168,12 +168,14 @@ describe("trivy runs", () => {
     });
     const runs = trivyRuns(treeLayout(d), undefined);
     expect(runs).toHaveLength(1);
-    expect(trivyArgs(runs[0] as (typeof runs)[number])).toEqual([
+    expect(trivyArgs(runs[0] as (typeof runs)[number], "/run/cache")).toEqual([
       "config",
       "--format",
       "json",
       "--quiet",
       "--skip-check-update",
+      "--cache-dir",
+      "/run/cache",
       "--cache-backend",
       "memory",
       "--tf-vars",
@@ -672,6 +674,45 @@ describe("parseValidateOutput", () => {
           severity: "error",
           summary: "Missing required provider",
           detail: "please run terraform init",
+        },
+      ],
+    });
+    expect(parseValidateOutput(sample)).toEqual([]);
+  });
+
+  it("keeps an error whose detail quotes a name that looks like noise", () => {
+    // the detail quotes the configuration: a resource called "uninitialized", a command that
+    // runs terraform init, are the author's words and not Terraform's environmental complaint
+    for (const detail of [
+      'A managed resource "aws_s3_bucket" "uninitialized" has not been declared in the root module.',
+      'A managed resource "aws_s3_bucket" "x" has not been declared; command = "terraform init" is not it.',
+    ]) {
+      const sample = JSON.stringify({
+        diagnostics: [
+          {
+            severity: "error",
+            summary: "Reference to undeclared resource",
+            detail,
+            range: { filename: "main.tf", start: { line: 3 } },
+          },
+        ],
+      });
+      expect(parseValidateOutput(sample).map((c) => c.location.file)).toEqual(["main.tf"]);
+    }
+  });
+
+  it("still drops the instruction Terraform gives for an uninitialized directory", () => {
+    const sample = JSON.stringify({
+      diagnostics: [
+        {
+          severity: "error",
+          summary: "Module not installed",
+          detail: 'This module is not yet installed. Run "terraform init" to install all modules.',
+        },
+        {
+          severity: "error",
+          summary: "Unsuitable value",
+          detail: "Plugin cache is stale; try running: terraform init -upgrade",
         },
       ],
     });

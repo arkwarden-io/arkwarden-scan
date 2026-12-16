@@ -21,13 +21,13 @@ inputs:
     default: default
   fail-on:
     description: >-
-      Which verdict fails the step. 'fail' (the default) fails the step on a new high or critical
-      finding. 'inconclusive' also fails it when the scan did not cover everything, or when a
+      Which verdict fails the step. 'fail' fails the step on a new high or critical
+      finding. 'inconclusive' (the default) also fails it when the scan did not cover everything, or when a
       working-directory you named holds no Terraform. 'never' only sets the outputs and leaves the
       decision to the workflow. Give a step that uploads the SARIF file 'if: always()', so it still
       runs after a failing scan.
     required: false
-    default: fail
+    default: inconclusive
   install-tools:
     description: >-
       Install Terraform, TFLint, Trivy and Checkov (and Betterleaks for flavor full) at pinned
@@ -65,6 +65,17 @@ inputs:
     required: false
     default: file
 
+  token:
+    description: >-
+      The token that authorises the one `git fetch` of a pull request's base branch, which a
+      shallow checkout with `persist-credentials: false` does not hold and a private or internal
+      repository will not serve anonymously. It is sent as an HTTP header on that fetch only (the
+      way actions/checkout sends it), never written to the git config or the log, and withheld
+      from every scanner and Terraform process. It needs `contents: read`. A GITHUB_TOKEN or
+      GH_TOKEN the step's env sets takes precedence.
+    required: false
+    default: ${{ github.token }}
+
 outputs:
   findings-count:
     description: Number of open (unsuppressed) findings. Unset when there was no Terraform to scan or the scan failed.
@@ -80,7 +91,8 @@ outputs:
       no Terraform to scan.
   findings-sarif-path:
     description: >-
-      Absolute path to the SARIF 2.1.0 report (arkwarden.sarif in the workspace), for
+      Absolute path to the SARIF 2.1.0 report (arkwarden-<step id>.sarif in the workspace, one file
+      per step, so two steps of a job do not overwrite each other), for
       github/codeql-action/upload-sarif or actions/upload-artifact. Unset when nothing was scanned
       or the scan failed.
 

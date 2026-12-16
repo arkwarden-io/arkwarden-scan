@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
-import { findReintroduced, lineageKeyOf, lineageResolver } from "#src/mcp/terraform/lineage";
+import {
+  findReintroduced,
+  lineageKeyOf,
+  lineageResolver,
+  occurrenceKeys,
+} from "#src/mcp/terraform/lineage";
 import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
 
 function concern(overrides: Partial<Concern> = {}): Concern {
@@ -68,7 +73,7 @@ describe("findReintroduced", () => {
   it("flags a concern whose key the ledger records as resolved, with the ledger date", () => {
     const back = concern({ id: "back" });
     const fresh = concern({ id: "fresh", rule_id: "trivy:OTHER" });
-    const ledger = new Map([[concernKeyOf(back), "2026-08-01"]]);
+    const ledger = new Map([[lineageKeyOf(back, null), "2026-08-01"]]);
     expect(findReintroduced([back, fresh], ledger)).toEqual([
       {
         concern_id: "back",
@@ -81,5 +86,51 @@ describe("findReintroduced", () => {
 
   it("is empty with an empty ledger", () => {
     expect(findReintroduced([concern()], new Map())).toEqual([]);
+  });
+});
+
+describe("lineage keys of findings outside a resource", () => {
+  const module = (name: string) =>
+    `module "${name}" {\n  source = "git::https://example.com/${name}.git"\n}\n`;
+  const at = (file: string, line: number) =>
+    concern({ id: `${file}:${line}`, rule_id: "checkov:CKV_TF_1", location: { file, line } });
+
+  /** the fingerprints of one finding per module block of `text`, in file order */
+  function fingerprints(text: string, names: string[]): string[] {
+    const hits = names.map((_, i) => at("main.tf", 1 + i * 3));
+    return occurrenceKeys(
+      hits,
+      lineageResolver((file) => (file === "main.tf" ? text : null)),
+    );
+  }
+
+  it("keeps a module's fingerprint when another module is inserted above it", () => {
+    const before = fingerprints(module("a") + module("b") + module("c"), ["a", "b", "c"]);
+    const after = fingerprints(module("z") + module("a") + module("b") + module("c"), [
+      "z",
+      "a",
+      "b",
+      "c",
+    ]);
+    // a, b and c are the last three of the four, whatever line they are on
+    expect(after.slice(1)).toEqual(before);
+  });
+
+  it("names the block a finding sits in", () => {
+    const text = `${module("net")}\nprovider "aws" {\n  region = "eu-west-2"\n}\n`;
+    const keyOf = lineageResolver((file) => (file === "main.tf" ? text : null));
+    const inModule = at("main.tf", 2);
+    const inProvider = at("main.tf", 6);
+    expect(keyOf(inModule)).toBe(lineageKeyOf(inModule, "module.net"));
+    expect(keyOf(inProvider)).toBe(lineageKeyOf(inProvider, "provider.aws"));
+  });
+
+  it("includes the file, so a resource moved to another file is a new key", () => {
+    // deliberate: a baseline or an alert names where the finding is as well as what it is, and the
+    // scan delta, which follows moves, is the comparison that treats a moved resource as the same
+    const logs = concern({ location: { file: "main.tf", line: 2 } });
+    const moved = concern({ location: { file: "s3.tf", line: 2 } });
+    const read = () => TWO_BUCKETS;
+    expect(lineageResolver(read)(logs)).not.toBe(lineageResolver(read)(moved));
   });
 });

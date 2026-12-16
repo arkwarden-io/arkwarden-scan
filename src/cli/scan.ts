@@ -91,11 +91,13 @@ function withheldNote(detail: Exclude<FindingDetail, "all">, run: FindingsGateRu
 
 /**
  * The verdict a run stands for once `--fail-on` is applied: what the exit code says and what
- * `--report-to` posts. A verdict `--fail-on` lets through is a pass.
+ * `--report-to` posts. A verdict `--fail-on` lets through is a pass. A run that scanned nothing
+ * has no verdict of its own and counts as inconclusive: a tree that was not looked at is not clean.
  */
 export function effectiveVerdict(verdict: GateVerdict | undefined, failOn: FailOn): GateVerdict {
-  if (verdict === "fail" && failOn !== "never") return "fail";
-  if (verdict === "inconclusive" && failOn === "inconclusive") return "inconclusive";
+  const judged = verdict ?? "inconclusive";
+  if (judged === "fail" && failOn !== "never") return "fail";
+  if (judged === "inconclusive" && failOn === "inconclusive") return "inconclusive";
   return "pass";
 }
 
@@ -133,8 +135,9 @@ The gate fails on a new high or critical finding: one not in ${BASELINE_FILE}
 exit codes:
   0  the gate passed
   1  the gate failed
-  2  no verdict: bad flags, an unreadable directory or base, or a scan that did not cover
-     everything (an enabled scanner that did not run, a root that was not validated)
+  2  no verdict: bad flags, an unreadable directory or base, no Terraform to scan, or a scan
+     that did not cover everything (an enabled scanner that did not run, a root that was not
+     validated)
 
 options:
   --cwd <dir>                 directory to scan (default: [dir] or the current directory)
@@ -496,7 +499,15 @@ async function runScan(
   }
 
   // the reasons go to stderr, so a JSON or SARIF stdout stays parseable
-  if (!run.scanned) console.error(`${prog}: no Terraform found in ${cwd}, nothing scanned`);
+  if (!run.scanned) {
+    console.error(
+      `${prog}: no Terraform found in ${cwd}, nothing scanned${
+        verdict === "inconclusive"
+          ? " — so the gate is inconclusive. Point it at the Terraform directory, or pass --fail-on fail to accept it"
+          : ""
+      }`,
+    );
+  }
   if (run.verdict === "inconclusive") {
     // a gap can name a root or quote a scanner's error about a file
     const gaps = named ? run.gaps.join("; ") : `${gapCount(run.gaps)} (not named: see --details)`;
@@ -580,7 +591,9 @@ function writeBaselineFrom(
     return EXIT.NO_VERDICT;
   }
   try {
-    const written = writeBaseline(cwd, run.concerns, new Date().toISOString().slice(0, 10));
+    // the open findings only: one a waiver hides is not accepted, so when the waiver lapses the
+    // finding is new again instead of already in the baseline
+    const written = writeBaseline(cwd, run.open, new Date().toISOString().slice(0, 10));
     console.log(
       `${prog}: wrote ${BASELINE_FILE} — ${written.keys.length} accepted, ` +
         `${written.resolved?.length ?? 0} in the resolved ledger`,

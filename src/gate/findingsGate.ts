@@ -94,6 +94,12 @@ export interface FindingsGateRun {
   gaps: string[];
   /** the scan threw: no findings were judged */
   failed: boolean;
+  /**
+   * Set when the scan did not start because its settings (`.arkwarden.yml`, the base branch they
+   * are read from) could not be read: why, in words that name no finding, so a counts-only surface
+   * may print it.
+   */
+  settingsError?: string;
   /** whether a committed baseline was compared against */
   hasBaseline: boolean;
   /** why the baseline that applies is not the one in the tree, when it is not */
@@ -140,6 +146,7 @@ export async function runFindingsGate(
       verdict: "inconclusive",
       failed: true,
       gaps: [why],
+      settingsError: why,
     };
   }
   const { config } = settings;
@@ -155,7 +162,6 @@ export async function runFindingsGate(
     ...local,
     payload: {
       ...local.payload,
-      iacLanguages: config.iacLanguages,
       repeatedLiteralThreshold: config.repeatedLiteralThreshold,
       identifierStyle: config.identifierStyle,
       naming: config.naming,
@@ -208,12 +214,17 @@ function judge(result: GateScanResult | undefined, options: FindingsGateOptions)
     ? { keys: null }
     : (result.baseline ?? { keys: null });
   const judged = delta ? delta.introduced.map((f) => f.concern) : open;
-  const gate = delta ? evaluateGate(judged, null) : evaluateGate(open, baseline.keys);
+  const lineage = result.lineage;
+  // the baseline's keys name each finding's enclosing resource, so a finding is looked up by the
+  // same key the scan made for it
+  const lineageOf = (c: Concern) => lineage?.get(c.id) ?? lineageKeyOf(c, null);
+  const gate = delta
+    ? evaluateGate(judged, null)
+    : evaluateGate(open, baseline.keys, undefined, lineageOf);
   const gaps = result.coverage?.gaps ?? [];
   const verdict: GateVerdict = !gate.pass ? "fail" : gaps.length > 0 ? "inconclusive" : "pass";
-  const lineage = result.lineage;
   const sarif = buildSarifReport(concerns, {
-    ...(lineage ? { lineageOf: (c) => lineage.get(c.id) ?? lineageKeyOf(c, null) } : {}),
+    ...(lineage ? { lineageOf } : {}),
     ...(result.resolved ? { resolved: result.resolved } : {}),
     // finding paths are relative to the scanned directory, and a SARIF reader (code
     // scanning) reads a relative URI from the repository root

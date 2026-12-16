@@ -54,8 +54,8 @@ ArkWarden Scan's use amplifies them.
 
 ## Supported versions
 
-ArkWarden Scan is pre-release: no version is published or supported yet. Once
-releases begin, each one is a `vX.Y.Z` tag with a GitHub Release, the same
-version on npm as `@arkwarden/scan`, and the `vX` and `vX.Y` float tags moved
-onto it. Security fixes land on `main` and ship in the next patch release of
-the latest minor line; there are no release branches and no backports.
+ArkWarden Scan is in early releases (0.x): only the latest release is supported. Each
+release is a `vX.Y.Z` tag with a GitHub Release, the same version on npm as
+`@arkwarden/scan`, and the `vX` and `vX.Y` float tags moved onto it. Security fixes
+land on `main` and ship in the next patch release of the latest minor line; there
+are no release branches and no backports.

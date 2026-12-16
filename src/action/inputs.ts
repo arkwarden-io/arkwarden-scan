@@ -23,6 +23,8 @@ export interface ActionInputs {
   trustTree: Trust;
   details: Details;
   baseline: Baseline;
+  /** authorises the one fetch of a pull request's base branch; empty when the workflow gave none */
+  token: string;
 }
 
 /** `INPUT_<NAME>`, the way the runner names an input: upper case, spaces as underscores. */
@@ -67,10 +69,11 @@ export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {
   return {
     workingDirectory: input(env, "working-directory") || ".",
     flavor,
-    failOn: choice(env, "fail-on", ACTION_FAIL_ON, "fail"),
+    failOn: choice(env, "fail-on", ACTION_FAIL_ON, "inconclusive"),
     installTools: bool(env, "install-tools", true),
     trustTree,
     details: choice(env, "details", DETAILS, "auto"),
     baseline: choice(env, "baseline", BASELINES, "file"),
+    token: input(env, "token"),
   };
 }

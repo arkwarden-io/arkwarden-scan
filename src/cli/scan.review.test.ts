@@ -55,6 +55,7 @@ function fakeCheckov(cwd: string): ScannerOutcome[] {
 
 const scanners: ScanScanners = {
   runScannersCached: async (cwd) => fakeCheckov(cwd),
+  runScanners: async (cwd) => fakeCheckov(cwd),
   changedTerraformFiles: () => null,
 };
 const scan: GateScan = (ctx, review) => scanGate(ctx, scanners, review);
@@ -125,6 +126,32 @@ describe("arkwarden-scan --base", () => {
     );
     expect(finding).toMatchObject({ severity: "high", new: true });
     expect(finding.message).toContain(RERAISED_LABEL);
+  });
+
+  it("re-scans the copy without the added skip fresh, never through the scan cache", async () => {
+    repo(EMPTY, SKIPPED);
+    const cached: string[] = [];
+    const fresh: string[] = [];
+    const recording: ScanScanners = {
+      runScannersCached: async (cwd) => {
+        cached.push(cwd);
+        return fakeCheckov(cwd);
+      },
+      runScanners: async (cwd) => {
+        fresh.push(cwd);
+        return fakeCheckov(cwd);
+      },
+      changedTerraformFiles: () => null,
+    };
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    await runScanCli(
+      { args: [dir, "--trust-tree", "--base", "main", "--format", "json"] },
+      { scan: (ctx, review) => scanGate(ctx, recording, review) },
+    );
+    // a cache could hand the copy the result kept for the tree it was copied from
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(dir);
+    expect(cached).not.toContain(fresh[0]);
   });
 
   it("keeps open a finding the base has that the change skips, and is inconclusive", async () => {

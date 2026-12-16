@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, posix, sep } from "node:path";
 import { walkTfFiles } from "#src/mcp/modules";
 import { runScanners } from "#src/mcp/terraform/scanners";
 import { run } from "#src/mcp/terraform/subprocess";
@@ -232,7 +232,12 @@ type HeadEntry =
   | { kind: "file"; text: string }
   | { kind: "link"; text: string }
   | { kind: "outside" }
+  /** configuration the review could not read (too large, or unreadable): a skip comment in it is unseen */
+  | { kind: "unread" }
   | { kind: "none" };
+
+/** The files whose comments a scanner reads as skip directives. */
+const holdsSkipComments = (rel: string): boolean => /\.(?:tf|tofu)$/i.test(rel);
 
 function headEntry(cwd: string, rel: string): HeadEntry {
   const path = join(cwd, rel);
@@ -240,7 +245,9 @@ function headEntry(cwd: string, rel: string): HeadEntry {
   if (!st) return { kind: "none" };
   if (st.isFile()) {
     const text = readRegular(path);
-    return text === null ? { kind: "none" } : { kind: "file", text };
+    if (text !== null) return { kind: "file", text };
+    // a file too large to read, or one that cannot be, may hold a skip comment the scanner honours
+    return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
   }
   if (!st.isSymbolicLink()) return { kind: "none" };
   let target: string;
@@ -253,10 +260,12 @@ function headEntry(cwd: string, rel: string): HeadEntry {
   if (!within(realpathSync(cwd), target)) return { kind: "outside" };
   try {
     const tst = statSync(target);
-    if (!tst.isFile() || tst.size > MAX_FILE_BYTES) return { kind: "none" };
+    if (!tst.isFile()) return { kind: "none" };
+    if (tst.size > MAX_FILE_BYTES)
+      return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
     return { kind: "link", text: readFileSync(target, "utf-8") };
   } catch {
-    return { kind: "none" };
+    return holdsSkipComments(rel) ? { kind: "unread" } : { kind: "none" };
   }
 }
 
@@ -301,12 +310,14 @@ function unreviewedSkips(
   cwd: string,
   base: GateBase,
   files: readonly string[],
-): { skips: UnreviewedSkips[]; outside: string[] } {
+): { skips: UnreviewedSkips[]; outside: string[]; unread: string[] } {
   const out: UnreviewedSkips[] = [];
   const outside: string[] = [];
+  const unread: string[] = [];
   for (const file of files) {
     const entry = headEntry(cwd, file);
     if (entry.kind === "outside") outside.push(file);
+    if (entry.kind === "unread") unread.push(file);
     if (entry.kind !== "file" && entry.kind !== "link") continue;
     const head = entry.text;
     const lines = head.split(/(?<=\n)/);
@@ -334,7 +345,7 @@ function unreviewedSkips(
     }
     if (sites.length > 0) out.push({ file, defused: lines.join(""), sites });
   }
-  return { skips: out, outside };
+  return { skips: out, outside, unread };
 }
 
 /** A scanner config file this change adds, edits or removes, with the target branch's copy. */
@@ -386,8 +397,46 @@ function baseConfigPaths(cwd: string, base: GateBase): Set<string> | "unavailabl
   }
 }
 
-function changedConfig(cwd: string, base: GateBase, files: readonly string[]): ConfigChange[] {
+/**
+ * The keys of a scanner config that name another file whose content silences findings: Checkov's
+ * `baseline`, Trivy's `ignore-policy` (a Rego file) and `ignorefile`. Read line by line, more
+ * widely than a YAML parser would, so a nested or quoted key is found too.
+ */
+const CONFIG_REFERENCE =
+  /^[ \t]*(?:baseline|ignore-policy|ignorefile|ignore-file)[ \t]*:[ \t]*["']?([^"'#\r\n]*?)["']?[ \t]*(?:#.*)?$/gim;
+
+/**
+ * The files the config `file` (read from the target branch) names, relative to the scanned
+ * directory: against the config's own directory and against the root, as the scanner may resolve
+ * either. A name that leaves the scanned directory cannot be put in the review's copy, so it is
+ * `unreachable`.
+ */
+function referencedFiles(file: string, text: string): { paths: string[]; unreachable: string[] } {
+  const dir = posix.dirname(file) === "." ? "" : posix.dirname(file);
+  const paths = new Set<string>();
+  const unreachable = new Set<string>();
+  for (const m of text.matchAll(CONFIG_REFERENCE)) {
+    const named = (m[1] ?? "").trim();
+    if (named === "") continue;
+    for (const candidate of new Set([posix.join(dir, named), posix.normalize(named)])) {
+      if (posix.isAbsolute(named) || /^[a-z]:[\\/]/i.test(named) || candidate.startsWith("..")) {
+        unreachable.add(named);
+      } else {
+        paths.add(candidate);
+      }
+    }
+  }
+  return { paths: [...paths], unreachable: [...unreachable] };
+}
+
+function changedConfig(
+  cwd: string,
+  base: GateBase,
+  files: readonly string[],
+): { changes: ConfigChange[]; unreachable: string[] } {
   const out: ConfigChange[] = [];
+  const unreachable: string[] = [];
+  const named = new Set<string>();
   const onBaseList = baseConfigPaths(cwd, base);
   for (const file of configPaths(files)) {
     const st = lstatOrNull(join(cwd, file));
@@ -404,8 +453,26 @@ function changedConfig(cwd: string, base: GateBase, files: readonly string[]): C
       continue;
     }
     if (head !== onBase) out.push({ file, base: onBase });
+    // the target branch's config applies, and a file it names is read as the change leaves it
+    if (typeof onBase === "string") {
+      const refs = referencedFiles(file, onBase);
+      for (const path of refs.paths) named.add(path);
+      unreachable.push(...refs.unreachable);
+    }
   }
-  return out;
+  const listed = new Set(out.map((c) => c.file));
+  for (const file of [...named].sort()) {
+    if (listed.has(file)) continue;
+    const st = lstatOrNull(join(cwd, file));
+    const head = st?.isFile() ? (readRegular(join(cwd, file)) ?? undefined) : st ? undefined : null;
+    const onBase = baseFile(cwd, base, file);
+    if (onBase === "unavailable") {
+      if (head !== null) out.push({ file, base: null });
+    } else if (head !== onBase) {
+      out.push({ file, base: onBase });
+    }
+  }
+  return { changes: out, unreachable: [...new Set(unreachable)].sort() };
 }
 
 export interface SuppressionReview {
@@ -459,8 +526,8 @@ export async function reviewScannerSuppressions(
   if (base.kind === "not-a-pr") return undefined;
   const configApplies = untrustedTreeReason() === undefined;
   const files = candidateFiles(cwd);
-  const { skips, outside } = unreviewedSkips(cwd, base, files);
-  const config = changedConfig(cwd, base, files);
+  const { skips, outside, unread } = unreviewedSkips(cwd, base, files);
+  const { changes: config, unreachable } = changedConfig(cwd, base, files);
   const review: SuppressionReview = {
     reraised: [],
     addedSkips: skips.flatMap((s) => s.sites),
@@ -477,8 +544,21 @@ export async function reviewScannerSuppressions(
     );
   }
   const ran = outcomes.filter((o) => o.ran && SUPPRESSING_SOURCES.has(o.source));
-  if (outside.length > 0) {
-    const reason = `${outside.slice(0, 3).join(", ")} links outside the checkout, so the suppressions the scanners read through it cannot be judged`;
+  if (outside.length > 0 || unread.length > 0 || (configApplies && unreachable.length > 0)) {
+    // what the review cannot read it cannot judge, and a scanner may honour a skip comment in it
+    const reason = [
+      outside.length > 0
+        ? `${outside.slice(0, 3).join(", ")} links outside the checkout, so the suppressions the scanners read through it cannot be judged`
+        : "",
+      unread.length > 0
+        ? `${unread.slice(0, 3).join(", ")} is too large or cannot be read, so the skip comments in it cannot be judged`
+        : "",
+      configApplies && unreachable.length > 0
+        ? `scanner config names ${unreachable.slice(0, 3).join(", ")}, outside the scanned directory, so what it silences cannot be judged`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
     for (const o of ran) review.unchecked.push({ source: o.source, reason });
     log.warning(`» ${reason}`);
     return review;

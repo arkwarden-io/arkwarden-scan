@@ -10,8 +10,8 @@
  * The UI pins its own copy from the other side
  * (arkwarden-cloud/tests/suppression-yaml.test.ts). Together they make the format seam
  * loud: if the UI serializer or this parser drifts, one of the two tests fails
- * instead of a user's suppression silently failing their PR. See contracts/README.md
- * for why the fixture is committed in both repos.
+ * instead of a user's suppression silently failing their PR. The fixture is committed in both
+ * repos so each side's test is a real gate in its own isolated CI.
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -111,7 +111,7 @@ describe("Cloud-authored .arkwarden.yml → engine contract", () => {
 });
 
 // The fixture is committed in BOTH repos so each side's contract test is a real gate
-// in its own isolated CI (see contracts/README.md). Two copies can diverge, so when
+// in its own isolated CI. Two copies can diverge, so when
 // the Cloud UI is checked out as a sibling — local dev, the only place this format is
 // actually edited — assert the copies are byte-identical. CI checks the sibling out and
 // sets CROSS_REPO_REQUIRED=1, so there a missing sibling fails instead of skipping.

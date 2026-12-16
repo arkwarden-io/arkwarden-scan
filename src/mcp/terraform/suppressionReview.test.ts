@@ -367,6 +367,86 @@ describe("scanner config below the scan root", () => {
   });
 });
 
+describe("files the target branch's scanner config names", () => {
+  it.each([
+    [".checkov.yaml", "baseline: .checkov.baseline\n", ".checkov.baseline"],
+    [
+      ".checkov.yaml",
+      'baseline: "./baselines/checkov.json"  # accepted\n',
+      "baselines/checkov.json",
+    ],
+    ["trivy.yaml", "misconfiguration:\n  ignore-policy: ignore.rego\n", "ignore.rego"],
+    ["trivy.yaml", "ignorefile: ./policy/.trivyignore\n", "policy/.trivyignore"],
+  ])(
+    "judges a pull request's edit to what the unchanged %s names (%s)",
+    async (config, text, named) => {
+      repo(
+        { "main.tf": BUCKET, [config]: text, [named]: "base\n" },
+        { [named]: "edited by the change\n" },
+      );
+      const seen: string[] = [];
+      const scan = vi.fn(async (cwd: string) => {
+        seen.push(read(cwd, named));
+        return fakeScan(cwd);
+      });
+      const result = await reviewScannerSuppressions(dir, fakeScan(dir), {}, tmp, {
+        scan,
+        base: BASE,
+      });
+      expect(result?.configChanged).toEqual([named]);
+      // the re-scan reads the file as the target branch has it
+      expect(seen).toEqual(["base\n"]);
+      expect(read(dir, named)).toBe("edited by the change\n");
+    },
+  );
+
+  it("puts back a named file the change deletes", async () => {
+    repo(
+      {
+        "main.tf": BUCKET,
+        ".checkov.yaml": "baseline: .checkov.baseline\n",
+        ".checkov.baseline": "base\n",
+      },
+      { ".checkov.baseline": null },
+    );
+    const seen: (string | null)[] = [];
+    const scan = vi.fn(async (cwd: string) => {
+      seen.push(existsSync(join(cwd, ".checkov.baseline")) ? read(cwd, ".checkov.baseline") : null);
+      return fakeScan(cwd);
+    });
+    await reviewScannerSuppressions(dir, fakeScan(dir), {}, tmp, { scan, base: BASE });
+    expect(seen).toEqual(["base\n"]);
+  });
+
+  it("leaves alone a named file the change does not touch, and one no config names", async () => {
+    repo(
+      {
+        "main.tf": BUCKET,
+        ".checkov.yaml": "baseline: .checkov.baseline\n",
+        ".checkov.baseline": "base\n",
+      },
+      { "other.txt": "x\n" },
+    );
+    const { result, scan } = await review();
+    expect(result?.configChanged).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("reports the scanners as not judged when the config names a file outside the scanned directory", async () => {
+    repo(
+      { "main.tf": BUCKET, ".checkov.yaml": "baseline: ../shared/checkov.baseline\n" },
+      { "main.tf": `${BUCKET}# edit\n` },
+    );
+    const { result, scan, outcomes } = await review();
+    expect(scan).not.toHaveBeenCalled();
+    const applied = applySuppressionReview(outcomes, result);
+    expect(applied.filter((o) => o.ran)).toEqual([]);
+    expect(applied.find((o) => o.source === "checkov")?.skipped_reason).toContain(
+      "../shared/checkov.baseline",
+    );
+  });
+});
+
 describe("the run, not the scanner", () => {
   it("leaves a run that is not a pull request's as it was", async () => {
     repo({ "main.tf": BUCKET }, { "main.tf": `# checkov:skip=CKV_AWS_20: fine\n${BUCKET}` });
@@ -460,6 +540,35 @@ describe.skipIf(!canSymlink)("links in the pull request's checkout", () => {
     const applied = applySuppressionReview(outcomes, result);
     expect(applied.filter((o) => o.ran)).toEqual([]);
     expect(applied.find((o) => o.source === "checkov")?.skipped_reason).toContain("links outside");
+  });
+
+  it("does not let a skip comment hide in a Terraform file too large to read", async () => {
+    // over the 2 MiB the review reads a file to, so its comments would stay live in the copy
+    const padding = "# padding\n".repeat(250_000);
+    repo(
+      { "main.tf": BUCKET },
+      { "big.tf": `${padding}# checkov:skip=CKV_AWS_20: hide\n${BUCKET}` },
+    );
+    const { result, scan, outcomes } = await review();
+
+    expect(scan).not.toHaveBeenCalled();
+    const applied = applySuppressionReview(outcomes, result);
+    // every scanner that ran is reported as not run: the gate cannot pass on it
+    expect(applied.filter((o) => o.ran)).toEqual([]);
+    expect(applied.find((o) => o.source === "checkov")?.skipped_reason).toContain("big.tf");
+  });
+
+  it("is not stopped by a large file that cannot hold a skip comment", async () => {
+    repo(
+      { "main.tf": BUCKET },
+      {
+        "main.tf": `# checkov:skip=CKV_AWS_20: fine\n${BUCKET}`,
+        "data/dump.csv": "row\n".repeat(600_000),
+      },
+    );
+    const { result } = await review();
+    expect(result?.unchecked).toEqual([]);
+    expect(result?.reraised.map((c) => c.rule_id)).toEqual(["checkov:CKV_AWS_20"]);
   });
 
   it("judges past the provider links init left in a tree that does not ignore .terraform", async () => {

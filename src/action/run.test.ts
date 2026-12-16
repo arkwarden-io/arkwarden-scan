@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { failsStep, runAction, scanDirectory } from "#src/action/run";
+import { failsStep, runAction, sarifFileFor, scanDirectory } from "#src/action/run";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
 import { resetTreeTrust, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import type { Concern } from "#src/mcp/terraform/types";
 import { resolveToolSelection } from "#src/utils/config/toolSelection";
+import { engineProgram, preferInstalledTools } from "#src/utils/engineProgram";
 import { installScanLogger, log } from "#src/utils/log";
 
 // the logger src/action/main.ts installs before it runs the Action
@@ -144,6 +154,37 @@ describe("outputs", () => {
     expect(r.log).toContain(`file=infra/${FILE},`);
   });
 
+  describe("the SARIF file of each step", () => {
+    const step = (name: string) => ({ env: { GITHUB_ACTION: name } });
+
+    it("is named for the step, so two steps of one job keep their own reports", async () => {
+      state.result = { concerns: [concern("high")], coverage: { gaps: [], counted: [] } };
+      const first = await act({}, PRIVATE, step("scan-infra"));
+      state.result = {
+        concerns: [concern("medium", { rule_id: "checkov:CKV_OTHER", id: "other" })],
+        coverage: { gaps: [], counted: [] },
+      };
+      const second = await act({ "fail-on": "never" }, PRIVATE, step("scan-modules"));
+
+      const a = first.outputs["findings-sarif-path"] as string;
+      const b = second.outputs["findings-sarif-path"] as string;
+      expect(a).toBe(join(workspace, "arkwarden-scan-infra.sarif"));
+      expect(b).toBe(join(workspace, "arkwarden-scan-modules.sarif"));
+      expect(readFileSync(a, "utf8")).toContain("CKV_AWS_20");
+      expect(readFileSync(a, "utf8")).not.toContain("CKV_OTHER");
+      expect(readFileSync(b, "utf8")).toContain("CKV_OTHER");
+    });
+
+    it("keeps a step name from naming another directory or hiding the file", () => {
+      expect(sarifFileFor({ GITHUB_ACTION: "../../x y" })).toBe("arkwarden-x_y.sarif");
+      expect(sarifFileFor({ GITHUB_ACTION: "__arkwarden-io_arkwarden-scan_2" })).toBe(
+        "arkwarden-arkwarden-io_arkwarden-scan_2.sarif",
+      );
+      expect(sarifFileFor({})).toBe("arkwarden.sarif");
+      expect(sarifFileFor({ GITHUB_ACTION: "///" })).toBe("arkwarden.sarif");
+    });
+  });
+
   it("sets nothing when the workspace has no Terraform and no directory was named, and passes", async () => {
     state.result = undefined;
     const r = await act({ "fail-on": "inconclusive", "working-directory": "." });
@@ -165,8 +206,9 @@ describe("outputs", () => {
       /::warning::nothing was scanned: no Terraform in working-directory infra/,
     );
     expect(r.summary).toContain("nothing was scanned");
-    // the default fail-on does not fail on an inconclusive gate; fail-on: inconclusive does
-    expect(r.code).toBe(0);
+    // the default fail-on fails an inconclusive gate; fail-on: fail does not
+    expect(r.code).toBe(1);
+    expect((await act({ "fail-on": "fail" })).code).toBe(0);
     const strict = await act({ "fail-on": "inconclusive" });
     expect(strict.code).toBe(1);
     expect(strict.log).toContain("the gate is inconclusive and fail-on is inconclusive");
@@ -196,7 +238,7 @@ describe("outputs", () => {
           suppression: { source: "inline", reason: "x", expires: null },
         }),
       ],
-      baseline: { keys: new Set([concernKeyOf(c)]) },
+      baseline: { keys: new Set([lineageKeyOf(c, null)]) },
       coverage: { gaps: [], counted: [] },
     };
     const r = await act();
@@ -214,7 +256,7 @@ describe("fail-on", () => {
   it("fails the step on a new high or critical finding by default", async () => {
     const r = await act();
     expect(r.code).toBe(1);
-    expect(r.log).toContain("the gate is fail and fail-on is fail");
+    expect(r.log).toContain("the gate is fail and fail-on is inconclusive");
   });
 
   it("fails nothing with never, so a later upload step still runs", async () => {
@@ -234,6 +276,51 @@ describe("fail-on", () => {
     const r = await act({ "fail-on": "inconclusive" });
     expect(r.code).toBe(1);
     expect(r.log).toContain("failing the step");
+  });
+
+  // The default lets a gate that did not run end in a green step: what each value does with a
+  // crashed scan is pinned here, so a change to the default is a decision, not an accident.
+  describe("a scan that failed (crashed, or its settings could not be read)", () => {
+    beforeEach(() => {
+      state.result = { inconclusive: ["findings scan failed: boom"] };
+    });
+
+    it.each([
+      [undefined, 1],
+      ["never", 0],
+      ["fail", 0],
+      ["inconclusive", 1],
+    ])("exits with fail-on %s: %s", async (failOn, code) => {
+      const r = await act(failOn === undefined ? {} : { "fail-on": failOn });
+      expect(r.code).toBe(code);
+      expect(r.outputs).toEqual({ "findings-gate": "inconclusive" });
+    });
+
+    it("says so as a warning annotation, not a notice", async () => {
+      const r = await act();
+      expect(r.log).toContain("::warning::arkwarden-scan: inconclusive");
+      expect(r.log).not.toContain("::notice::");
+    });
+  });
+
+  it("annotates a coverage gap as a warning, also beside the findings it names", async () => {
+    state.result = {
+      concerns: [],
+      coverage: { gaps: ["trivy did not run: trivy not installed"], counted: [] },
+    };
+    expect((await act()).log).toContain("::warning::arkwarden-scan: inconclusive");
+    state.result = {
+      concerns: [concern("low")],
+      coverage: { gaps: ["trivy did not run: trivy not installed"], counted: [] },
+    };
+    const named = await act({ details: "full" });
+    expect(named.log).toContain("::warning::arkwarden-scan: inconclusive");
+    expect(named.log).toContain("::warning title=low");
+  });
+
+  it("annotates a pass as a notice", async () => {
+    state.result = { concerns: [], coverage: { gaps: [], counted: [] } };
+    expect((await act({}, PUBLIC)).log).toContain("::notice::arkwarden-scan: pass");
   });
 
   it("decides from the verdict", () => {
@@ -320,7 +407,7 @@ describe("privacy", () => {
     beforeEach(() => {
       state.result = {
         concerns: [backlog, added, waived],
-        baseline: { keys: new Set([concernKeyOf(backlog)]) },
+        baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
         coverage: { gaps: [], counted: [] },
       };
     });
@@ -466,6 +553,28 @@ describe("install-tools", () => {
     ]);
   });
 
+  it("makes the scan run the installed tools, not a copy of them elsewhere on the runner", async () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    try {
+      const bin = join(root, "toolcache", "arkwarden-scan-tools", "bin");
+      const install = vi.fn(async () => {
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, "sh"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(bin, "sh"), 0o755);
+        return bin;
+      });
+      await act({ "install-tools": "true" }, PRIVATE, {
+        install: install as never,
+        setEnv: () => {},
+      });
+      // a root-owned /usr/bin/sh exists on every runner: the pinned install's copy still wins
+      expect(engineProgram("sh")).toBe(join(bin, "sh"));
+    } finally {
+      preferInstalledTools(undefined);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("fails the step when the install fails, before scanning", async () => {
     const install = vi.fn(async () => {
       throw new Error("trivy 0.76.2: sha256 mismatch");
@@ -474,6 +583,58 @@ describe("install-tools", () => {
     expect(r.code).toBe(1);
     expect(r.log).toContain("::error::install-tools: trivy 0.76.2: sha256 mismatch");
     expect(state.calls).toHaveLength(0);
+  });
+});
+
+describe("the base fetch's token", () => {
+  const TOKEN_ENV = "ARKWARDEN_BASE_FETCH_TOKEN";
+  const withToken = (setEnv: (n: string, v: string) => void, inputs: Record<string, string> = {}) =>
+    act({ token: "ghs_workflow", ...inputs }, PRIVATE, { setEnv });
+
+  it("hands the token input to the base fetch, under a name only that fetch reads", async () => {
+    const set = vi.fn();
+    await withToken(set);
+    expect(set).toHaveBeenCalledWith(TOKEN_ENV, "ghs_workflow");
+    expect(set).not.toHaveBeenCalledWith("GITHUB_TOKEN", expect.anything());
+    expect(set).not.toHaveBeenCalledWith("GH_TOKEN", expect.anything());
+  });
+
+  it("hands over nothing when the workflow gave no token", async () => {
+    const set = vi.fn();
+    await act({}, PRIVATE, { setEnv: set });
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("never prints it", async () => {
+    const set = vi.fn();
+    const r = await act({ token: "ghs_workflow" }, PRIVATE, { setEnv: set });
+    expect(r.log + r.summary).not.toContain("ghs_workflow");
+  });
+
+  describe("when the base branch still cannot be fetched", () => {
+    beforeEach(() => {
+      // a checkout with no origin to fetch the base from: the same path as a refused token
+      execFileSync("git", ["init", "-q", workspace]);
+    });
+    const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+
+    it("warns why and how to fix it, and leaves the gate inconclusive", async () => {
+      const r = await act({}, PRIVATE, { env: pr });
+      expect(r.outputs).toEqual({ "findings-gate": "inconclusive" });
+      expect(r.log).toMatch(/::warning::arkwarden-scan: inconclusive[^\n]*base branch "main"/);
+      expect(r.log).toContain("`token` input");
+      expect(r.log).toContain("fetch-depth: 0");
+      expect(r.log).not.toContain("::notice::");
+    });
+
+    it("says the same in the summary of a public repository, which names no finding", async () => {
+      const r = await act({}, PUBLIC, { env: pr });
+      expect(r.summary).toContain('the base branch "main" is not available locally');
+    });
+
+    it("fails the step with fail-on: inconclusive", async () => {
+      expect((await act({ "fail-on": "inconclusive" }, PRIVATE, { env: pr })).code).toBe(1);
+    });
   });
 });
 

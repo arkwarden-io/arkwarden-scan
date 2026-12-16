@@ -17,7 +17,8 @@ import {
   type ScanScanners,
   scanGate,
 } from "#src/mcp/terraform/gateScan";
-import { buildConcern, type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
+import { buildConcern, type Concern } from "#src/mcp/terraform/types";
 import { log } from "#src/utils/cli";
 import { parseToolSelection } from "#src/utils/config/toolSelection";
 
@@ -64,6 +65,7 @@ function fakeScanners(concerns: Concern[], changed: Set<string> | null = null) {
   const runScannersCached = vi.fn(async () => [{ source: "trivy" as const, ran: true, concerns }]);
   return {
     runScannersCached,
+    runScanners: runScannersCached,
     changedTerraformFiles: () => changed,
   } satisfies ScanScanners;
 }
@@ -113,6 +115,30 @@ describe("runGateScan", () => {
 
     expect(gate).toHaveLength(1);
     expect(gate?.[0]?.suppression).toBeDefined();
+  });
+
+  it("keeps a finding in Terraform JSON syntax, as the review does", async () => {
+    const cwd = makeDir({ "main.tf": TF, "extra.tf.json": '{"resource": {}}' });
+    const json = concern("CKV_AWS_18", "extra.tf.json", "critical");
+    const vars = concern("CKV_AWS_18", "prod.auto.tfvars.json", "high");
+
+    const gate = await runGateScan(makeCtx(cwd), fakeScanners([json, vars]));
+
+    expect(gate?.map((c) => c.id).sort()).toEqual([json.id, vars.id].sort());
+  });
+
+  it.each([
+    ["Terraform JSON syntax (CDK for Terraform output)", "cdk.tf.json", '{"resource": {}}'],
+    ["OpenTofu configuration", "main.tofu", TF],
+  ])("scans a checkout whose only configuration is %s", async (_what, name, text) => {
+    const cwd = makeDir({ [name]: text });
+    const found = concern("CKV_AWS_18", name, "critical");
+    const scanners = fakeScanners([found]);
+
+    const gate = await runGateScan(makeCtx(cwd), scanners);
+
+    expect(scanners.runScannersCached).toHaveBeenCalledTimes(1);
+    expect(gate?.map((c) => c.id)).toEqual([found.id]);
   });
 
   it("returns undefined for a checkout with no Terraform, without scanning", async () => {
@@ -189,6 +215,33 @@ describe("scanGate: the baseline", () => {
 
     const result = await scanGate(makeCtx(infra), fakeScanners([c]));
 
-    expect(result?.baseline?.keys).toEqual(new Set([concernKeyOf(c)]));
+    expect(result?.baseline?.keys).toEqual(new Set([lineageKeyOf(c, "aws_s3_bucket.b")]));
+  });
+});
+
+describe("scanGate: Terraform below the walk's depth", () => {
+  const DEEP = "a/b/c/d/e/f/g/h/i/main.tf";
+
+  it("is inconclusive, not a scan of nothing, when the only Terraform lies below the depth limit", async () => {
+    const dir = makeDir({ [DEEP]: TF, "README.md": "docs\n" });
+    const scanners = fakeScanners([]);
+    const result = await scanGate(makeCtx(dir), scanners);
+    expect(result?.inconclusive?.join(" ")).toMatch(
+      /no Terraform was found within 8 directory levels/,
+    );
+    expect(result?.concerns).toBeUndefined();
+    expect(scanners.runScannersCached).not.toHaveBeenCalled();
+  });
+
+  it("still scans nothing, and says so, for a tree with no Terraform at all", async () => {
+    const dir = makeDir({ "README.md": "docs\n", "a/b/notes.txt": "x\n" });
+    expect(await scanGate(makeCtx(dir), fakeScanners([]))).toBeUndefined();
+  });
+
+  it("scans the Terraform it reaches when only some of it lies below the limit (the native pack names that depth as its own gap)", async () => {
+    const dir = makeDir({ "main.tf": TF, [DEEP]: TF });
+    const result = await scanGate(makeCtx(dir), fakeScanners([]));
+    expect(result?.inconclusive).toBeUndefined();
+    expect(result?.concerns).toBeDefined();
   });
 });

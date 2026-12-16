@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_FILE } from "#src/brand";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
+import type { Concern } from "#src/mcp/terraform/types";
 
 // The gate reports talk to Azure DevOps and GitLab over HTTP; here they only have to be called,
 // and to print the way the real ones do: their own logging commands, through the log given.
@@ -153,7 +154,10 @@ describe("exit codes", () => {
     expect(effectiveVerdict("fail", "never")).toBe("pass");
     expect(effectiveVerdict("inconclusive", "inconclusive")).toBe("inconclusive");
     expect(effectiveVerdict("inconclusive", "fail")).toBe("pass");
-    expect(effectiveVerdict(undefined, "inconclusive")).toBe("pass");
+    // a tree that was not scanned has no verdict of its own, and is not clean
+    expect(effectiveVerdict(undefined, "inconclusive")).toBe("inconclusive");
+    expect(effectiveVerdict(undefined, "fail")).toBe("pass");
+    expect(effectiveVerdict(undefined, "never")).toBe("pass");
   });
 
   it("exits 1 on a new high finding, 0 on a medium one", async () => {
@@ -166,8 +170,11 @@ describe("exit codes", () => {
 
   it("does not fail on a high finding the baseline already holds", async () => {
     const c = concern("checkov:CKV_AWS_20", "high");
-    const { concernKeyOf } = await import("#src/mcp/terraform/types");
-    state.result = { ...clean(), concerns: [c], baseline: { keys: new Set([concernKeyOf(c)]) } };
+    state.result = {
+      ...clean(),
+      concerns: [c],
+      baseline: { keys: new Set([lineageKeyOf(c, null)]) },
+    };
     expect(await cli("-q")).toBe(0);
   });
 
@@ -179,16 +186,51 @@ describe("exit codes", () => {
     expect(await cli("-q")).toBe(0);
   });
 
-  it("exits 0 with nothing to scan, and says so", async () => {
+  it("exits 2 with nothing to scan under the default --fail-on, and says so", async () => {
     state.result = undefined;
-    expect(await cli()).toBe(0);
+    expect(await cli()).toBe(2);
     expect(err.join("")).toContain("no Terraform found");
+    expect(err.join("")).toContain("the gate is inconclusive");
+  });
+
+  it("exits 2 with nothing to scan when the directory is not named", async () => {
+    state.result = undefined;
+    expect(await runScanCli({ args: [] }, { scan })).toBe(2);
+  });
+
+  it("follows --fail-on for nothing to scan: fail and never let it through", async () => {
+    state.result = undefined;
+    expect(await cli("--fail-on", "inconclusive")).toBe(2);
+    expect(await cli("--fail-on", "fail")).toBe(0);
+    expect(await cli("--fail-on", "never")).toBe(0);
   });
 
   it("exits 2 when the scan itself failed", async () => {
     state.result = { inconclusive: ["findings scan failed: boom"] };
     expect(await cli("-q")).toBe(2);
     expect(out.join("")).toContain("did not complete");
+  });
+});
+
+describe("--report-to never posts a pass for a tree that was not scanned", () => {
+  beforeEach(() => {
+    state.result = undefined;
+  });
+
+  it("posts inconclusive to GitLab, and exits 2", async () => {
+    expect(await cli("--report-to", "gitlab")).toBe(2);
+    expect(reports.gitlab).toHaveBeenCalledTimes(1);
+    expect(reports.gitlab.mock.calls[0]?.[0]).toMatchObject({ verdict: "inconclusive" });
+  });
+
+  it("posts inconclusive to Azure DevOps, and exits 2", async () => {
+    expect(await cli("--report-to", "azure-devops")).toBe(2);
+    expect(reports.azure.mock.calls[0]?.[0]).toMatchObject({ verdict: "inconclusive" });
+  });
+
+  it("posts a pass only when --fail-on lets it through", async () => {
+    expect(await cli("--report-to", "gitlab", "--fail-on", "fail")).toBe(0);
+    expect(reports.gitlab.mock.calls[0]?.[0]).toMatchObject({ verdict: "pass" });
   });
 });
 
@@ -314,7 +356,7 @@ describe("output", () => {
   it("writes an empty SARIF report when there is nothing to scan", async () => {
     state.result = undefined;
     const file = join(dir, "out.sarif");
-    expect(await cli("--sarif", file)).toBe(0);
+    expect(await cli("--sarif", file, "--fail-on", "fail")).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8")).runs[0].results).toEqual([]);
   });
 
@@ -410,6 +452,24 @@ describe("--write-baseline", () => {
     expect(written.keys).toHaveLength(1);
     expect(written.resolved).toEqual([
       expect.objectContaining({ rule_id: "checkov:CKV_AWS_20", file: "main.tf" }),
+    ]);
+  });
+
+  it("does not accept a finding a waiver hides, so its expiry raises it again", async () => {
+    state.result = {
+      ...clean(),
+      concerns: [
+        concern("checkov:CKV_AWS_18", "high"),
+        concern("checkov:CKV_AWS_20", "high", {
+          suppression: { source: "policy", reason: "legacy", expires: "2099-01-01" },
+        }),
+      ],
+    };
+    expect(await cli("--write-baseline")).toBe(0);
+    const written = JSON.parse(readFileSync(join(dir, BASELINE_FILE), "utf8"));
+    expect(written.keys).toHaveLength(1);
+    expect(Object.values(written.index)).toEqual([
+      expect.objectContaining({ rule_id: "checkov:CKV_AWS_18" }),
     ]);
   });
 
@@ -651,7 +711,7 @@ describe("on a public project: the new findings named, the rest counted", () => 
     state.result = {
       ...clean(["root modules/secret-root was not validated"]),
       concerns: [backlog, added, waived],
-      baseline: { keys: new Set([concernKeyOf(backlog)]) },
+      baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
     };
   });
   const posted = () =>

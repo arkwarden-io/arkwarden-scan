@@ -55,13 +55,18 @@ describe("the .arkwarden.yml scan keys on a trusted tree", () => {
     await gate({});
     expect(seen?.payload).toMatchObject({
       severityThreshold: "medium",
-      iacLanguages: "terraform",
       repeatedLiteralThreshold: 5,
       identifierStyle: "snake_case",
       varFiles: [{ root: "envs/prod", file: "prod.tfvars" }],
     });
     expect(seen?.payload.naming).not.toBeNull();
     expect(trivyRuns(seen)).toBe(false);
+  });
+
+  it("does not read iac_languages, which no scanner of the gate uses", async () => {
+    writeFileSync(join(dir, ".arkwarden.yml"), FULL_CONFIG);
+    await gate({});
+    expect(seen?.payload.iacLanguages).toBeUndefined();
   });
 
   it("lets an explicit flag or input win over the file, and the file over the default", async () => {
@@ -117,7 +122,6 @@ describe("the .arkwarden.yml scan keys on an untrusted tree", () => {
     expect(trivyRuns(seen)).toBe(true);
     expect(seen?.payload).toMatchObject({
       severityThreshold: "low",
-      iacLanguages: undefined,
       repeatedLiteralThreshold: undefined,
       identifierStyle: "off",
       naming: null,

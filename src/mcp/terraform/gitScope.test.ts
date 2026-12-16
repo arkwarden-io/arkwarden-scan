@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   checkOutDetached,
   relativeToPrefix,
+  relativeToScanDir,
   scanPrefix,
   scanPrefixOrNull,
   toPosixRepoPath,
@@ -80,6 +81,21 @@ describe("relativeToPrefix", () => {
   it("normalises separators and a leading ./ before comparing", () => {
     expect(relativeToPrefix("infra\\prod\\main.tf", "infra/prod/")).toBe("main.tf");
     expect(relativeToPrefix("./infra/prod/main.tf", "infra/prod/")).toBe("main.tf");
+  });
+});
+
+describe("relativeToScanDir", () => {
+  it("re-bases a path inside the scan directory, as relativeToPrefix does", () => {
+    expect(relativeToScanDir("infra/prod/main.tf", "infra/prod/")).toBe("main.tf");
+    expect(relativeToScanDir("infra/prod/mod/a.tf", "infra/prod/")).toBe("mod/a.tf");
+    expect(relativeToScanDir("infra/prod/main.tf", "")).toBe("infra/prod/main.tf");
+  });
+
+  it("names a path outside it by its ../ path from the scan directory", () => {
+    expect(relativeToScanDir("modules/sg/main.tf", "envs/prod/")).toBe("../../modules/sg/main.tf");
+    expect(relativeToScanDir("envs/dev/main.tf", "envs/prod/")).toBe("../dev/main.tf");
+    expect(relativeToScanDir("envs/prod-old/main.tf", "envs/prod/")).toBe("../prod-old/main.tf");
+    expect(relativeToScanDir("README.md", "envs/prod/")).toBe("../../README.md");
   });
 });
 

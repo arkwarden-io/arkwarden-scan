@@ -198,15 +198,26 @@ describe("the engine-owned tflint files", () => {
   });
 });
 
-describe("tflint on an untrusted tree with no fenced data dir", () => {
-  it("is not run, since the temp dir is within the agent's reach", async () => {
+describe("tflint on an untrusted tree outside CI", () => {
+  it("runs with an engine-owned config from a private temp directory: nothing else runs beside it", async () => {
     vi.stubEnv("CI", "false");
-    expect(untrustedTflintSetup()).toBeUndefined();
-    const repo = repoWithTflintHcl();
+    rmSync(dataDir.path, { recursive: true, force: true });
+    bootstrap.fn = () => {
+      throw new Error("should not be called");
+    };
+    {
+      using setup = untrustedTflintSetup();
+      expect(setup).toBeDefined();
+      expect(setup?.config.startsWith(tmpdir())).toBe(true);
+      expect(statSync(setup?.pluginDir ?? "").mode & 0o077).toBe(0);
+    }
     markTreeUntrusted("pull request from a fork");
-    const outcome = await scanTflint(repo);
-    expect(tflintScans()).toHaveLength(0);
-    expect(JSON.stringify(outcome)).toContain("not run");
+    const outcome = await scanTflint(repoWithTflintHcl());
+    expect(outcome.ran).toBe(true);
+    const [scan] = tflintScans();
+    expect(scan?.configText).toBeDefined();
+    expect(scan?.configText).not.toMatch(/plugin\s+"/);
+    expect(scan?.pluginEntries).toEqual([]);
   });
 });
 
@@ -243,15 +254,6 @@ describe("tflint on an untrusted tree when the data dir was never bootstrapped",
     expect(tflintScans()).toHaveLength(0);
     expect(outcome.ran).toBe(false);
     expect(JSON.stringify(outcome)).toContain("not run");
-  });
-
-  it("does not bootstrap outside CI", async () => {
-    rmSync(dataDir.path, { recursive: true, force: true });
-    vi.stubEnv("CI", "false");
-    bootstrap.fn = () => {
-      throw new Error("should not be called");
-    };
-    expect(untrustedTflintSetup()).toBeUndefined();
   });
 });
 

@@ -12,7 +12,7 @@ import { resetCheckedOutPrBase } from "#src/utils/config/gateBaseRef";
  * must be the target branch's: a baseline the PR rewrote would shrink the delta it is judged by.
  */
 
-const baseline = (created: string, keys: string[]) => JSON.stringify({ version: 1, created, keys });
+const baseline = (created: string, keys: string[]) => JSON.stringify({ version: 2, created, keys });
 
 let dir: string;
 const git = (...args: string[]) =>

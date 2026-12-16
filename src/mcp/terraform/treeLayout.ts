@@ -38,7 +38,11 @@ export interface VarFileMapping {
 export interface RootLayout {
   /** the root module's directory, relative to the scan directory ("" = itself) */
   dir: string;
-  /** the root's directory and every local module directory it calls, transitively */
+  /**
+   * the root's directory and every local module directory it calls, transitively. A module
+   * outside the scan directory is there too, as the `../` path from it (`../../modules/sg`),
+   * the way a scanner names that module's files.
+   */
   closure: string[];
   /** the variable files Terraform loads by itself, in its load order */
   autoVarFiles: string[];
@@ -54,6 +58,12 @@ export interface TreeLayout {
   tfDirs: string[];
   /** variable files no root could be matched to, and why */
   unmatched: { file: string; reason: string }[];
+  /**
+   * local modules that lie outside the scan directory and hold no Terraform configuration
+   * there, by their `../` path and the directory that calls them. A change to such a module
+   * cannot be attributed to the roots that call it.
+   */
+  unresolvedModules: { dir: string; from: string }[];
 }
 
 const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu"] as const;
@@ -69,6 +79,21 @@ function joinRel(dir: string, rel: string): string | null {
   if (joined === "." || joined === "./") return "";
   if (joined === ".." || joined.startsWith("../")) return null;
   return joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+/**
+ * A local module's directory from the directory that calls it, both relative to the scan
+ * directory. Unlike {@link joinRel} it may climb out of it (`../../modules/sg`): a scanner
+ * follows the source there, and names the module's files that way.
+ */
+function moduleDir(dir: string, source: string): string {
+  const joined = posix.normalize(dir ? `${dir}/${source}` : source);
+  return joined === "." ? "" : joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+/** True when a scan-directory-relative path lies outside the scan directory. */
+export function isOutsideScanDir(path: string): boolean {
+  return path === ".." || path.startsWith("../");
 }
 
 function read(snap: TreeSnapshot, cwd: string, rel: string): string {
@@ -215,10 +240,37 @@ export function treeLayout(
   }
   const tfDirs = [...filesByDir.keys()].sort();
   const facts = new Map(tfDirs.map((d) => [d, dirFacts(snap, cwd, filesByDir.get(d) ?? [])]));
-  const modulesOf = (dir: string): string[] =>
-    (facts.get(dir)?.modules ?? [])
-      .map((source) => joinRel(dir, source))
-      .filter((d): d is string => d !== null && facts.has(d));
+  // a module outside the scan directory is not in the walk: its directory is listed on demand
+  const outsideFacts = new Map<string, { files: string[]; facts: ReturnType<typeof dirFacts> }>();
+  const unresolved = new Map<string, string>();
+  const outsideDir = (dir: string, from: string) => {
+    let hit = outsideFacts.get(dir);
+    if (!hit) {
+      const files = snap
+        .filesIn(join(cwd, dir), CONFIG_SUFFIXES)
+        .map((f) => posix.join(dir, f.split(/[\\/]/).pop() as string));
+      if (files.length === 0) {
+        if (!unresolved.has(dir)) unresolved.set(dir, from);
+        return undefined;
+      }
+      hit = { files, facts: dirFacts(snap, cwd, files) };
+      outsideFacts.set(dir, hit);
+    }
+    return hit;
+  };
+  const filesOf = (dir: string): string[] =>
+    isOutsideScanDir(dir) ? (outsideFacts.get(dir)?.files ?? []) : (filesByDir.get(dir) ?? []);
+  const modulesOf = (dir: string): string[] => {
+    const modules = isOutsideScanDir(dir)
+      ? (outsideFacts.get(dir)?.facts.modules ?? [])
+      : (facts.get(dir)?.modules ?? []);
+    const found: string[] = [];
+    for (const source of modules) {
+      const d = moduleDir(dir, source);
+      if (isOutsideScanDir(d) ? outsideDir(d, dir) : facts.has(d)) found.push(d);
+    }
+    return found;
+  };
 
   const rootDirs = resolveRoots(cwd, snap).map((r) => r.relDir);
   const closures = new Map<string, string[]>();
@@ -295,12 +347,19 @@ export function treeLayout(
       autoVarFiles: autoOrder(auto.get(dir) ?? []),
       varFiles: passed.get(dir) ?? [],
       source: closure
-        .flatMap((d) => filesByDir.get(d) ?? [])
+        .flatMap((d) => filesOf(d))
         .map((f) => read(snap, cwd, f))
         .join("\n"),
     };
   });
-  return { roots, tfDirs, unmatched };
+  return {
+    roots,
+    tfDirs,
+    unmatched,
+    unresolvedModules: [...unresolved]
+      .map(([dir, from]) => ({ dir, from }))
+      .sort((x, y) => compareText(x.dir, y.dir)),
+  };
 }
 
 /** `root=file` lines (the `var_files` setting) as mappings; malformed lines are reported. */
@@ -333,8 +392,9 @@ const SCANNER_SETTINGS =
  * its variable files, or is named in its configuration (a policy read with
  * `file()`, wherever it lives); every directory of a reached root's closure is kept.
  * A changed configuration file no root reaches keeps its own directory, as a
- * whole-tree scan would have scanned it. Null — scan everything — when a
- * scanner or ArkWarden settings file changed.
+ * whole-tree scan would have scanned it. A changed file outside the scan directory
+ * (`../../modules/sg/main.tf`) reaches the roots whose closure holds its directory.
+ * Null — scan everything — when a scanner or ArkWarden settings file changed.
  */
 export function scopeFor(
   layouts: readonly TreeLayout[],
@@ -365,7 +425,8 @@ export function scopeFor(
     }
     if (reached) continue;
     if (isConfig && tfDirs.has(dir)) keep.add(dir);
-    else if (SCANNER_SETTINGS.test(name)) return null;
+    // a settings file outside the scan directory is not one the scanners read
+    else if (!isOutsideScanDir(file) && SCANNER_SETTINGS.test(name)) return null;
   }
   return [...keep].sort();
 }

@@ -45,7 +45,8 @@ import { executesTree } from "#src/mcp/terraform/treeTrust";
  * sandbox for the shell either (see `sandboxMode`), and a developer's own machine runs
  * the command directly.
  *
- * `tools_network: terraform=open` (or `open` for everything) turns it off for the run.
+ * `--tools-network terraform=open` (or `open` for everything) turns it off for a run of the
+ * `arkwarden-scan` command. The Action has no such input: its sandbox is not optional.
  */
 
 let sandboxOn = true;
@@ -95,7 +96,9 @@ function sandboxUnavailableReason(args: readonly string[]): string {
   return (
     `not run: \`terraform ${sub}\` executes provider plugins and module code from the checked-out tree, and this ` +
     "runner cannot sandbox it (it needs `unshare` and `setpriv`, or passwordless `sudo` for them), so it was not run " +
-    "on the host. Set `tools_network: terraform=open` to run it unsandboxed. This is neither a pass nor a failure."
+    "on the host. Run the scan on a Linux runner that provides them (GitHub-hosted `ubuntu-*` runners do); " +
+    "the `arkwarden-scan` command can also run it unsandboxed with `--tools-network terraform=open`. " +
+    "This is neither a pass nor a failure."
   );
 }
 

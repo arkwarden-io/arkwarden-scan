@@ -1,7 +1,7 @@
 # ArkWarden Scan
 
-**Status: pre-release, under construction.** Nothing is published yet, and the
-interfaces below will change before the first release.
+**Status: early releases (0.x).** The package is on npm and each release has a GitHub Release;
+interfaces can still change between minor versions.
 
 ArkWarden Scan is a deterministic, model-free scanner for infrastructure as code.
 It runs the checks a reviewer expects on Terraform (`terraform fmt` and
@@ -13,8 +13,9 @@ and what is not:
 
 - The tools are held: each runs at a pinned version, and each download is checked
   against a sha256 written in this repository. Trivy runs with its checks built into
-  the pinned binary (`--skip-check-update`), so its rules change only when its pin
-  does, not when Aqua publishes a new checks bundle.
+  the pinned binary (`--skip-check-update`, with an empty cache directory made for each
+  scan), so its rules change only when its pin does: not when Aqua publishes a new checks
+  bundle, and not with a bundle an earlier run left in `~/.cache/trivy` on the machine.
 - Providers are not held. With `--trust-tree` (the Action's `trust-tree`), `terraform
   init` resolves the provider versions the code allows to whatever the registry serves
   that day and `terraform validate` runs them, so a tree with a provider range can
@@ -23,7 +24,7 @@ and what is not:
   when there is none. Scan applies no release hold or minimum age to what `init`
   resolves; the sandbox around `init` and `validate` is what contains it.
 
-It will ship as:
+It ships as:
 
 - the npm package `@arkwarden/scan`: the scanning engine as a library, and the
   `arkwarden-scan` command line;
@@ -31,8 +32,9 @@ It will ship as:
 - templates for [Azure Pipelines](docs/azure-devops.md) and [GitLab CI](docs/gitlab.md),
   in [`templates/`](templates/);
 - a Docker image with the `arkwarden-scan` command, Node and the scanners at pinned versions
-  ([`Dockerfile`](Dockerfile)), published from each release as
-  `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats.
+  ([`Dockerfile`](Dockerfile)), which a release publishes as
+  `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats
+  once image publishing is switched on for the repository ([`docs/RELEASING.md`](docs/RELEASING.md)).
 
 ## The command line
 
@@ -58,12 +60,13 @@ everything (a scanner is missing, a root could not be validated) the verdict is
 | --- | --- |
 | 0 | the gate passed (or `--fail-on` let the verdict through) |
 | 1 | the gate failed |
-| 2 | no verdict: bad flags, an unreadable directory or base, or an incomplete scan |
+| 2 | no verdict: bad flags, an unreadable directory or base, no Terraform to scan, or an incomplete scan (`--fail-on fail` lets the last two through) |
 
 Without `--trust-tree` the directory is treated as someone else's code: `terraform
 init` and `validate`, which start the providers the code names, do not run, and
-the tree's own scanner config is not read. `--flavor full` adds TFLint, and
-Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
+the tree's own scanner config is not read: Trivy and Checkov (and TFLint, with
+`--flavor full`) run with config of their own, on a workstation as on a CI runner.
+`--flavor full` adds TFLint, and Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
 posts the verdict to the pipeline and the pull or merge request. On a CI host
 (GitHub Actions, GitLab CI, Azure Pipelines) with a public project, or one whose
 visibility cannot be read (a GitLab `internal` project counts as public), the
@@ -80,7 +83,9 @@ lists every option.
 
 ```yaml
 permissions:
-  contents: read
+  contents: read # the checkout, and the Action's fetch of a pull request's base branch
+  security-events: write # upload-sarif
+  actions: read # upload-sarif, on a private repository
 
 steps:
   - uses: actions/checkout@<sha> # pin a full commit SHA
@@ -91,24 +96,38 @@ steps:
     with:
       working-directory: infra
   - if: always() && steps.scan.outputs.findings-sarif-path != ''
-    uses: github/codeql-action/upload-sarif@<sha> # needs security-events: write
+    uses: github/codeql-action/upload-sarif@<sha>
     with:
       sarif_file: ${{ steps.scan.outputs.findings-sarif-path }}
 ```
 
-The step fails on a new high or critical finding, so the upload step above runs
-under `if: always()`. Set `fail-on: never` to only set the outputs and decide in
-the workflow.
+The step fails on a new high or critical finding, and by default also when the scan
+could not cover everything or the `working-directory` holds no Terraform, so the
+upload step above runs under `if: always()`. Set `fail-on: fail` to fail the step
+only on a finding, or `fail-on: never` to only set the outputs and decide in the
+workflow. GitHub gives a pull request from a fork a read-only token, which
+`upload-sarif` cannot use, so the upload step is for pull requests from the same
+repository and for pushes.
+
+A pull request run judges against the policy on its base branch, so a pull request
+cannot relax the gate that reviews it, and it fetches that branch (one commit) with
+the `token` input. The default, the workflow's `github.token`, is enough on a
+private or internal repository with a shallow checkout and `persist-credentials: false`:
+the token goes to that one `git fetch` as an HTTP header, as `actions/checkout` does, and is
+never written to the git config, the log, a scanner or Terraform. If the base cannot be
+fetched the step warns why and the gate is `inconclusive`; give the token `contents: read`
+or check out with `fetch-depth: 0`.
 
 | Input | Default | What it does |
 | --- | --- | --- |
 | `working-directory` | `.` | the directory to scan, inside the workspace |
 | `flavor` | `default` | `full` adds TFLint, and Betterleaks on a pull request reviewed against its base |
-| `fail-on` | `fail` | `fail` fails the step on a new high or critical finding; `inconclusive` also fails it when the scan did not cover everything or a `working-directory` you named holds no Terraform; `never` only sets the outputs |
+| `fail-on` | `inconclusive` | `fail` fails the step only on a new high or critical finding; `inconclusive` (the default) also fails it when the scan did not cover everything or a `working-directory` you named holds no Terraform; `never` only sets the outputs |
 | `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
 | `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request introduces) |
+| `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch (needs `contents: read`); used for that fetch only |
 
 | Output | Meaning |
 | --- | --- |
@@ -116,7 +135,7 @@ the workflow.
 | `findings-count` | open (unsuppressed) findings |
 | `findings-new-count` | open findings that are new against the baseline or the base |
 | `findings-required-count` | always `0` (there are no required controls) |
-| `findings-sarif-path` | absolute path of `arkwarden.sarif` in the workspace |
+| `findings-sarif-path` | absolute path of the step's report, `arkwarden-<step id>.sarif` in the workspace: one file per step, so two steps of a job keep separate reports. Read it from this output rather than hard-coding the name |
 
 On a public repository, or one whose visibility the event does not state,
 anyone can read the job summary, the annotations and the log. There the summary
@@ -136,16 +155,23 @@ pinned versions and checks each download against a sha256 written in
 tool's version is checked after it is installed. The opt-out expects
 `terraform`, `trivy` and `checkov` (and `tflint` for the full flavor) on `PATH`.
 
+`terraform init` and `validate` run in a sandbox, which needs a Linux runner with `unshare` and
+`setpriv` (or passwordless `sudo` for them); GitHub-hosted `ubuntu-*` runners have both. Where
+the runner cannot give it, they are not run on the host: the verdict is `inconclusive` and the
+reason says so, and the default `fail-on: inconclusive` makes that fail the step (`fail-on: fail` lets it through). The Action has no input to
+run them unsandboxed; the `arkwarden-scan` command does, with `--tools-network terraform=open`.
+
 ## `.arkwarden.yml`
 
 The CLI and the Action read these scan keys from `.arkwarden.yml` (or
 `.arkwarden.yaml` / `.arkwarden.json`) in the scanned directory:
 `severity_threshold`, `tools_enabled` (applied after the flavor),
-`iac_languages`, `repeated_literal_threshold`, `identifier_style`, `naming` and
+`repeated_literal_threshold`, `identifier_style`, `naming` and
 `var_files`. An explicit flag or Action input wins over the file, and the file
 wins over the default. A value that cannot be read makes the verdict
-`inconclusive` rather than being dropped. `scan_scope` is not read: the gate
-always scans the whole tree, and `--base` or `baseline: pull-request` judges
+`inconclusive` rather than being dropped. `scan_scope` and `iac_languages` are not
+read (other ArkWarden tools read them from the same file): the gate always scans the
+whole tree and gates Terraform and OpenTofu, and `--base` or `baseline: pull-request` judges
 only what a change introduces. `tools_network` is a flag only.
 
 Every one of these keys can hide a finding, so the scanned code does not choose

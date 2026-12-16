@@ -151,14 +151,31 @@ describe("TreeSnapshot", () => {
     expect(walkFilesBySuffixDetailed(cwd, ".tf").files.sort()).toEqual(["a.tf", "real.tf"]);
   });
 
-  it("reports a symlinked configuration file, and a tree holding one is never served a cached scan", () => {
+  it("reports a symlinked configuration file, and the cache key follows the link and what it reaches", () => {
     const cwd = tree({ "a.tf": "", "real.tf": "", "other.tf": "" });
     expect(walkFilesBySuffixDetailed(cwd, ".tf").symlinks).toBeUndefined();
     expect(treeHash(cwd, "x")).toBe(treeHash(cwd, "x"));
-    symlinkSync(join(cwd, "real.tf"), join(cwd, "link.tf"));
+    symlinkSync("real.tf", join(cwd, "link.tf"));
     expect(walkFilesBySuffixDetailed(cwd, ".tf").symlinks).toEqual(["link.tf"]);
-    // retargeting the link changes nothing the walk reads, so the key must not repeat at all
-    expect(treeHash(cwd, "x")).not.toBe(treeHash(cwd, "x"));
+    const key = treeHash(cwd, "x");
+    expect(treeHash(cwd, "x")).toBe(key);
+    // retargeting the link changes what the scanners read through it, and the key
+    rmSync(join(cwd, "link.tf"));
+    symlinkSync("other.tf", join(cwd, "link.tf"));
+    expect(treeHash(cwd, "x")).not.toBe(key);
+  });
+
+  it("never serves a cached scan for a tree holding a link to a directory", () => {
+    const outside = tree({ "x.tf": "" });
+    const cwd = tree({ "a.tf": "", "modules/m/main.tf": "", ".terraform/keep/x.tf": "" });
+    expect(treeHash(cwd, "x")).toBe(treeHash(cwd, "x"));
+    for (const target of [outside, join(cwd, "modules"), join(cwd, ".terraform", "keep")]) {
+      symlinkSync(target, join(cwd, "linked"));
+      // what the scanners read through the link is not in the digest (it leads outside the tree, or
+      // into a directory the key leaves out): the key must not repeat at all
+      expect(treeHash(cwd, "x")).not.toBe(treeHash(cwd, "x"));
+      rmSync(join(cwd, "linked"));
+    }
   });
 
   it("lists nothing in a directory that does not exist", () => {
@@ -182,7 +199,7 @@ describe("one snapshot across the scan's readers", () => {
     const cwd = tree(files);
     const { snap, walks, reads, stats, lists } = counting();
 
-    treeHash(cwd, "toolchain", [], snap);
+    treeHash(cwd, "toolchain", snap);
     treeLayout(cwd, [], snap);
     const roots = resolveRoots(cwd, snap);
     for (const root of roots) localModuleClosure(root.absDir, snap);
@@ -202,7 +219,7 @@ describe("one snapshot across the scan's readers", () => {
     const cwd = tree(files);
     const { snap } = counting();
 
-    expect(treeHash(cwd, "toolchain", [], snap)).toBe(treeHash(cwd, "toolchain"));
+    expect(treeHash(cwd, "toolchain", snap)).toBe(treeHash(cwd, "toolchain"));
     expect(treeLayout(cwd, [], snap)).toEqual(treeLayout(cwd, []));
     expect(resolveRoots(cwd, snap)).toEqual(resolveRoots(cwd));
     expect(discoverTerraformRoots(cwd, snap)).toEqual(discoverTerraformRoots(cwd));
@@ -212,16 +229,16 @@ describe("one snapshot across the scan's readers", () => {
   });
 
   it("hashes a file too large to hold by streaming it, to the same digest", () => {
-    const cwd = tree({ "main.tf": "x".repeat(MAX_TF_FILE_BYTES + 10) });
+    const cwd = tree({ "big.json": "x".repeat(MAX_TF_FILE_BYTES + 10) });
     const { snap, reads } = counting();
-    expect(treeHash(cwd, "t", [], snap)).toBe(treeHash(cwd, "t"));
+    expect(treeHash(cwd, "t", snap)).toBe(treeHash(cwd, "t"));
     expect(reads.size).toBe(0);
   });
 
   it("sees an edit in the next snapshot: it holds one scan, not the process", () => {
     const cwd = tree({ "main.tf": "# one\n" });
-    const before = treeHash(cwd, "t", [], new TreeSnapshot());
+    const before = treeHash(cwd, "t", new TreeSnapshot());
     writeFileSync(join(cwd, "main.tf"), "# two\n");
-    expect(treeHash(cwd, "t", [], new TreeSnapshot())).not.toBe(before);
+    expect(treeHash(cwd, "t", new TreeSnapshot())).not.toBe(before);
   });
 });

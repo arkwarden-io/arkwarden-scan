@@ -786,7 +786,10 @@ export function inlineDirectivesOf(content: string, file: string): Suppression[]
  * file, rule, scanner, and the resource it annotates (the enclosing block, or
  * the block header on the next line for the above-the-resource placement). The
  * same directive on the same resource in two trees has the same key, so a
- * review can tell the directives a PR added from the ones it inherited.
+ * review can tell the directives a PR added from the ones it inherited. The
+ * expiry is part of what a waiver says: one the PR edits, to extend it or any
+ * other date, is a different directive and takes effect once merged, not in the
+ * PR's own gate.
  */
 export function inlineDirectiveKey(content: string, directive: Suppression): string {
   const line = directive.line ?? 0;
@@ -805,5 +808,6 @@ export function inlineDirectiveKey(content: string, directive: Suppression): str
     directive.rule.toLowerCase(),
     directive.tool ?? "",
     anchor ?? "",
+    directive.expires ?? "",
   ].join("\u0000");
 }

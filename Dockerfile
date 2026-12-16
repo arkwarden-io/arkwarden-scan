@@ -172,12 +172,15 @@ RUN node --version | grep -qxF "v${NODE_VERSION}" \
 # sandbox refuses to run as root (its seals could be undone from inside), so root would run the
 # providers `terraform init` loads from an untrusted tree with no sandbox at all.
 #
-# What follows: the static scanners and the native rules run as normal. `terraform init` and
-# `validate` on a tree, and the scanners that read the tree's own config, run only where the
-# container lets the user create namespaces itself (the sandbox's unprivileged `unshare` path);
-# elsewhere they are reported as not run, which makes the verdict inconclusive, never a pass. For
-# a full gate of a tree you do not control, use the GitHub Action or the CI templates, which run on
-# a runner user with sudo.
+# What follows. Without `--trust-tree` the tree is someone else's code, here and anywhere: Trivy and
+# Checkov (and TFLint, with `--flavor full`) run with config the engine writes, never the tree's
+# own, and the native rules run; `terraform init` and `validate` do not run, so the verdict is
+# inconclusive, never a pass. With `--trust-tree`, outside CI (a `docker run` on a workstation)
+# they run directly in the container, as the same command does on the host. In CI, where the
+# sandbox must wrap them, they run only where the container lets the user create namespaces
+# itself (the sandbox's unprivileged `unshare` path) and are reported as not run elsewhere, which
+# also makes the verdict inconclusive. For a full gate of a tree you do not control on a CI host,
+# use the GitHub Action or the CI templates, which run on a runner user with sudo.
 #
 # The one thing the engine would otherwise ask sudo for at run time, its fenced data directory
 # (`mkdir`, `chown`, `chmod 700` of /var/lib/arkwarden), is made here, owned by the user.

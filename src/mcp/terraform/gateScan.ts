@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from "node:fs";
 import { posix } from "node:path";
-import { walkTfFiles } from "#src/mcp/modules";
+import { walkFilesBySuffix, walkFilesBySuffixDetailed } from "#src/mcp/modules";
 import { completeRange, fetchCommit, hasCommit, mergeBaseOf } from "#src/mcp/terraform/baseHistory";
 import { loadBaselineForRun, loadResolvedLedger } from "#src/mcp/terraform/baseline";
-import { checkOutDetached, relativeToPrefix, scanPrefix } from "#src/mcp/terraform/gitScope";
+import { checkOutDetached, relativeToScanDir, scanPrefix } from "#src/mcp/terraform/gitScope";
 import { initArtefacts, removeNewInitArtefacts } from "#src/mcp/terraform/initArtefacts";
 import { lineageResolver, repoFileReader } from "#src/mcp/terraform/lineage";
 import type { PlanFile } from "#src/mcp/terraform/plan";
@@ -24,6 +24,7 @@ import {
   changedTerraformFiles,
   initFailures,
   type RunScannersOptions,
+  runScanners,
 } from "#src/mcp/terraform/scanners";
 import { scanAddedSecrets } from "#src/mcp/terraform/secretScan";
 import { run } from "#src/mcp/terraform/subprocess";
@@ -38,7 +39,12 @@ import {
   inlineDirectivesOf,
   type Suppression,
 } from "#src/mcp/terraform/suppressions";
-import { scopeFor, treeLayout } from "#src/mcp/terraform/treeLayout";
+import {
+  isOutsideScanDir,
+  scopeFor,
+  type TreeLayout,
+  treeLayout,
+} from "#src/mcp/terraform/treeLayout";
 import {
   type Concern,
   isReviewedTerraformFile,
@@ -54,13 +60,30 @@ import { resolveToolSelection } from "#src/utils/config/toolSelection";
 import type { PullRequestRunContext } from "#src/utils/github/pullRequestEvent";
 import { resolveModuleCredentialEnv } from "#src/utils/setup/registryAuth";
 
+/** The files that hold Terraform or OpenTofu configuration: HCL in either dialect, and JSON syntax. */
+const CONFIGURATION_SUFFIXES = [".tf", ".tofu", ".tf.json"];
+
+/** The configuration files under `cwd`, so a tree of `.tf.json` (CDK for Terraform output) or
+ *  `.tofu` files only is a tree the gate scans, not "nothing to scan". */
+function configurationFiles(cwd: string): string[] {
+  return walkFilesBySuffix(cwd, CONFIGURATION_SUFFIXES);
+}
+
+/** The HCL files under `cwd`: the ones that carry comments, resource blocks and `moved` blocks. */
+function hclFiles(cwd: string): string[] {
+  return walkFilesBySuffix(cwd, [".tf", ".tofu"]);
+}
+
 /** The scanner entry points a scan runs through; tests pass doubles. */
 export interface ScanScanners {
   runScannersCached: typeof runScannersCached;
+  /** the uncached run: the suppression review's re-scan of its copy of the tree, which must never be
+   *  served a result kept for another tree */
+  runScanners: typeof runScanners;
   changedTerraformFiles: typeof changedTerraformFiles;
 }
 
-const realScanners: ScanScanners = { runScannersCached, changedTerraformFiles };
+const realScanners: ScanScanners = { runScannersCached, runScanners, changedTerraformFiles };
 
 /**
  * What the gate scan reads from the run: its settings, its temporary directory,
@@ -133,14 +156,14 @@ async function gateScanOf(
   scanners: ScanScanners,
 ): Promise<ScannedGate | undefined> {
   const cwd = ctx.payload.cwd ?? process.cwd();
-  if (walkTfFiles(cwd).length === 0) return undefined;
+  if (configurationFiles(cwd).length === 0) return undefined;
   let outcomes: ScannerOutcome[] = [];
   const head = await scanTree(
     ctx,
     cwd,
     diffScope(ctx, cwd, scanners),
     scanners,
-    undefined,
+    reviewedConcern,
     undefined,
     (o) => {
       outcomes = o;
@@ -213,7 +236,7 @@ async function scanTree(
     ? applySuppressionReview(
         scanned,
         await reviewScannerSuppressions(cwd, scanned, options, ctx.tmpdir, {
-          scan: scanners.runScannersCached,
+          scan: scanners.runScanners,
           countsOnly: ctx.countsOnly,
         }),
       )
@@ -243,7 +266,7 @@ async function scanTree(
 function reviewedInlineKeys(base: BaseCheckout): Set<string> {
   const read = repoFileReader(base.cwd);
   const keys = new Set<string>();
-  for (const rel of walkTfFiles(base.cwd)) {
+  for (const rel of hclFiles(base.cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
@@ -255,7 +278,7 @@ function reviewedInlineKeys(base: BaseCheckout): Set<string> {
 function unreviewedInlineDirectives(cwd: string, reviewed: ReadonlySet<string>): string[] {
   const read = repoFileReader(cwd);
   const out: string[] = [];
-  for (const rel of walkTfFiles(cwd)) {
+  for (const rel of hclFiles(cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) {
@@ -305,7 +328,11 @@ async function checkOutBase(
   return { mergeBase, cwd: worktree.cwd, close: worktree.close };
 }
 
-/** Every file the PR changed, relative to `cwd`; null when git cannot say. */
+/**
+ * Every file the PR changed, relative to `cwd`; null when git cannot say. A file outside `cwd`
+ * is `../`-relative (`../../modules/sg/main.tf`): a module the scanned root calls from there is
+ * part of what the review judges.
+ */
 function changedSince(cwd: string, mergeBase: string): string[] | null {
   const diff = run("git", ["diff", "--name-only", "--no-renames", mergeBase, "HEAD"], cwd);
   if (diff.status !== 0) return null;
@@ -314,7 +341,24 @@ function changedSince(cwd: string, mergeBase: string): string[] | null {
     .split("\n")
     .map((f) => f.trim())
     .filter((f) => f !== "")
-    .flatMap((f) => relativeToPrefix(f, prefix) ?? []);
+    .map((f) => relativeToScanDir(f, prefix));
+}
+
+/**
+ * The local modules of `layout` outside the scanned directory that cannot be placed in this
+ * repository: no Terraform configuration there, or a path that leaves the repository (so no diff
+ * can name it). `prefix` is the scanned directory's path from the repository root.
+ */
+function unresolvedModuleDirs(layout: TreeLayout, prefix: string): string[] {
+  const found = new Set(layout.unresolvedModules.map((m) => m.dir));
+  for (const root of layout.roots) {
+    for (const dir of root.closure) {
+      if (!isOutsideScanDir(dir)) continue;
+      const fromRepoRoot = posix.normalize(posix.join(prefix, dir));
+      if (isOutsideScanDir(fromRepoRoot)) found.add(dir);
+    }
+  }
+  return [...found].sort();
 }
 
 /**
@@ -322,12 +366,31 @@ function changedSince(cwd: string, mergeBase: string): string[] | null {
  * changes reach, on either side, with their local modules. A root the PR cannot
  * reach has the same findings on both sides, so scanning it changes no count
  * the review reports or the gate judges — only how long it takes. Undefined
- * (the whole tree) when the change cannot be attributed.
+ * (the whole tree) when the change cannot be attributed. A local module outside the scanned
+ * directory counts as part of the root that calls it; one that cannot be resolved to a directory
+ * of this repository leaves the change unattributable, which is a gap in `gaps`.
  */
-function reviewScope(ctx: GateScanContext, cwd: string, base: BaseCheckout): string[] | undefined {
+function reviewScope(
+  ctx: GateScanContext,
+  cwd: string,
+  base: BaseCheckout,
+  gaps: string[],
+): string[] | undefined {
   const changed = changedSince(cwd, base.mergeBase);
   if (!changed) return undefined;
   const head = treeLayout(cwd, ctx.payload.varFiles);
+  const unresolved = unresolvedModuleDirs(head, scanPrefix(cwd));
+  if (unresolved.length > 0) {
+    const shown = unresolved.slice(0, 5).join(", ");
+    const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : "";
+    log.warning(
+      `» scan delta: ${unresolved.length} local module(s) outside the scanned directory could not be resolved (${shown}${more}) — scanning every root module`,
+    );
+    gaps.push(
+      `the review cannot tell which changes reach the scanned root, because ${unresolved.length} local module(s) it calls from outside the scanned directory could not be resolved (${shown}${more})`,
+    );
+    return undefined;
+  }
   const scope = scopeFor([head, treeLayout(base.cwd, ctx.payload.varFiles)], changed);
   if (!scope) {
     log.info("» scan delta: a scanner setting changed — scanning every root module");
@@ -352,7 +415,7 @@ async function reviewScans(
   scanners: ScanScanners,
 ): Promise<ScannedGate | undefined> {
   const cwd = ctx.payload.cwd ?? process.cwd();
-  if (walkTfFiles(cwd).length === 0) return undefined;
+  if (configurationFiles(cwd).length === 0) return undefined;
   const base = await checkOutBase(cwd, pr, ctx.tmpdir);
   const headReader = repoFileReader(cwd);
   const readHeadFile = (rel: string) => headReader(rel) ?? "";
@@ -362,7 +425,9 @@ async function reviewScans(
   const secretGaps: string[] = [];
   try {
     const changed = diffScope(ctx, cwd, scanners);
-    const scope = base ? reviewScope(ctx, cwd, base) : undefined;
+    // what the review's scope could not attribute, which is a gap too
+    const scopeGaps: string[] = [];
+    const scope = base ? reviewScope(ctx, cwd, base, scopeGaps) : undefined;
     const reviewedInline = base ? reviewedInlineKeys(base) : undefined;
     const started = Date.now();
     const scanBase = async (b: BaseCheckout) =>
@@ -401,6 +466,7 @@ async function reviewScans(
       gaps.push(text);
       counted.push(countedText);
     };
+    for (const text of scopeGaps) gap(text);
     if (reviewedInline) {
       const pending = unreviewedInlineDirectives(cwd, reviewedInline);
       if (pending.length > 0) {
@@ -432,7 +498,9 @@ async function reviewScans(
     // absent from the head they would read as RESOLVED, absent from the base as
     // introduced. Judge the head on its own findings instead, as when there is no
     // base, and say so.
-    if (ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
+    // A directory the base does not have is not a scan that failed: there is nothing in it to
+    // find, no scanner ran there, and every finding of the head is the change's own.
+    if (existsSync(base.cwd) && ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
       log.warning(
         "» scan delta: the same scanners did not run on the base and the head " +
           `(base: [${ranSet(baseOutcomes)}], head: [${ranSet(headOutcomes)}]) — no delta, every finding is judged on the head`,
@@ -505,7 +573,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
   const modules = new Map<string, Map<string, string>>();
   const addresses = new Map<string, Set<string>>();
   const readHead = repoFileReader(cwd);
-  for (const rel of walkTfFiles(cwd)) {
+  for (const rel of hclFiles(cwd)) {
     const src = readHead(rel);
     if (src === null) continue;
     const dir = posix.dirname(rel.replace(/\\/g, "/"));
@@ -518,7 +586,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
   }
   const readBase = repoFileReader(base.cwd);
   const baseAddresses = new Map<string, Set<string>>();
-  for (const rel of walkTfFiles(base.cwd)) {
+  for (const rel of hclFiles(base.cwd)) {
     const src = readBase(rel);
     if (src === null) continue;
     const dir = posix.dirname(rel.replace(/\\/g, "/"));
@@ -537,6 +605,21 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     headAddresses: (dir) => addresses.get(dir) ?? new Set(),
     baseAddresses: (dir) => baseAddresses.get(dir) ?? new Set(),
   });
+}
+
+/**
+ * Why a tree with no Terraform in the walk's reach may still hold some: its walk stops at a depth
+ * limit, and a tree whose only configuration lies below it would otherwise read as "nothing to
+ * scan", a pass by omission. Undefined when the walk saw the whole tree.
+ */
+function unreadTerraform(cwd: string): string | undefined {
+  const walk = walkFilesBySuffixDetailed(cwd, CONFIGURATION_SUFFIXES);
+  if (walk.files.length > 0 || !walk.truncated) return undefined;
+  return (
+    `no Terraform was found within ${walk.truncated.maxDepth} directory levels of the scanned directory, and deeper ` +
+    "directories exist that were not read, so the scan covered nothing; point the scan at the " +
+    "directory that holds the configuration"
+  );
 }
 
 /**
@@ -574,7 +657,15 @@ async function scanGateInner(
     const scanned: ScannedGate | undefined = review
       ? await reviewScans(ctx, review, scanners)
       : await gateScanOf(ctx, scanners);
-    if (!scanned) return undefined;
+    if (!scanned) {
+      // no Terraform in the part of the tree the walk reads is "nothing to scan" only when the
+      // walk read all of it: one that stopped at its depth limit has not looked deeper
+      const unread = unreadTerraform(ctx.payload.cwd ?? process.cwd());
+      if (!unread) return undefined;
+      result.inconclusive = [unread];
+      log.warning(`» findings gate: ${unread}`);
+      return result;
+    }
     const concerns = scanned.head;
     if (scanned.delta) result.delta = scanned.delta;
     // the baseline is part of the verdict, so it is resolved NOW too, from the

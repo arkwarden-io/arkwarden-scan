@@ -7,7 +7,8 @@ import { emptySarif, type GateScan, runFindingsGate, severityBand } from "#src/g
 import { flavorToolSelection, isFlavor } from "#src/gate/flavor";
 import { introducedFindings, renderJson, renderMarkdown, verdictLine } from "#src/gate/report";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
+import type { Concern } from "#src/mcp/terraform/types";
 
 function concern(
   rule: string,
@@ -81,7 +82,7 @@ describe("runFindingsGate", () => {
     const c = concern("checkov:CKV_AWS_20", "high");
     const result: GateScanResult = {
       concerns: [c],
-      baseline: { keys: new Set([concernKeyOf(c)]), note: "from main" },
+      baseline: { keys: new Set([lineageKeyOf(c, null)]), note: "from main" },
       coverage: { gaps: [], counted: [] },
     };
     const judged = (await gate(result)).run;
@@ -199,7 +200,7 @@ describe("renderMarkdown", () => {
     it("names the findings not in the baseline, and counts the backlog, the waivers and the gaps", async () => {
       const { run } = await gate({
         concerns: [backlog, added, waived],
-        baseline: { keys: new Set([concernKeyOf(backlog)]) },
+        baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
         coverage: { gaps, counted: gaps },
       });
       expect(introducedFindings(run).map((c) => c.id)).toEqual([added.id]);
@@ -241,7 +242,7 @@ describe("renderMarkdown", () => {
     it("names nothing without nameIntroduced, and everything with details", async () => {
       const { run } = await gate({
         concerns: [backlog, added, waived],
-        baseline: { keys: new Set([concernKeyOf(backlog)]) },
+        baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
         coverage: { gaps, counted: gaps },
       });
       expect(named(renderMarkdown(run, { details: false }))).toEqual([]);

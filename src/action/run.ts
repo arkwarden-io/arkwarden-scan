@@ -7,7 +7,7 @@
  * read them by name: `findings-count` (open findings), `findings-new-count` (new ones),
  * `findings-required-count` (always 0: this scanner has no required controls),
  * `findings-gate` (`pass` / `fail` / `inconclusive`) and `findings-sarif-path` (an absolute
- * path to `arkwarden.sarif` in the workspace). All are unset when the tree has no Terraform;
+ * path to the step's own `arkwarden-<step>.sarif` in the workspace, see {@link sarifFileFor}). All are unset when the tree has no Terraform;
  * when the scan itself failed only `findings-gate` is set, to `inconclusive`.
  *
  * What the log, the job summary and the annotations may say depends on the repository's
@@ -33,17 +33,21 @@ import { type ActionFailOn, type ActionInputs, readInputs } from "#src/action/in
 import { type FindingDetail, findingDetail } from "#src/action/privacy";
 import { type GuardMode, guardActionStdio } from "#src/action/stdio";
 import { installTools } from "#src/action/tools";
-import { Workflow } from "#src/action/workflow";
-import { SARIF_FILE } from "#src/brand";
+import { type Annotation, Workflow } from "#src/action/workflow";
+import { PRODUCT_SLUG, SARIF_FILE } from "#src/brand";
 import { type FindingsGateRun, type GateScan, runFindingsGate } from "#src/gate/findingsGate";
 import { countBySeverity, introducedFindings, renderMarkdown, verdictLine } from "#src/gate/report";
 import { run as runProcess } from "#src/mcp/terraform/subprocess";
 import { markTreeUntrusted } from "#src/mcp/terraform/treeTrust";
 import { type Concern, SEVERITIES } from "#src/mcp/terraform/types";
 import { neutralizeCapped } from "#src/mcp/untrustedContent";
+import { preferInstalledTools } from "#src/utils/engineProgram";
 import { setLogSink } from "#src/utils/log";
 import { setEnvVar } from "#src/utils/processEnv";
 import { redactSecrets } from "#src/utils/redact";
+
+/** The variable the base fetch reads the Action's `token` input from (`baseRefRead.ts`). */
+const BASE_FETCH_TOKEN_ENV = "ARKWARDEN_BASE_FETCH_TOKEN";
 
 /** At most this many findings become annotations; the SARIF file has the rest. */
 const MAX_ANNOTATIONS = 50;
@@ -70,6 +74,20 @@ export function failsStep(verdict: FindingsGateRun["verdict"], failOn: ActionFai
   if (verdict === undefined || failOn === "never") return false;
   if (verdict === "fail") return true;
   return verdict === "inconclusive" && failOn === "inconclusive";
+}
+
+/**
+ * The SARIF file name for this step. The runner names each step of a job (`GITHUB_ACTION`: its
+ * `id`, else a generated name that is unique within the job), so two steps of one job (two
+ * directories, two flavors) write two files and each step's `findings-sarif-path` points at its
+ * own report. Without the variable the name is plain `arkwarden.sarif`.
+ */
+export function sarifFileFor(env: NodeJS.ProcessEnv): string {
+  const step = (env.GITHUB_ACTION ?? "")
+    .replace(/[^A-Za-z0-9_.-]+/g, "_")
+    .replace(/^[._-]+/, "")
+    .slice(0, 64);
+  return step === "" ? SARIF_FILE : `${PRODUCT_SLUG}-${step}.sarif`;
 }
 
 /** The directory to scan: `working-directory` resolved inside the workspace, or an error. */
@@ -164,6 +182,12 @@ function gateVerdict(run: FindingsGateRun, nothingScannedIsInconclusive: boolean
   return nothingScannedIsInconclusive ? "inconclusive" : undefined;
 }
 
+/** The annotation level for a verdict: a gate that failed is an error, one that did not look a warning. */
+function verdictLevel(verdict: FindingsGateRun["verdict"]): Annotation["level"] {
+  if (verdict === "fail") return "error";
+  return verdict === "inconclusive" ? "warning" : "notice";
+}
+
 function setOutputs(
   wf: Workflow,
   run: FindingsGateRun,
@@ -229,6 +253,8 @@ export async function runAction(deps: ActionDeps): Promise<number> {
         env,
       });
       (deps.setEnv ?? setEnvVar)("PATH", [bin, env.PATH].filter(Boolean).join(delimiter));
+      // the scan runs these, not a copy of the same program the runner image has in /usr/bin
+      preferInstalledTools(bin);
       wf.info(`scanners installed in ${bin}`);
     } catch (error) {
       wf.annotate({ level: "error", message: `install-tools: ${errorMessage(error)}` });
@@ -249,6 +275,11 @@ export async function runAction(deps: ActionDeps): Promise<number> {
       `judging only the findings pull request #${pr.number} introduces against ${pr.baseRef}`,
     );
   }
+
+  // The base fetch's credential. It sits in this process's env under a name only that fetch reads,
+  // and every scanner and Terraform process gets an env without it (names ending in _TOKEN are
+  // stripped), so nothing the scanned tree can run sees it, on any trigger.
+  if (inputs.token) (deps.setEnv ?? setEnvVar)(BASE_FETCH_TOKEN_ENV, inputs.token);
 
   // scanner chatter goes to stderr, where the guard decides what reaches the log
   setLogSink("stderr");
@@ -279,13 +310,14 @@ export async function runAction(deps: ActionDeps): Promise<number> {
 
   let sarifPath: string | undefined;
   if (run.scanned && run.sarif) {
-    sarifPath = join(workspace, SARIF_FILE);
+    const sarifFile = sarifFileFor(env);
+    sarifPath = join(workspace, sarifFile);
     try {
       writeHarnessFile(sarifPath, `${JSON.stringify(run.sarif, null, 2)}\n`, 0o644, workspace);
     } catch (error) {
       wf.annotate({
         level: "error",
-        message: `could not write ${SARIF_FILE}: ${errorMessage(error)}`,
+        message: `could not write ${sarifFile}: ${errorMessage(error)}`,
       });
       return 1;
     }
@@ -317,8 +349,13 @@ export async function runAction(deps: ActionDeps): Promise<number> {
   const introduced = detail === "introduced" ? introducedFindings(run) : [];
   if (details) annotateFindings(wf, run, run.newConcerns, workspace, cwd);
   else if (introduced.length > 0) annotateFindings(wf, run, introduced, workspace, cwd);
-  else if (run.scanned)
-    wf.annotate({ level: run.verdict === "fail" ? "error" : "notice", message: verdictLine(run) });
+  // A gate that did not look is a warning whatever else is annotated: this annotation says the check
+  // did not cover everything, and with fail-on: fail it is all that does (the step stays green).
+  if (run.scanned && (!(details || introduced.length > 0) || run.verdict === "inconclusive")) {
+    // a scan that never started because its settings could not be read says why and how to fix it
+    const why = run.settingsError ? ` — ${run.settingsError}` : "";
+    wf.annotate({ level: verdictLevel(run.verdict), message: `${verdictLine(run)}${why}` });
+  }
 
   const verdict = gateVerdict(run, nothingScanned);
   if (!failsStep(verdict, inputs.failOn)) return 0;

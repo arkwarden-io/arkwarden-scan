@@ -19,7 +19,7 @@ import { gateBase } from "#src/utils/config/gateBaseRef";
 
 const BASE_TF = `resource "aws_s3_bucket" "b" {\n  bucket = "x"\n}\n`;
 const HEAD_TF = `# checkov:skip=CKV_AWS_20:accepted\nresource "aws_s3_bucket" "b" {\n  bucket = "x"\n  acl    = "public-read"\n}\n`;
-const baseline = (created: string, keys: string[]) => JSON.stringify({ version: 1, created, keys });
+const baseline = (created: string, keys: string[]) => JSON.stringify({ version: 2, created, keys });
 
 let dir: string;
 const git = (...args: string[]) =>

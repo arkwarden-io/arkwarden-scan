@@ -7,12 +7,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildSarifReport } from "#src/mcp/terraform/findings";
 import { scanPrefix } from "#src/mcp/terraform/gitScope";
 import {
+  lineageKeyOf,
   lineageResolver,
   repoFileReader,
   resourceAddressResolver,
 } from "#src/mcp/terraform/lineage";
 import { parseTrivyOutput } from "#src/mcp/terraform/scanners";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import type { Concern } from "#src/mcp/terraform/types";
 
 function concern(overrides: Partial<Concern> = {}): Concern {
   return {
@@ -101,7 +102,7 @@ describe("buildSarifReport lineage fingerprints", () => {
   it("marks a result the resolved ledger matches as reintroduced", () => {
     const back = concern({ id: "back" });
     const report = buildSarifReport([back, concern({ id: "new", rule_id: "trivy:OTHER" })], {
-      resolved: new Map([[concernKeyOf(back), "2026-08-01"]]),
+      resolved: new Map([[lineageKeyOf(back, null), "2026-08-01"]]),
     });
     const [first, second] = report.runs?.[0]?.results ?? [];
     expect(first?.properties?.reintroduced).toEqual({ resolved_at: "2026-08-01" });
@@ -326,10 +327,10 @@ describe("buildSarifReport baselineState", () => {
     rule_id: "trivy:AVD-AWS-0090",
     location: { file: "c.tf", line: 9 },
   });
-  const keys = [concernKeyOf(known), concernKeyOf(gone)];
+  const keys = [lineageKeyOf(known, null), lineageKeyOf(gone, null)];
   const index = {
-    [concernKeyOf(known)]: { rule_id: known.rule_id, file: "a.tf" },
-    [concernKeyOf(gone)]: { rule_id: gone.rule_id, file: "c.tf" },
+    [lineageKeyOf(known, null)]: { rule_id: known.rule_id, file: "a.tf" },
+    [lineageKeyOf(gone, null)]: { rule_id: gone.rule_id, file: "c.tf" },
   };
   const baseline = { keys, index };
   const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -368,7 +369,7 @@ describe("buildSarifReport baselineState", () => {
       level: "none",
       baselineState: "absent",
       message: { text: "trivy:AVD-AWS-0090 is no longer reported in c.tf." },
-      partialFingerprints: { "arkwarden/baseline/v1": concernKeyOf(gone) },
+      partialFingerprints: { "arkwarden/baseline/v1": lineageKeyOf(gone, null) },
       locations: [{ physicalLocation: { artifactLocation: { uri: "infra/c.tf" } } }],
     });
     // its rule is listed, so every result's ruleId resolves in the run
@@ -383,7 +384,7 @@ describe("buildSarifReport baselineState", () => {
     expect(a).toMatch(GUID);
     expect(b).toBe(a);
     const other = run0(
-      buildSarifReport([known], { baseline: { keys: [concernKeyOf(known)], index } }),
+      buildSarifReport([known], { baseline: { keys: [lineageKeyOf(known, null)], index } }),
     ).baselineGuid;
     expect(other).toMatch(GUID);
     expect(other).not.toBe(a);
@@ -402,7 +403,7 @@ describe("buildSarifReport baselineState", () => {
   });
 
   it("writes none of it when the index cannot name an absent key", () => {
-    const knownOnly = { [concernKeyOf(known)]: { rule_id: known.rule_id, file: "a.tf" } };
+    const knownOnly = { [lineageKeyOf(known, null)]: { rule_id: known.rule_id, file: "a.tf" } };
     for (const partial of [{ keys }, { keys, index: knownOnly }]) {
       const run = run0(buildSarifReport([known, fresh], { baseline: partial }));
       expect(run.results).toHaveLength(2);
@@ -412,7 +413,9 @@ describe("buildSarifReport baselineState", () => {
   });
 
   it("needs no index when every base key is still reported", () => {
-    const run = run0(buildSarifReport([known], { baseline: { keys: [concernKeyOf(known)] } }));
+    const run = run0(
+      buildSarifReport([known], { baseline: { keys: [lineageKeyOf(known, null)] } }),
+    );
     expect(run.results.map((r) => r.baselineState)).toEqual(["unchanged"]);
     expect(run.baselineGuid).toMatch(GUID);
   });
