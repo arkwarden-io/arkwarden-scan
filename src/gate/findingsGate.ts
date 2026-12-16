@@ -162,7 +162,6 @@ export async function runFindingsGate(
     ...local,
     payload: {
       ...local.payload,
-      iacLanguages: config.iacLanguages,
       repeatedLiteralThreshold: config.repeatedLiteralThreshold,
       identifierStyle: config.identifierStyle,
       naming: config.naming,

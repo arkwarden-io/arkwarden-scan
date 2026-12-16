@@ -3,9 +3,9 @@
  * The findings gate's settings: an explicit flag or Action input, else the repository's
  * `.arkwarden.yml`, else the default.
  *
- * The file keys the gate reads: `severity_threshold`, `tools_enabled`, `iac_languages`,
- * `repeated_literal_threshold`, `identifier_style`, `naming` and `var_files`. `scan_scope` is
- * not read: the gate always scans the whole tree, and a run that should judge only what a change
+ * The file keys the gate reads: `severity_threshold`, `tools_enabled`,
+ * `repeated_literal_threshold`, `identifier_style`, `naming` and `var_files`. `scan_scope` and
+ * `iac_languages` are not read (the gate gates Terraform and OpenTofu, and nothing narrows it): the gate always scans the whole tree, and a run that should judge only what a change
  * introduces reviews it against its base (`--base`, `baseline: pull-request`). `tools_network`
  * is a flag only, never the file's, as a security posture belongs to whoever runs the scan.
  *

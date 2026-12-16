@@ -156,11 +156,12 @@ tool's version is checked after it is installed. The opt-out expects
 The CLI and the Action read these scan keys from `.arkwarden.yml` (or
 `.arkwarden.yaml` / `.arkwarden.json`) in the scanned directory:
 `severity_threshold`, `tools_enabled` (applied after the flavor),
-`iac_languages`, `repeated_literal_threshold`, `identifier_style`, `naming` and
+`repeated_literal_threshold`, `identifier_style`, `naming` and
 `var_files`. An explicit flag or Action input wins over the file, and the file
 wins over the default. A value that cannot be read makes the verdict
-`inconclusive` rather than being dropped. `scan_scope` is not read: the gate
-always scans the whole tree, and `--base` or `baseline: pull-request` judges
+`inconclusive` rather than being dropped. `scan_scope` and `iac_languages` are not
+read (other ArkWarden tools read them from the same file): the gate always scans the
+whole tree and gates Terraform and OpenTofu, and `--base` or `baseline: pull-request` judges
 only what a change introduces. `tools_network` is a flag only.
 
 Every one of these keys can hide a finding, so the scanned code does not choose
