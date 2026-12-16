@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.8](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.7...v0.1.8) (2026-12-16)
+
+
+### Features
+
+* **action:** add a require-sandbox input that refuses commands the runner cannot sandbox, on @arkwarden/sandbox 0.3.6 ([#33](https://github.com/arkwarden-io/arkwarden-scan/issues/33)) ([339a029](https://github.com/arkwarden-io/arkwarden-scan/commit/339a029e70b641c47963b0c4e9e6898d7a1ba70cffdfd33de1cf42c43e6e852a))
+
+
+### Build & Dependencies
+
+* **docker:** pull the base image from AWS's mirror of the Docker official images ([#31](https://github.com/arkwarden-io/arkwarden-scan/issues/31)) ([5980340](https://github.com/arkwarden-io/arkwarden-scan/commit/5980340bfc04ab0450e41426775904750aab6da488402dac67b3ed5cd6d1110b))
+
 ## [0.1.7](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.6...v0.1.7) (2026-12-16)
 
 
