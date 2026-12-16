@@ -12,13 +12,15 @@ follows semver: run a scan, its findings and verdict, SARIF, and the baseline,
 about forty names, each declared there with its docblock. Keep it small: a name
 joins it only for an outside user who runs a scan and uses the result.
 
-Everything else arkwarden-refactor imports is under `@arkwarden/scan/internal/*`:
-`gate`, `baseline`, `sarif`, `remediation`, `types`, `terraform`, `process`,
-`host` and `testing` (test seams: resets of the scanner's process-wide state),
-each a file in `src/internal/`, mapped in `package.json` `exports`. They are
-for ArkWarden's own packages and may change in any release, with no semver
-guarantee; each file's header says so. A name goes there only when
-arkwarden-refactor imports it. `test/exports.test.ts` pins every name of every
+Everything else arkwarden-refactor imports is under the subpaths of
+`@arkwarden/scan`: `gate`, `baseline`, `sarif`, `remediation`, `types`,
+`terraform`, `process`, `host` and `testing` (test seams: resets of the scanner's
+process-wide state), each a file in `src/exports/`, mapped in `package.json`
+`exports`. They follow semver like the main entry: a name leaves one only in a
+major release, and each file's header says so. A name goes there only when
+arkwarden-refactor imports it. `@arkwarden/scan/internal/*` (`src/internal/`) is
+the same set under its former names: deprecated aliases with no guarantee of
+their own, removed once arkwarden-refactor has moved off them; add nothing there. `test/exports.test.ts` pins every name of every
 entry, so a change there is an API change made on purpose. Scan publishes
 findings, the gate and SARIF: no assessment, scorecard or compliance mapping,
 and no small generic helpers.

@@ -4,9 +4,11 @@
  * and read and write the baseline.
  *
  * This entry is the package's public API and follows semver. It is small on
- * purpose: everything else the scanner is made of is under
- * `@arkwarden/scan/internal/*`, which is for ArkWarden's own packages and may
- * change in any release.
+ * purpose: everything else the scanner is made of is under the subpaths
+ * `@arkwarden/scan/gate`, `baseline`, `sarif`, `remediation`, `types`,
+ * `terraform`, `process`, `host` and `testing`, which follow semver too and are
+ * what ArkWarden's own packages build on. `@arkwarden/scan/internal/*` is the
+ * same set under its former names, deprecated and without a guarantee.
  *
  * ```ts
  * import { runFindingsGate, renderMarkdown } from "@arkwarden/scan";
