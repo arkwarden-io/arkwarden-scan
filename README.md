@@ -233,10 +233,14 @@ scanner shares one copy of each with your own code (the logger and the sandbox
 keep process-wide state). npm and pnpm install them with the package; the
 `arkwarden-scan` command needs nothing else.
 
-The subpaths under `@arkwarden/scan/internal/` (`gate`, `baseline`, `sarif`,
-`remediation`, `types`, `terraform`, `process`, `host` and `testing`) are for
-ArkWarden's own packages; they may change in any release, with no semver
-guarantee. Don't build on them.
+Beyond the main entry, the pieces ArkWarden's own packages build on are public
+subpaths that follow semver too: `@arkwarden/scan/gate` (the scan below
+`runFindingsGate`), `/baseline`, `/sarif`, `/remediation`, `/types`,
+`/terraform`, `/process`, `/host` and `/testing` (resets of the scanner's
+process-wide state, for tests only). They are wide and track the scanner closely, so
+prefer the main entry unless you need one of them. The subpaths under
+`@arkwarden/scan/internal/` carry the same names, are deprecated, and have no
+guarantee: use the ones above.
 
 ## Development
 

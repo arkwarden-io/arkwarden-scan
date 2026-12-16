@@ -38,6 +38,51 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./baseline": {
+      "types": "./dist/exports/baseline.d.ts",
+      "import": "./dist/exports/baseline.js",
+      "default": "./dist/exports/baseline.js"
+    },
+    "./gate": {
+      "types": "./dist/exports/gate.d.ts",
+      "import": "./dist/exports/gate.js",
+      "default": "./dist/exports/gate.js"
+    },
+    "./host": {
+      "types": "./dist/exports/host.d.ts",
+      "import": "./dist/exports/host.js",
+      "default": "./dist/exports/host.js"
+    },
+    "./process": {
+      "types": "./dist/exports/process.d.ts",
+      "import": "./dist/exports/process.js",
+      "default": "./dist/exports/process.js"
+    },
+    "./remediation": {
+      "types": "./dist/exports/remediation.d.ts",
+      "import": "./dist/exports/remediation.js",
+      "default": "./dist/exports/remediation.js"
+    },
+    "./sarif": {
+      "types": "./dist/exports/sarif.d.ts",
+      "import": "./dist/exports/sarif.js",
+      "default": "./dist/exports/sarif.js"
+    },
+    "./terraform": {
+      "types": "./dist/exports/terraform.d.ts",
+      "import": "./dist/exports/terraform.js",
+      "default": "./dist/exports/terraform.js"
+    },
+    "./testing": {
+      "types": "./dist/exports/testing.d.ts",
+      "import": "./dist/exports/testing.js",
+      "default": "./dist/exports/testing.js"
+    },
+    "./types": {
+      "types": "./dist/exports/types.d.ts",
+      "import": "./dist/exports/types.js",
+      "default": "./dist/exports/types.js"
+    },
     "./internal/baseline": {
       "types": "./dist/internal/baseline.d.ts",
       "import": "./dist/internal/baseline.js",

@@ -72,10 +72,11 @@ const MAIN = {
   ],
 };
 
-// `@arkwarden/scan/internal/<area>`: what ArkWarden's own packages import that
-// the main entry does not carry. No semver guarantee; nothing here is for an
-// outside user, so every name must be one arkwarden-refactor imports.
-const INTERNAL: Record<string, { values: string[]; types: string[] }> = {
+// `@arkwarden/scan/<area>`: what ArkWarden's own packages import that the main
+// entry does not carry, under semver like the main entry. Every name must be one
+// arkwarden-refactor imports. `@arkwarden/scan/internal/<area>` is a deprecated
+// alias of each, with the same names and no guarantee of its own.
+const SUBPATHS: Record<string, { values: string[]; types: string[] }> = {
   baseline: {
     values: [
       "annotateConcerns",
@@ -1059,15 +1060,21 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
   name: string;
   exports: Record<string, string | { types: string; import: string }>;
 };
-const areas = Object.keys(INTERNAL);
-const internalNames = areas.flatMap((a) => [...INTERNAL[a]!.values, ...INTERNAL[a]!.types]);
+const areas = Object.keys(SUBPATHS);
+const subpathNames = areas.flatMap((a) => [...SUBPATHS[a]!.values, ...SUBPATHS[a]!.types]);
 const mainNames = [...MAIN.values, ...MAIN.types];
 const NO_SEMVER = "for ArkWarden's own packages; may change";
+const UNDER_SEMVER = "under semver";
 
 describe("package exports", () => {
-  it("maps `.` and exactly the pinned internal subpaths", () => {
+  it("maps `.`, exactly the pinned subpaths and their deprecated internal aliases", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
-      [".", "./package.json", ...areas.map((a) => `./internal/${a}`)].sort(),
+      [
+        ".",
+        "./package.json",
+        ...areas.map((a) => `./${a}`),
+        ...areas.map((a) => `./internal/${a}`),
+      ].sort(),
     );
   });
 
@@ -1076,13 +1083,13 @@ describe("package exports", () => {
     expect(mainNames.length).toBeLessThanOrEqual(60);
   });
 
-  it("publishes each name once, on the main entry or one internal subpath", () => {
-    const names = [...mainNames, ...internalNames];
+  it("publishes each name once, on the main entry or one subpath", () => {
+    const names = [...mainNames, ...subpathNames];
     expect(names.filter((name, i) => names.indexOf(name) !== i)).toEqual([]);
   });
 
   it("covers every scanner name arkwarden-refactor imports, or says why not", () => {
-    const published = new Set([...mainNames, ...internalNames]);
+    const published = new Set([...mainNames, ...subpathNames]);
     const scanName = (name: string) => RENAMED[name] ?? name;
     expect(
       REFACTOR_IMPORTS.filter((name) => !published.has(scanName(name)) && !NOT_PUBLISHED[name]),
@@ -1094,15 +1101,27 @@ describe("package exports", () => {
     expect(Object.keys(RENAMED).filter((name) => !REFACTOR_IMPORTS.includes(name))).toEqual([]);
   });
 
-  it("carries nothing under internal that arkwarden-refactor does not import", () => {
+  it("carries nothing on a subpath that arkwarden-refactor does not import", () => {
     const imported = new Set(REFACTOR_IMPORTS.map((name) => RENAMED[name] ?? name));
-    expect(internalNames.filter((name) => !imported.has(name))).toEqual([]);
+    expect(subpathNames.filter((name) => !imported.has(name))).toEqual([]);
   });
 
-  it.each(areas)("marks src/internal/%s.ts as having no semver guarantee", (area) => {
-    const header = readFileSync(join(root, "src", "internal", `${area}.ts`), "utf8").slice(0, 400);
-    expect(header.replace(/\n \* /g, " ")).toContain(NO_SEMVER);
+  it.each(areas)("marks src/exports/%s.ts as under semver", (area) => {
+    const header = readFileSync(join(root, "src", "exports", `${area}.ts`), "utf8").slice(0, 400);
+    expect(header.replace(/\n \* /g, " ")).toContain(UNDER_SEMVER);
   });
+
+  it.each(areas)(
+    "keeps src/internal/%s.ts as a deprecated alias with no semver guarantee",
+    (area) => {
+      const text = readFileSync(join(root, "src", "internal", `${area}.ts`), "utf8");
+      expect(text.slice(0, 400).replace(/\n \* /g, " ")).toContain(NO_SEMVER);
+      expect(text.slice(0, 400).replace(/\n \* /g, " ")).toContain("deprecated alias");
+      expect(text.split("\n").filter((line) => line.startsWith("export"))).toEqual([
+        `export * from "#src/exports/${area}";`,
+      ]);
+    },
+  );
 });
 
 /** The names an `export { ... } from` declaration file declares. */
@@ -1128,7 +1147,11 @@ describe("the built package", () => {
   let logged: string[][] = [];
   let hostKept = false;
   let composedNames: string[] = [];
-  const specifiers = [manifest.name, ...areas.map((a) => `${manifest.name}/internal/${a}`)];
+  const specifiers = [
+    manifest.name,
+    ...areas.map((a) => `${manifest.name}/${a}`),
+    ...areas.map((a) => `${manifest.name}/internal/${a}`),
+  ];
 
   beforeAll(() => {
     pkg = mkdtempSync(join(tmpdir(), "scan-exports-"));
@@ -1231,20 +1254,29 @@ describe("the built package", () => {
     expect(declared.sort()).toEqual([...mainNames].sort());
   });
 
-  it.each(areas)("imports @arkwarden/scan/internal/%s with its pinned values", (area) => {
-    expect(runtime[`${manifest.name}/internal/${area}`]).toEqual(
-      [...INTERNAL[area]!.values].sort(),
-    );
+  it.each(areas)("imports @arkwarden/scan/%s with its pinned values", (area) => {
+    expect(runtime[`${manifest.name}/${area}`]).toEqual([...SUBPATHS[area]!.values].sort());
   });
 
-  // An internal subpath only re-exports; reading the names of its `export { ... }
-  // from` lines catches a type added as well as one dropped.
-  it.each(areas)("declares exactly the pinned names of @arkwarden/scan/internal/%s", (area) => {
-    const entry = manifest.exports[`./internal/${area}`] as { types: string };
+  // A subpath only re-exports; reading the names of its `export { ... } from`
+  // lines catches a type added as well as one dropped.
+  it.each(areas)("declares exactly the pinned names of @arkwarden/scan/%s", (area) => {
+    const entry = manifest.exports[`./${area}`] as { types: string };
     const declarations = join(pkg, entry.types);
     expect(existsSync(declarations)).toBe(true);
     expect(reExported(readFileSync(declarations, "utf8"))).toEqual(
-      [...INTERNAL[area]!.values, ...INTERNAL[area]!.types].sort(),
+      [...SUBPATHS[area]!.values, ...SUBPATHS[area]!.types].sort(),
+    );
+  });
+
+  // The deprecated alias carries the same names, run-time and declared.
+  it.each(areas)("keeps @arkwarden/scan/internal/%s the same as @arkwarden/scan/%s", (area) => {
+    expect(runtime[`${manifest.name}/internal/${area}`]).toEqual(
+      runtime[`${manifest.name}/${area}`],
+    );
+    const entry = manifest.exports[`./internal/${area}`] as { types: string };
+    expect(readFileSync(join(pkg, entry.types), "utf8")).toContain(
+      `export * from "#src/exports/${area}"`,
     );
   });
 });
