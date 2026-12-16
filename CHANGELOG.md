@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.5...v0.1.6) (2026-12-16)
+
+
+### Bug Fixes
+
+* **action:** judge a merge queue run against the group's base commit ([#28](https://github.com/arkwarden-io/arkwarden-scan/issues/28)) ([d26e7ff](https://github.com/arkwarden-io/arkwarden-scan/commit/d26e7ff4d5493ed7e1d84f65cf75ffbd35d89892e6e13e5c8f70e595758c0848))
+* **deps:** take the sandbox audit fixes from @arkwarden/sandbox 0.3.5 ([#26](https://github.com/arkwarden-io/arkwarden-scan/issues/26)) ([d91ae34](https://github.com/arkwarden-io/arkwarden-scan/commit/d91ae34ce6d0445ed2c095ef4d843f3520880b495ccc8df7429267b7d60e30d5))
+
 ## [0.1.5](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.4...v0.1.5) (2026-12-16)
 
 
