@@ -88,6 +88,10 @@ build runs the pull request's own copy of the pipeline file (see
    YAML is ignored for Azure Repos. The policy ties the result to this pull request's own build,
    and a pull request whose build failed cannot complete.
 4. Add the reviewer policies in [Who controls the pipeline](#who-controls-the-pipeline).
+5. Optional: uncomment `ARKWARDEN_REQUIRE_SANDBOX: "true"` in the template to refuse any command
+   the agent cannot sandbox instead of running it unsandboxed with a warning; the verdict is then
+   `inconclusive`. Only `true`, `false`, `1` and `0` are accepted; anything else ends the run with
+   no verdict.
 
 The step maps the job token explicitly, so it is visible in the file:
 

@@ -18,7 +18,11 @@ import { configureShellNetwork, shellNetworkPolicy } from "@arkwarden/sandbox/ne
 import { shellEnv } from "@arkwarden/sandbox/shellEnv";
 import { credentialCover } from "@arkwarden/sandbox/workspaceCredentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createScanSandboxHost, installScanSandbox } from "#src/mcp/sandboxHost";
+import {
+  createScanSandboxHost,
+  installScanSandbox,
+  parseRequireSandbox,
+} from "#src/mcp/sandboxHost";
 import { defaultShellNetworkPolicy } from "#src/mcp/shellNetworkPolicy";
 
 beforeEach(() => {
@@ -106,6 +110,56 @@ describe("createScanSandboxHost", () => {
     const host = createScanSandboxHost();
     setSandboxHost(host);
     expect(getSandboxHost()).toBe(host);
+  });
+});
+
+describe("parseRequireSandbox", () => {
+  it.each([
+    ["true", true],
+    ["1", true],
+    [" TRUE ", true],
+    ["false", false],
+    ["0", false],
+    ["False", false],
+    ["", false],
+    [undefined, false],
+  ])("reads %j as %s", (raw, want) => {
+    expect(parseRequireSandbox(raw, "X")).toBe(want);
+  });
+
+  it.each(["yes", "on", "no", "2", "truee", "tru"])(
+    "refuses %j and names the setting, so a typo never leaves the sandbox optional",
+    (raw) => {
+      expect(() => parseRequireSandbox(raw, "ARKWARDEN_REQUIRE_SANDBOX")).toThrow(
+        /ARKWARDEN_REQUIRE_SANDBOX: ".*" is not true, false, 1 or 0/,
+      );
+    },
+  );
+});
+
+describe("requireSandbox", () => {
+  it("is left off the host unless the run asks, so the package default applies", () => {
+    expect("requireSandbox" in createScanSandboxHost()).toBe(false);
+    expect(createScanSandboxHost({ requireSandbox: false }).requireSandbox).toBe(false);
+  });
+
+  it("reaches the host the sandbox is given, as a boolean", () => {
+    installScanSandbox({ requireSandbox: true });
+    expect(getSandboxHost().requireSandbox).toBe(true);
+  });
+
+  it("can be turned off explicitly", () => {
+    installScanSandbox({ requireSandbox: false });
+    expect(getSandboxHost().requireSandbox).toBe(false);
+  });
+
+  it("leaves the Action's own INPUT_ variables out of a sandboxed command's environment", () => {
+    installScanSandbox();
+    vi.stubEnv("INPUT_FAIL-ON", "fail");
+    vi.stubEnv("INPUT_REQUIRE-SANDBOX", "true");
+    vi.stubEnv("INPUT_FLAVOR", "full");
+    const names = Object.keys(shellEnv("restricted"));
+    expect(names.filter((name) => name.startsWith("INPUT_"))).toEqual([]);
   });
 });
 

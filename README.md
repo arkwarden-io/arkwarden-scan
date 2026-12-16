@@ -137,6 +137,7 @@ introduces are judged.
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
 | `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request, or the merge group, introduces) |
+| `require-sandbox` | `false` | `true` refuses a command the runner cannot sandbox instead of running it unsandboxed, and sandboxes on a CI the sandbox does not recognise; anything but `true` or `false` fails the step |
 | `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch, or of a merge group's base commit (needs `contents: read`); used for that fetch only |
 
 | Output | Meaning |
@@ -170,6 +171,14 @@ tool's version is checked after it is installed. The opt-out expects
 the runner cannot give it, they are not run on the host: the verdict is `inconclusive` and the
 reason says so, and the default `fail-on: inconclusive` makes that fail the step (`fail-on: fail` lets it through). The Action has no input to
 run them unsandboxed; the `arkwarden-scan` command does, with `--tools-network terraform=open`.
+
+The sandbox is applied when the run is recognised as CI (`CI=true`, GitHub Actions, GitLab CI or
+Azure Pipelines); on another CI service, or a self-hosted runner that sets none of those, a command
+runs unsandboxed with a warning. `require-sandbox: true` applies it wherever it can be and refuses
+any command it cannot give one, so such a runner fails closed instead. The `arkwarden-scan` command
+and the GitLab and Azure Pipelines templates take the same switch from the environment variable
+`ARKWARDEN_REQUIRE_SANDBOX` (`true`, `false`, `1` or `0`; anything else ends the run with no
+verdict, exit code 2).
 
 ## `.arkwarden.yml`
 
@@ -225,7 +234,7 @@ one host per process, so bind it once before the first scan: call
 `installScanSandbox()` if nothing else in your process does, or, if you bind a
 host of your own, build it from `createScanSandboxHost(extra)` (your credential
 variables, secret directories, sealed and hidden paths are appended to the
-scanner's) and pass it to `setSandboxHost`. The `arkwarden-scan` command and
+scanner's; `requireSandbox: true` makes the sandbox mandatory) and pass it to `setSandboxHost`. The `arkwarden-scan` command and
 the Action bind it themselves.
 
 `@arkwarden/core` and `@arkwarden/sandbox` are peer dependencies, so the

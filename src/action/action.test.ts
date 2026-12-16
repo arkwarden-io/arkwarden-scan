@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pullRequestOf, readPayload, untrustedReason, visibilityOf } from "#src/action/event";
-import { readInputs } from "#src/action/inputs";
+import { readInputs, readRequireSandbox } from "#src/action/inputs";
 import { findingDetail } from "#src/action/privacy";
 import { guardActionStdio } from "#src/action/stdio";
 import { Workflow } from "#src/action/workflow";
@@ -112,6 +112,29 @@ describe("the inputs", () => {
       token: "ghs_example",
     });
     expect(readInputs({ "INPUT_TRUST-TREE": "off" }).trustTree).toBe("false");
+  });
+
+  it("reads require-sandbox on its own, off unless the workflow turns it on", () => {
+    expect(readRequireSandbox({})).toBe(false);
+    expect(readRequireSandbox({ "INPUT_REQUIRE-SANDBOX": "false" })).toBe(false);
+    expect(readRequireSandbox({ "INPUT_REQUIRE-SANDBOX": " true " })).toBe(true);
+    expect(readRequireSandbox({ "INPUT_REQUIRE-SANDBOX": "1" })).toBe(true);
+    expect(readRequireSandbox({ "INPUT_REQUIRE-SANDBOX": "0" })).toBe(false);
+  });
+
+  it.each(["yes", "on", "maybe", "TRUEE"])(
+    "refuses require-sandbox=%s, so a typo cannot leave the sandbox optional",
+    (value) => {
+      expect(() => readRequireSandbox({ "INPUT_REQUIRE-SANDBOX": value })).toThrow(
+        /input require-sandbox: ".*" is not true, false, 1 or 0/,
+      );
+    },
+  );
+
+  it("declares require-sandbox off by default in action.yml", () => {
+    expect(readFileSync("action.yml", "utf8")).toMatch(
+      /\n {2}require-sandbox:\n[\s\S]*?default: "false"\n/,
+    );
   });
 
   it.each([
@@ -279,6 +302,7 @@ describe("action.yml", () => {
       "trust-tree",
       "details",
       "baseline",
+      "require-sandbox",
       "token",
     ]) {
       expect(yml).toContain(`\n  ${name}:\n`);
