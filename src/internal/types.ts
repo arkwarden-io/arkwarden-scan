@@ -12,9 +12,11 @@
 
 export type { IdentifierStyle } from "#src/mcp/terraform/identifierStyle";
 export {
+  type Autonomy,
   bareRuleOf,
   buildConcern,
   type ConcernGroup,
+  type CoverageGap,
   canonicalTrivyRule,
   concernId,
   cvssScoreForSeverity,

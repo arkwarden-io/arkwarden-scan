@@ -87,3 +87,4 @@ export {
   type SourceFile,
   type TreeTruncation,
 } from "#src/mcp/terraform/tree";
+export type { VarFileMapping } from "#src/mcp/terraform/treeLayout";

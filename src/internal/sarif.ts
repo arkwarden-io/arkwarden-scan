@@ -10,4 +10,5 @@
  * with).
  */
 
+export type { ReintroducedFinding } from "#src/mcp/terraform/lineage";
 export { lineageKeyOf, lineageResolver, repoFileReader } from "#src/mcp/terraform/lineage";

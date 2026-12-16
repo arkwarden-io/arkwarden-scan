@@ -14,6 +14,7 @@
 
 export {
   annotateGroups,
+  type BatchPlan,
   type CostDirection,
   classifyRefusal,
   clusterByLocation,
@@ -21,6 +22,7 @@ export {
   docUrlsForGroup,
   groupConcerns,
   groupConcernsByRule,
+  type LocationCluster,
   type PreventiveControl,
   planBatches,
   preventiveControlFor,

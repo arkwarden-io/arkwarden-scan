@@ -19,7 +19,12 @@
  * - trust: the tree trust, the trigger's trust, whether the run read text a
  *   third party wrote, the toolchain's integrity, and the base the gate
  *   compares with;
- * - the suppressions in the tree and the policy that reviews them;
+ * - the suppressions in the tree, the policy that reviews them and the review
+ *   of what a change suppressed (`reviewScannerSuppressions`,
+ *   `applySuppressionReview`, which reads the base's suppressions from the base ref);
+ * - the run's outsider marker (`markRunStartedByOutsider`): a trigger that is text
+ *   from someone below write access marks the run's state once, here;
+ * - the languages a tree holds and which of them the scanners cover;
  * - Terraform plans, external (CSPM) findings mapped onto the tree, an IaC
  *   inventory, and the provider and module version checks;
  * - the module credentials and the roots whose `init` failed.
@@ -27,6 +32,7 @@
 
 export { REDACTED, redactPlanJson } from "@arkwarden/core/planRedact";
 export {
+  type CloudImportOutcome,
   type CloudRef,
   type ExternalFinding,
   ExternalFindingsFile,
@@ -34,6 +40,7 @@ export {
   indexTfResources,
   MAX_EXTERNAL_FINDINGS,
   mapExternalFindings,
+  matchResource,
   ruleToken,
   type TfResourceEntry,
   type UnmanagedFinding,
@@ -57,13 +64,23 @@ export {
   scanGate,
 } from "#src/mcp/terraform/gateScan";
 export { relativeToPrefix, scanPrefixOrNull, toPosixRepoPath } from "#src/mcp/terraform/gitScope";
-export { findActionTriggers } from "#src/mcp/terraform/governance";
+export { findActionTriggers, isStatefulResourceType } from "#src/mcp/terraform/governance";
 export {
   type IacInventory,
   type InventoryRejectCode,
   parseIacInventory,
 } from "#src/mcp/terraform/iacInventory";
-export { classifyByPath } from "#src/mcp/terraform/iacLanguages";
+export {
+  applyScannerAvailability,
+  checkovFrameworksFor,
+  classifyByPath,
+  detectIacLanguages,
+  type IacLanguage,
+  inLanguageScope,
+  type LanguageScope,
+  languageOfConcern,
+  resolveLanguageScope,
+} from "#src/mcp/terraform/iacLanguages";
 export { scanInterfaceHygiene } from "#src/mcp/terraform/moduleInterfaceRules";
 export {
   hasConvention,
@@ -73,6 +90,7 @@ export {
 export { PROVIDER_SCHEMA_GAP } from "#src/mcp/terraform/nativeRuleScanners";
 export {
   AUTO_MERGED_PROVIDER_UPDATES,
+  bandVerdictReason,
   CI_INIT_UPGRADE,
   COMMITTED_STATE_FILE,
   IDENTIFIER_STYLE,
@@ -102,13 +120,16 @@ export {
   comparePlanStability,
   computeBlastRadius,
   type DestroyClassification,
+  isNoOpPlan,
   isPureMovePlan,
+  movedAddresses,
   type PlanFile,
   type PlanResourceChange,
   type PlanSummary,
   parseTerraformPlanFile,
   parseTerraformPlanJson,
   type RootPlan,
+  resourceTypeOf,
   STATEFUL_RESOURCE_TYPES,
   summaryFromPlanFile,
 } from "#src/mcp/terraform/plan";
@@ -118,15 +139,21 @@ export {
   type ReleasePolicy,
 } from "#src/mcp/terraform/releaseHold";
 export {
+  buildLocalScanContext,
   type LocalScanOptions,
   localScanPayload,
   type ScanContext,
   type ScanPayload,
 } from "#src/mcp/terraform/scanContext";
-export { PLAN_NAMES_UNPLACED_CHECK, unverifiableSources } from "#src/mcp/terraform/scanCoverage";
+export {
+  PLAN_NAMES_UNPLACED_CHECK,
+  PLAN_NAMES_UNPLACED_COUNTED,
+  unverifiableSources,
+} from "#src/mcp/terraform/scanCoverage";
 export { runScannersCached, treeHash } from "#src/mcp/terraform/scannerCache";
 export { parseScannerJson } from "#src/mcp/terraform/scannerJson";
 export {
+  attachSourceSnippets,
   changedTerraformFiles,
   checkArgumentsAgainstSchema,
   collectProviderRequirements,
@@ -136,10 +163,12 @@ export {
   type LocatedResource,
   type ProviderRequirement,
   parseRequiredProviders,
+  type RunScannersOptions,
   runScanners,
   scanFmt,
   scanTflint,
   scanValidate,
+  type UnknownArgument,
 } from "#src/mcp/terraform/scanners";
 export {
   findWorkflowPlanJson,
@@ -147,8 +176,15 @@ export {
   readSuppliedPlan,
 } from "#src/mcp/terraform/suppliedPlan";
 export {
+  applySuppressionReview,
+  RERAISED_LABEL,
+  reviewScannerSuppressions,
+  type SuppressionReview,
+} from "#src/mcp/terraform/suppressionReview";
+export {
   auditNativeSkips,
   collectNativeSkips,
+  inlineAcceptedForRun,
   loadSuppressionPolicy,
   loadSuppressionPolicyForRun,
   type NativeSkip,
@@ -156,10 +192,16 @@ export {
   parseNativeSuppressions,
   resourceAddressAt,
   type Suppression,
+  suppressConcerns,
 } from "#src/mcp/terraform/suppressions";
-export { CANONICAL_CLASSES, dedupeCrossScanner } from "#src/mcp/terraform/taxonomy";
+export {
+  CANONICAL_CLASSES,
+  canonicalClassOf,
+  dedupeCrossScanner,
+} from "#src/mcp/terraform/taxonomy";
 export {
   assertToolchainIntegrity,
+  compromisedRelease,
   probedToolVersions,
 } from "#src/mcp/terraform/toolchainIntegrity";
 export {
@@ -200,14 +242,19 @@ export { normalizeExtends, resolvePresets } from "#src/utils/config/presets";
 export { parseSeverityThreshold, resolveScanConfig } from "#src/utils/config/scanConfig";
 export {
   parseToolSelection,
+  type ResolvedToolSelection,
   resolveToolSelection,
+  scannerToolId,
+  type ToolDirective,
   type ToolSelectionFlags,
 } from "#src/utils/config/toolSelection";
 export {
   isOutsiderSteerableEvent,
+  markRunStartedByOutsider,
   needsPermissionLookup,
   type TriggerText,
   triggererBelowWriteReason,
 } from "#src/utils/config/triggerTrust";
 export type { PullRequestRunContext } from "#src/utils/github/pullRequestEvent";
 export { resolveModuleCredentialEnv } from "#src/utils/setup/registryAuth";
+export type { ToolId } from "#src/utils/setup/toolLicensing";
