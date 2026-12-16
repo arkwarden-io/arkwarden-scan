@@ -4,7 +4,7 @@ import { posix } from "node:path";
 import { walkFilesBySuffix } from "#src/mcp/modules";
 import { completeRange, fetchCommit, hasCommit, mergeBaseOf } from "#src/mcp/terraform/baseHistory";
 import { loadBaselineForRun, loadResolvedLedger } from "#src/mcp/terraform/baseline";
-import { checkOutDetached, relativeToPrefix, scanPrefix } from "#src/mcp/terraform/gitScope";
+import { checkOutDetached, relativeToScanDir, scanPrefix } from "#src/mcp/terraform/gitScope";
 import { initArtefacts, removeNewInitArtefacts } from "#src/mcp/terraform/initArtefacts";
 import { lineageResolver, repoFileReader } from "#src/mcp/terraform/lineage";
 import type { PlanFile } from "#src/mcp/terraform/plan";
@@ -39,7 +39,12 @@ import {
   inlineDirectivesOf,
   type Suppression,
 } from "#src/mcp/terraform/suppressions";
-import { scopeFor, treeLayout } from "#src/mcp/terraform/treeLayout";
+import {
+  isOutsideScanDir,
+  scopeFor,
+  type TreeLayout,
+  treeLayout,
+} from "#src/mcp/terraform/treeLayout";
 import {
   type Concern,
   isReviewedTerraformFile,
@@ -323,7 +328,11 @@ async function checkOutBase(
   return { mergeBase, cwd: worktree.cwd, close: worktree.close };
 }
 
-/** Every file the PR changed, relative to `cwd`; null when git cannot say. */
+/**
+ * Every file the PR changed, relative to `cwd`; null when git cannot say. A file outside `cwd`
+ * is `../`-relative (`../../modules/sg/main.tf`): a module the scanned root calls from there is
+ * part of what the review judges.
+ */
 function changedSince(cwd: string, mergeBase: string): string[] | null {
   const diff = run("git", ["diff", "--name-only", "--no-renames", mergeBase, "HEAD"], cwd);
   if (diff.status !== 0) return null;
@@ -332,7 +341,24 @@ function changedSince(cwd: string, mergeBase: string): string[] | null {
     .split("\n")
     .map((f) => f.trim())
     .filter((f) => f !== "")
-    .flatMap((f) => relativeToPrefix(f, prefix) ?? []);
+    .map((f) => relativeToScanDir(f, prefix));
+}
+
+/**
+ * The local modules of `layout` outside the scanned directory that cannot be placed in this
+ * repository: no Terraform configuration there, or a path that leaves the repository (so no diff
+ * can name it). `prefix` is the scanned directory's path from the repository root.
+ */
+function unresolvedModuleDirs(layout: TreeLayout, prefix: string): string[] {
+  const found = new Set(layout.unresolvedModules.map((m) => m.dir));
+  for (const root of layout.roots) {
+    for (const dir of root.closure) {
+      if (!isOutsideScanDir(dir)) continue;
+      const fromRepoRoot = posix.normalize(posix.join(prefix, dir));
+      if (isOutsideScanDir(fromRepoRoot)) found.add(dir);
+    }
+  }
+  return [...found].sort();
 }
 
 /**
@@ -340,12 +366,31 @@ function changedSince(cwd: string, mergeBase: string): string[] | null {
  * changes reach, on either side, with their local modules. A root the PR cannot
  * reach has the same findings on both sides, so scanning it changes no count
  * the review reports or the gate judges — only how long it takes. Undefined
- * (the whole tree) when the change cannot be attributed.
+ * (the whole tree) when the change cannot be attributed. A local module outside the scanned
+ * directory counts as part of the root that calls it; one that cannot be resolved to a directory
+ * of this repository leaves the change unattributable, which is a gap in `gaps`.
  */
-function reviewScope(ctx: GateScanContext, cwd: string, base: BaseCheckout): string[] | undefined {
+function reviewScope(
+  ctx: GateScanContext,
+  cwd: string,
+  base: BaseCheckout,
+  gaps: string[],
+): string[] | undefined {
   const changed = changedSince(cwd, base.mergeBase);
   if (!changed) return undefined;
   const head = treeLayout(cwd, ctx.payload.varFiles);
+  const unresolved = unresolvedModuleDirs(head, scanPrefix(cwd));
+  if (unresolved.length > 0) {
+    const shown = unresolved.slice(0, 5).join(", ");
+    const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : "";
+    log.warning(
+      `» scan delta: ${unresolved.length} local module(s) outside the scanned directory could not be resolved (${shown}${more}) — scanning every root module`,
+    );
+    gaps.push(
+      `the review cannot tell which changes reach the scanned root, because ${unresolved.length} local module(s) it calls from outside the scanned directory could not be resolved (${shown}${more})`,
+    );
+    return undefined;
+  }
   const scope = scopeFor([head, treeLayout(base.cwd, ctx.payload.varFiles)], changed);
   if (!scope) {
     log.info("» scan delta: a scanner setting changed — scanning every root module");
@@ -380,7 +425,9 @@ async function reviewScans(
   const secretGaps: string[] = [];
   try {
     const changed = diffScope(ctx, cwd, scanners);
-    const scope = base ? reviewScope(ctx, cwd, base) : undefined;
+    // what the review's scope could not attribute, which is a gap too
+    const scopeGaps: string[] = [];
+    const scope = base ? reviewScope(ctx, cwd, base, scopeGaps) : undefined;
     const reviewedInline = base ? reviewedInlineKeys(base) : undefined;
     const started = Date.now();
     const scanBase = async (b: BaseCheckout) =>
@@ -419,6 +466,7 @@ async function reviewScans(
       gaps.push(text);
       counted.push(countedText);
     };
+    for (const text of scopeGaps) gap(text);
     if (reviewedInline) {
       const pending = unreviewedInlineDirectives(cwd, reviewedInline);
       if (pending.length > 0) {

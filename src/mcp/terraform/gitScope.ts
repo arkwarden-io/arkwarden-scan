@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { run, runAsync } from "#src/mcp/terraform/subprocess";
 
 /**
@@ -43,6 +43,17 @@ export function toPosixRepoPath(path: string): string {
 export function relativeToPrefix(repoPath: string, prefix: string): string | null {
   const p = toPosixRepoPath(repoPath);
   return p.startsWith(prefix) ? p.slice(prefix.length) : null;
+}
+
+/**
+ * A repository-root-relative path as the scan directory (`prefix` from
+ * {@link scanPrefix}) names it: re-based onto it when it lies inside, and
+ * `../`-relative from it when it lies outside (`../../modules/sg/main.tf`), the
+ * way a scanner names a file of a local module the scanned root calls.
+ */
+export function relativeToScanDir(repoPath: string, prefix: string): string {
+  const p = toPosixRepoPath(repoPath);
+  return p.startsWith(prefix) ? p.slice(prefix.length) : posix.relative(prefix || ".", p);
 }
 
 /** A detached worktree of `ref`, for the scan directory's own subtree. */

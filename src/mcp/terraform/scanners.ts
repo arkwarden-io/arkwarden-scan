@@ -26,7 +26,7 @@ import {
 import { loadProvidersSchema, unknownArgsForResource } from "#src/mcp/providerSchema";
 import { DEFAULT_SHELL_NETWORK_HOSTS } from "#src/mcp/shellNetworkPolicy";
 import { CHECKOV_SEVERITIES } from "#src/mcp/terraform/checkovSeverities";
-import { relativeToPrefix, scanPrefix } from "#src/mcp/terraform/gitScope";
+import { relativeToScanDir, scanPrefix } from "#src/mcp/terraform/gitScope";
 import {
   maskNonCode,
   matchBraceBody,
@@ -482,6 +482,10 @@ function missingLocalModules(root: ResolvedRoot, snap: TreeSnapshot): Concern[] 
 
 /** aggregate per-root validate outcomes. */
 function validateOutcome(outcomes: ScannerOutcome[]): ScannerOutcome {
+  // a scoped scan can reach no root: nothing was validated, which is not "could not parse"
+  if (outcomes.length === 0) {
+    return skipped("terraform-validate", "no root module in scope, so nothing was validated");
+  }
   const concerns: Concern[] = [];
   let anyRan = false;
   let sawMissing = false;
@@ -2216,14 +2220,15 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
   // GITHUB_WORKSPACE) the two path spaces disagree — e.g. git says
   // `infra/main.tf` while the concern says `main.tf` — and the in-scope check
   // would silently drop every concern. Re-base the diff paths onto `cwd` by
-  // stripping the cwd→root prefix and discarding anything outside it, so both
-  // sides are cwd-relative.
+  // stripping the cwd→root prefix, so both sides are cwd-relative. A file outside
+  // `cwd` stays, `../`-relative: a module the scanned root calls from there is
+  // part of what a diff-scoped scan judges.
   const prefix = scanPrefix(cwd);
   const files: string[] = [];
   for (const raw of diff.stdout.split("\n")) {
-    // null: the changed file lives outside the scanned subdir
-    const f = relativeToPrefix(raw.trim(), prefix);
-    if (!f) continue;
+    const path = raw.trim();
+    if (!path) continue;
+    const f = relativeToScanDir(path, prefix);
     // `isTerraformFile`, not a fourth private copy of the extension list. This
     // set filters which concerns a `scan_scope: "diff"` run keeps, so it must
     // admit exactly what `buildConcernResult` admits: a dialect this misses is
@@ -2388,6 +2393,18 @@ export async function runScanners(
       snap,
     }),
   ];
+  return keepInScope(outcomes, scope);
+}
+
+/**
+ * The outcomes with only the findings in `scope`'s directories (`scopeFor`); all of them when
+ * there is no scope. A local module outside the scanned directory is one of them by its
+ * `../` path (`../../modules/sg`), which is how its findings are named.
+ */
+export function keepInScope(
+  outcomes: ScannerOutcome[],
+  scope: readonly string[] | undefined,
+): ScannerOutcome[] {
   if (!scope) return outcomes;
   const kept = new Set(scope);
   const inScope = (c: Concern) => {

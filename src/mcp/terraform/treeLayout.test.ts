@@ -45,6 +45,53 @@ const ENVS = {
   "config/shared.tfvars": 'cidr = "0.0.0.0/0"\n',
 };
 
+describe("treeLayout: a scan directory below the repository root", () => {
+  const sub = (extra: Record<string, string> = {}) => {
+    const root = tree({
+      "envs/prod/main.tf": ROOT([], CALL("../../modules/sg")),
+      "modules/sg/main.tf": 'module "rules" {\n  source = "./rules"\n}\n',
+      "modules/sg/rules/main.tf": "locals {}\n",
+      "README.md": "docs\n",
+      ...extra,
+    });
+    return join(root, "envs/prod");
+  };
+
+  it("puts a local module outside the scan directory in the root's closure, as the path from it", () => {
+    const layout = treeLayout(sub());
+    expect(layout.roots.map((r) => r.dir)).toEqual([""]);
+    expect(layout.roots[0]?.closure).toEqual(["", "../../modules/sg", "../../modules/sg/rules"]);
+    expect(layout.roots[0]?.source).toContain('module "rules"');
+    expect(layout.unresolvedModules).toEqual([]);
+    // the directories the scan walks are still its own
+    expect(layout.tfDirs).toEqual([""]);
+  });
+
+  it("reaches the root from a changed file in that module, and from none of an unrelated one", () => {
+    const layout = treeLayout(sub());
+    expect(scopeFor([layout], ["../../modules/sg/main.tf"])).toEqual([
+      "",
+      "../../modules/sg",
+      "../../modules/sg/rules",
+    ]);
+    expect(scopeFor([layout], ["../../modules/sg/rules/main.tf"])).toContain("../../modules/sg");
+    expect(scopeFor([layout], ["../../modules/other/main.tf"])).toEqual([]);
+    // a scanner settings file beside the module is not one this scan reads
+    expect(scopeFor([layout], ["../../modules/other/.tflint.hcl"])).toEqual([]);
+    expect(scopeFor([layout], ["README.md"])).toEqual([
+      "",
+      "../../modules/sg",
+      "../../modules/sg/rules",
+    ]);
+  });
+
+  it("reports a local module with no configuration outside the scan directory", () => {
+    const layout = treeLayout(sub({ "envs/prod/more.tf": CALL("../../modules/gone") }));
+    expect(layout.unresolvedModules).toEqual([{ dir: "../../modules/gone", from: "" }]);
+    expect(layout.roots[0]?.closure).toEqual(["", "../../modules/sg", "../../modules/sg/rules"]);
+  });
+});
+
 describe("treeLayout", () => {
   it("finds each root's module closure and the variable files Terraform loads by itself", () => {
     const layout = treeLayout(tree(ENVS));
