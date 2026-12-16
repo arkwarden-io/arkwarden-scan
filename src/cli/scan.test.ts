@@ -153,7 +153,10 @@ describe("exit codes", () => {
     expect(effectiveVerdict("fail", "never")).toBe("pass");
     expect(effectiveVerdict("inconclusive", "inconclusive")).toBe("inconclusive");
     expect(effectiveVerdict("inconclusive", "fail")).toBe("pass");
-    expect(effectiveVerdict(undefined, "inconclusive")).toBe("pass");
+    // a tree that was not scanned has no verdict of its own, and is not clean
+    expect(effectiveVerdict(undefined, "inconclusive")).toBe("inconclusive");
+    expect(effectiveVerdict(undefined, "fail")).toBe("pass");
+    expect(effectiveVerdict(undefined, "never")).toBe("pass");
   });
 
   it("exits 1 on a new high finding, 0 on a medium one", async () => {
@@ -179,16 +182,51 @@ describe("exit codes", () => {
     expect(await cli("-q")).toBe(0);
   });
 
-  it("exits 0 with nothing to scan, and says so", async () => {
+  it("exits 2 with nothing to scan under the default --fail-on, and says so", async () => {
     state.result = undefined;
-    expect(await cli()).toBe(0);
+    expect(await cli()).toBe(2);
     expect(err.join("")).toContain("no Terraform found");
+    expect(err.join("")).toContain("the gate is inconclusive");
+  });
+
+  it("exits 2 with nothing to scan when the directory is not named", async () => {
+    state.result = undefined;
+    expect(await runScanCli({ args: [] }, { scan })).toBe(2);
+  });
+
+  it("follows --fail-on for nothing to scan: fail and never let it through", async () => {
+    state.result = undefined;
+    expect(await cli("--fail-on", "inconclusive")).toBe(2);
+    expect(await cli("--fail-on", "fail")).toBe(0);
+    expect(await cli("--fail-on", "never")).toBe(0);
   });
 
   it("exits 2 when the scan itself failed", async () => {
     state.result = { inconclusive: ["findings scan failed: boom"] };
     expect(await cli("-q")).toBe(2);
     expect(out.join("")).toContain("did not complete");
+  });
+});
+
+describe("--report-to never posts a pass for a tree that was not scanned", () => {
+  beforeEach(() => {
+    state.result = undefined;
+  });
+
+  it("posts inconclusive to GitLab, and exits 2", async () => {
+    expect(await cli("--report-to", "gitlab")).toBe(2);
+    expect(reports.gitlab).toHaveBeenCalledTimes(1);
+    expect(reports.gitlab.mock.calls[0]?.[0]).toMatchObject({ verdict: "inconclusive" });
+  });
+
+  it("posts inconclusive to Azure DevOps, and exits 2", async () => {
+    expect(await cli("--report-to", "azure-devops")).toBe(2);
+    expect(reports.azure.mock.calls[0]?.[0]).toMatchObject({ verdict: "inconclusive" });
+  });
+
+  it("posts a pass only when --fail-on lets it through", async () => {
+    expect(await cli("--report-to", "gitlab", "--fail-on", "fail")).toBe(0);
+    expect(reports.gitlab.mock.calls[0]?.[0]).toMatchObject({ verdict: "pass" });
   });
 });
 
@@ -314,7 +352,7 @@ describe("output", () => {
   it("writes an empty SARIF report when there is nothing to scan", async () => {
     state.result = undefined;
     const file = join(dir, "out.sarif");
-    expect(await cli("--sarif", file)).toBe(0);
+    expect(await cli("--sarif", file, "--fail-on", "fail")).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8")).runs[0].results).toEqual([]);
   });
 
