@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, posix, sep } from "node:path";
 import { walkTfFiles } from "#src/mcp/modules";
 import { runScanners } from "#src/mcp/terraform/scanners";
 import { run } from "#src/mcp/terraform/subprocess";
@@ -397,8 +397,46 @@ function baseConfigPaths(cwd: string, base: GateBase): Set<string> | "unavailabl
   }
 }
 
-function changedConfig(cwd: string, base: GateBase, files: readonly string[]): ConfigChange[] {
+/**
+ * The keys of a scanner config that name another file whose content silences findings: Checkov's
+ * `baseline`, Trivy's `ignore-policy` (a Rego file) and `ignorefile`. Read line by line, more
+ * widely than a YAML parser would, so a nested or quoted key is found too.
+ */
+const CONFIG_REFERENCE =
+  /^[ \t]*(?:baseline|ignore-policy|ignorefile|ignore-file)[ \t]*:[ \t]*["']?([^"'#\r\n]*?)["']?[ \t]*(?:#.*)?$/gim;
+
+/**
+ * The files the config `file` (read from the target branch) names, relative to the scanned
+ * directory: against the config's own directory and against the root, as the scanner may resolve
+ * either. A name that leaves the scanned directory cannot be put in the review's copy, so it is
+ * `unreachable`.
+ */
+function referencedFiles(file: string, text: string): { paths: string[]; unreachable: string[] } {
+  const dir = posix.dirname(file) === "." ? "" : posix.dirname(file);
+  const paths = new Set<string>();
+  const unreachable = new Set<string>();
+  for (const m of text.matchAll(CONFIG_REFERENCE)) {
+    const named = (m[1] ?? "").trim();
+    if (named === "") continue;
+    for (const candidate of new Set([posix.join(dir, named), posix.normalize(named)])) {
+      if (posix.isAbsolute(named) || /^[a-z]:[\\/]/i.test(named) || candidate.startsWith("..")) {
+        unreachable.add(named);
+      } else {
+        paths.add(candidate);
+      }
+    }
+  }
+  return { paths: [...paths], unreachable: [...unreachable] };
+}
+
+function changedConfig(
+  cwd: string,
+  base: GateBase,
+  files: readonly string[],
+): { changes: ConfigChange[]; unreachable: string[] } {
   const out: ConfigChange[] = [];
+  const unreachable: string[] = [];
+  const named = new Set<string>();
   const onBaseList = baseConfigPaths(cwd, base);
   for (const file of configPaths(files)) {
     const st = lstatOrNull(join(cwd, file));
@@ -415,8 +453,26 @@ function changedConfig(cwd: string, base: GateBase, files: readonly string[]): C
       continue;
     }
     if (head !== onBase) out.push({ file, base: onBase });
+    // the target branch's config applies, and a file it names is read as the change leaves it
+    if (typeof onBase === "string") {
+      const refs = referencedFiles(file, onBase);
+      for (const path of refs.paths) named.add(path);
+      unreachable.push(...refs.unreachable);
+    }
   }
-  return out;
+  const listed = new Set(out.map((c) => c.file));
+  for (const file of [...named].sort()) {
+    if (listed.has(file)) continue;
+    const st = lstatOrNull(join(cwd, file));
+    const head = st?.isFile() ? (readRegular(join(cwd, file)) ?? undefined) : st ? undefined : null;
+    const onBase = baseFile(cwd, base, file);
+    if (onBase === "unavailable") {
+      if (head !== null) out.push({ file, base: null });
+    } else if (head !== onBase) {
+      out.push({ file, base: onBase });
+    }
+  }
+  return { changes: out, unreachable: [...new Set(unreachable)].sort() };
 }
 
 export interface SuppressionReview {
@@ -471,7 +527,7 @@ export async function reviewScannerSuppressions(
   const configApplies = untrustedTreeReason() === undefined;
   const files = candidateFiles(cwd);
   const { skips, outside, unread } = unreviewedSkips(cwd, base, files);
-  const config = changedConfig(cwd, base, files);
+  const { changes: config, unreachable } = changedConfig(cwd, base, files);
   const review: SuppressionReview = {
     reraised: [],
     addedSkips: skips.flatMap((s) => s.sites),
@@ -488,7 +544,7 @@ export async function reviewScannerSuppressions(
     );
   }
   const ran = outcomes.filter((o) => o.ran && SUPPRESSING_SOURCES.has(o.source));
-  if (outside.length > 0 || unread.length > 0) {
+  if (outside.length > 0 || unread.length > 0 || (configApplies && unreachable.length > 0)) {
     // what the review cannot read it cannot judge, and a scanner may honour a skip comment in it
     const reason = [
       outside.length > 0
@@ -496,6 +552,9 @@ export async function reviewScannerSuppressions(
         : "",
       unread.length > 0
         ? `${unread.slice(0, 3).join(", ")} is too large or cannot be read, so the skip comments in it cannot be judged`
+        : "",
+      configApplies && unreachable.length > 0
+        ? `scanner config names ${unreachable.slice(0, 3).join(", ")}, outside the scanned directory, so what it silences cannot be judged`
         : "",
     ]
       .filter(Boolean)
