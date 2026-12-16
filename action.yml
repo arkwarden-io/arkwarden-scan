@@ -91,7 +91,8 @@ outputs:
       no Terraform to scan.
   findings-sarif-path:
     description: >-
-      Absolute path to the SARIF 2.1.0 report (arkwarden.sarif in the workspace), for
+      Absolute path to the SARIF 2.1.0 report (arkwarden-<step id>.sarif in the workspace, one file
+      per step, so two steps of a job do not overwrite each other), for
       github/codeql-action/upload-sarif or actions/upload-artifact. Unset when nothing was scanned
       or the scan failed.
 

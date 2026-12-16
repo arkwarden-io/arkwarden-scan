@@ -7,7 +7,7 @@
  * read them by name: `findings-count` (open findings), `findings-new-count` (new ones),
  * `findings-required-count` (always 0: this scanner has no required controls),
  * `findings-gate` (`pass` / `fail` / `inconclusive`) and `findings-sarif-path` (an absolute
- * path to `arkwarden.sarif` in the workspace). All are unset when the tree has no Terraform;
+ * path to the step's own `arkwarden-<step>.sarif` in the workspace, see {@link sarifFileFor}). All are unset when the tree has no Terraform;
  * when the scan itself failed only `findings-gate` is set, to `inconclusive`.
  *
  * What the log, the job summary and the annotations may say depends on the repository's
@@ -34,7 +34,7 @@ import { type FindingDetail, findingDetail } from "#src/action/privacy";
 import { type GuardMode, guardActionStdio } from "#src/action/stdio";
 import { installTools } from "#src/action/tools";
 import { type Annotation, Workflow } from "#src/action/workflow";
-import { SARIF_FILE } from "#src/brand";
+import { PRODUCT_SLUG, SARIF_FILE } from "#src/brand";
 import { type FindingsGateRun, type GateScan, runFindingsGate } from "#src/gate/findingsGate";
 import { countBySeverity, introducedFindings, renderMarkdown, verdictLine } from "#src/gate/report";
 import { run as runProcess } from "#src/mcp/terraform/subprocess";
@@ -73,6 +73,20 @@ export function failsStep(verdict: FindingsGateRun["verdict"], failOn: ActionFai
   if (verdict === undefined || failOn === "never") return false;
   if (verdict === "fail") return true;
   return verdict === "inconclusive" && failOn === "inconclusive";
+}
+
+/**
+ * The SARIF file name for this step. The runner names each step of a job (`GITHUB_ACTION`: its
+ * `id`, else a generated name that is unique within the job), so two steps of one job (two
+ * directories, two flavors) write two files and each step's `findings-sarif-path` points at its
+ * own report. Without the variable the name is plain `arkwarden.sarif`.
+ */
+export function sarifFileFor(env: NodeJS.ProcessEnv): string {
+  const step = (env.GITHUB_ACTION ?? "")
+    .replace(/[^A-Za-z0-9_.-]+/g, "_")
+    .replace(/^[._-]+/, "")
+    .slice(0, 64);
+  return step === "" ? SARIF_FILE : `${PRODUCT_SLUG}-${step}.sarif`;
 }
 
 /** The directory to scan: `working-directory` resolved inside the workspace, or an error. */
@@ -293,13 +307,14 @@ export async function runAction(deps: ActionDeps): Promise<number> {
 
   let sarifPath: string | undefined;
   if (run.scanned && run.sarif) {
-    sarifPath = join(workspace, SARIF_FILE);
+    const sarifFile = sarifFileFor(env);
+    sarifPath = join(workspace, sarifFile);
     try {
       writeHarnessFile(sarifPath, `${JSON.stringify(run.sarif, null, 2)}\n`, 0o644, workspace);
     } catch (error) {
       wf.annotate({
         level: "error",
-        message: `could not write ${SARIF_FILE}: ${errorMessage(error)}`,
+        message: `could not write ${sarifFile}: ${errorMessage(error)}`,
       });
       return 1;
     }

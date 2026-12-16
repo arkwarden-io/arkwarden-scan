@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { failsStep, runAction, scanDirectory } from "#src/action/run";
+import { failsStep, runAction, sarifFileFor, scanDirectory } from "#src/action/run";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
 import { resetTreeTrust, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
@@ -142,6 +142,37 @@ describe("outputs", () => {
     const uri = sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri;
     expect(uri).toBe(`infra/${FILE}`);
     expect(r.log).toContain(`file=infra/${FILE},`);
+  });
+
+  describe("the SARIF file of each step", () => {
+    const step = (name: string) => ({ env: { GITHUB_ACTION: name } });
+
+    it("is named for the step, so two steps of one job keep their own reports", async () => {
+      state.result = { concerns: [concern("high")], coverage: { gaps: [], counted: [] } };
+      const first = await act({}, PRIVATE, step("scan-infra"));
+      state.result = {
+        concerns: [concern("medium", { rule_id: "checkov:CKV_OTHER", id: "other" })],
+        coverage: { gaps: [], counted: [] },
+      };
+      const second = await act({ "fail-on": "never" }, PRIVATE, step("scan-modules"));
+
+      const a = first.outputs["findings-sarif-path"] as string;
+      const b = second.outputs["findings-sarif-path"] as string;
+      expect(a).toBe(join(workspace, "arkwarden-scan-infra.sarif"));
+      expect(b).toBe(join(workspace, "arkwarden-scan-modules.sarif"));
+      expect(readFileSync(a, "utf8")).toContain("CKV_AWS_20");
+      expect(readFileSync(a, "utf8")).not.toContain("CKV_OTHER");
+      expect(readFileSync(b, "utf8")).toContain("CKV_OTHER");
+    });
+
+    it("keeps a step name from naming another directory or hiding the file", () => {
+      expect(sarifFileFor({ GITHUB_ACTION: "../../x y" })).toBe("arkwarden-x_y.sarif");
+      expect(sarifFileFor({ GITHUB_ACTION: "__arkwarden-io_arkwarden-scan_2" })).toBe(
+        "arkwarden-arkwarden-io_arkwarden-scan_2.sarif",
+      );
+      expect(sarifFileFor({})).toBe("arkwarden.sarif");
+      expect(sarifFileFor({ GITHUB_ACTION: "///" })).toBe("arkwarden.sarif");
+    });
   });
 
   it("sets nothing when the workspace has no Terraform and no directory was named, and passes", async () => {
