@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { failsStep, runAction, sarifFileFor, scanDirectory } from "#src/action/run";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
 import { resetTreeTrust, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import type { Concern } from "#src/mcp/terraform/types";
 import { resolveToolSelection } from "#src/utils/config/toolSelection";
 import { installScanLogger, log } from "#src/utils/log";
 
@@ -227,7 +228,7 @@ describe("outputs", () => {
           suppression: { source: "inline", reason: "x", expires: null },
         }),
       ],
-      baseline: { keys: new Set([concernKeyOf(c)]) },
+      baseline: { keys: new Set([lineageKeyOf(c, null)]) },
       coverage: { gaps: [], counted: [] },
     };
     const r = await act();
@@ -396,7 +397,7 @@ describe("privacy", () => {
     beforeEach(() => {
       state.result = {
         concerns: [backlog, added, waived],
-        baseline: { keys: new Set([concernKeyOf(backlog)]) },
+        baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
         coverage: { gaps: [], counted: [] },
       };
     });

@@ -31,7 +31,7 @@ afterEach(() => {
 
 describe("loadBaseline", () => {
   it("reads the key set from a well-formed baseline", () => {
-    const dir = tempRepo(JSON.stringify({ version: 1, created: "2026-01-01", keys: ["a", "b"] }));
+    const dir = tempRepo(JSON.stringify({ version: 2, created: "2026-01-01", keys: ["a", "b"] }));
     expect(loadBaseline(dir)).toEqual(new Set(["a", "b"]));
   });
 
@@ -44,7 +44,7 @@ describe("loadBaseline", () => {
   });
 
   it("returns null when `keys` is not an array (old/hand-edited file)", () => {
-    expect(loadBaseline(tempRepo(JSON.stringify({ version: 1, keys: "nope" })))).toBeNull();
+    expect(loadBaseline(tempRepo(JSON.stringify({ version: 2, keys: "nope" })))).toBeNull();
   });
 });
 
@@ -52,7 +52,7 @@ describe("loadBaselineWithMeta", () => {
   it("returns the keys plus the created date used in the report label", () => {
     const dir = tempRepo(
       JSON.stringify({
-        version: 1,
+        version: 2,
         created: "2026-06-16",
         keys: ["x", "y", "x"],
       }),
@@ -64,12 +64,12 @@ describe("loadBaselineWithMeta", () => {
   });
 
   it("reports created:null when the field is absent or not a string", () => {
-    expect(loadBaselineWithMeta(tempRepo(JSON.stringify({ version: 1, keys: ["x"] })))).toEqual({
+    expect(loadBaselineWithMeta(tempRepo(JSON.stringify({ version: 2, keys: ["x"] })))).toEqual({
       keys: new Set(["x"]),
       created: null,
     });
     expect(
-      loadBaselineWithMeta(tempRepo(JSON.stringify({ version: 1, created: 7, keys: ["x"] }))),
+      loadBaselineWithMeta(tempRepo(JSON.stringify({ version: 2, created: 7, keys: ["x"] }))),
     ).toEqual({ keys: new Set(["x"]), created: null });
   });
 

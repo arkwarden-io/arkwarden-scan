@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BASELINE_FILE } from "#src/brand";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
-import { type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
+import type { Concern } from "#src/mcp/terraform/types";
 
 // The gate reports talk to Azure DevOps and GitLab over HTTP; here they only have to be called,
 // and to print the way the real ones do: their own logging commands, through the log given.
@@ -169,8 +170,11 @@ describe("exit codes", () => {
 
   it("does not fail on a high finding the baseline already holds", async () => {
     const c = concern("checkov:CKV_AWS_20", "high");
-    const { concernKeyOf } = await import("#src/mcp/terraform/types");
-    state.result = { ...clean(), concerns: [c], baseline: { keys: new Set([concernKeyOf(c)]) } };
+    state.result = {
+      ...clean(),
+      concerns: [c],
+      baseline: { keys: new Set([lineageKeyOf(c, null)]) },
+    };
     expect(await cli("-q")).toBe(0);
   });
 
@@ -689,7 +693,7 @@ describe("on a public project: the new findings named, the rest counted", () => 
     state.result = {
       ...clean(["root modules/secret-root was not validated"]),
       concerns: [backlog, added, waived],
-      baseline: { keys: new Set([concernKeyOf(backlog)]) },
+      baseline: { keys: new Set([lineageKeyOf(backlog, null)]) },
     };
   });
   const posted = () =>

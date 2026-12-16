@@ -215,12 +215,17 @@ function judge(result: GateScanResult | undefined, options: FindingsGateOptions)
     ? { keys: null }
     : (result.baseline ?? { keys: null });
   const judged = delta ? delta.introduced.map((f) => f.concern) : open;
-  const gate = delta ? evaluateGate(judged, null) : evaluateGate(open, baseline.keys);
+  const lineage = result.lineage;
+  // the baseline's keys name each finding's enclosing resource, so a finding is looked up by the
+  // same key the scan made for it
+  const lineageOf = (c: Concern) => lineage?.get(c.id) ?? lineageKeyOf(c, null);
+  const gate = delta
+    ? evaluateGate(judged, null)
+    : evaluateGate(open, baseline.keys, undefined, lineageOf);
   const gaps = result.coverage?.gaps ?? [];
   const verdict: GateVerdict = !gate.pass ? "fail" : gaps.length > 0 ? "inconclusive" : "pass";
-  const lineage = result.lineage;
   const sarif = buildSarifReport(concerns, {
-    ...(lineage ? { lineageOf: (c) => lineage.get(c.id) ?? lineageKeyOf(c, null) } : {}),
+    ...(lineage ? { lineageOf } : {}),
     ...(result.resolved ? { resolved: result.resolved } : {}),
     // finding paths are relative to the scanned directory, and a SARIF reader (code
     // scanning) reads a relative URI from the repository root

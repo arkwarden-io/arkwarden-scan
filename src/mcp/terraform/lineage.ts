@@ -7,9 +7,10 @@
  * Two identities already exist and neither is this one. The content `id` keys on
  * the line, so any edit above a finding re-mints it. `concernKeyOf` drops the
  * line but keys on the FILE, so two buckets in one file that both lack
- * encryption collapse into one — right for the baseline gate, which asks "does
- * this rule still fire in this file", and wrong for anything that must tell the
- * two buckets apart (a code-scanning alert, a returning finding).
+ * encryption collapse into one — wrong for anything that must tell the two
+ * buckets apart: a code-scanning alert, a returning finding, and the baseline,
+ * which would otherwise accept a new bucket's finding because the file's old one
+ * was accepted.
  *
  * The lineage key adds the enclosing resource address (`aws_s3_bucket.logs`),
  * read from the source the same way resource-scoped waivers are matched. It is
@@ -33,7 +34,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
-import { bareRuleOf, type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { bareRuleOf, type Concern } from "#src/mcp/terraform/types";
+import { compareText } from "#src/utils/compareText";
 
 /** reads a repo-relative file; null when absent or unreadable. */
 export type ReadRepoFile = (relPath: string) => string | null;
@@ -89,6 +91,39 @@ export function lineageResolver(read?: ReadRepoFile): (c: LineageInput) => strin
   return (c) => lineageKeyOf(c, addressOf(c));
 }
 
+/**
+ * Each concern's lineage key, made unique among `concerns`. The key names rule, file and enclosing
+ * resource, so two hits of one rule inside one resource (two `ingress` blocks) share it — and a
+ * SARIF reader takes equal fingerprints for ONE alert, a baseline for ONE accepted finding. A repeat
+ * therefore gets an occurrence suffix in line order, `key:2`, `key:3`, as GitHub's own
+ * `primaryLocationLineHash` does. The first occurrence keeps the bare key, so an existing alert
+ * keeps its identity; an ordinal moves only when a hit is added or removed ahead of another in the
+ * same resource, never on a plain line shift. One more hit of an accepted rule in an accepted
+ * resource is a new key, so a baseline accepts a COUNT of findings there, not the resource's rule.
+ */
+export function occurrenceKeys(concerns: Concern[], lineageOf: (c: Concern) => string): string[] {
+  const keys = concerns.map(lineageOf);
+  const groups = new Map<string, number[]>();
+  keys.forEach((key, i) => {
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  });
+  const out = [...keys];
+  for (const [key, indices] of groups) {
+    if (indices.length < 2) continue;
+    const ordered = indices.sort((a, b) => {
+      const ca = concerns[a] as Concern;
+      const cb = concerns[b] as Concern;
+      return (
+        (ca.location.line ?? 0) - (cb.location.line ?? 0) || compareText(ca.id, cb.id) || a - b
+      );
+    });
+    ordered.forEach((index, n) => {
+      if (n > 0) out[index] = `${key}:${n + 1}`;
+    });
+  }
+  return out;
+}
+
 /** A finding the resolved ledger says the team already fixed. */
 export interface ReintroducedFinding {
   concern_id: string;
@@ -101,18 +136,19 @@ export interface ReintroducedFinding {
 /**
  * The concerns whose line-independent key the ledger records as resolved.
  *
- * Keyed on `concernKeyOf`, the same identity the baseline the ledger lives in
- * gates on — so "resolved" and "accepted" can never disagree about what counts
- * as the same finding.
+ * Keyed on `keys` (one per concern, the occurrence keys of `occurrenceKeys`), the same identity
+ * the baseline the ledger lives in gates on — so "resolved" and "accepted" can never disagree
+ * about what counts as the same finding. Without `keys` it is the per-file lineage key.
  */
 export function findReintroduced(
   concerns: Concern[],
   resolved: ReadonlyMap<string, string>,
+  keys: readonly string[] = occurrenceKeys(concerns, (c) => lineageKeyOf(c, null)),
 ): ReintroducedFinding[] {
   if (resolved.size === 0) return [];
   const out: ReintroducedFinding[] = [];
-  for (const c of concerns) {
-    const resolvedAt = resolved.get(concernKeyOf(c));
+  for (const [i, c] of concerns.entries()) {
+    const resolvedAt = resolved.get(keys[i] as string);
     if (resolvedAt === undefined) continue;
     out.push({
       concern_id: c.id,

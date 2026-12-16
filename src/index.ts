@@ -170,7 +170,8 @@ export const installScanSandbox: typeof installSandbox = installSandbox;
 
 /**
  * One finding: one scanner's report of one rule at one place. `id` is a content hash, and
- * `concernKeyOf` gives the line-independent key the baseline compares on.
+ * `concernKeyOf` gives its line-independent key (scanner, rule and file); the baseline also keys on
+ * the enclosing resource.
  */
 export type Concern = ConcernShape;
 
@@ -186,7 +187,7 @@ export const SEVERITIES: typeof severities = severities;
 /** Each severity's rank: `critical` 4 down to `info` 0. */
 export const SEVERITY_RANK: typeof severityRank = severityRank;
 
-/** A finding's line-independent key (a hash of scanner, rule and file), the one the baseline stores. */
+/** A finding's line-independent key (a hash of scanner, rule and file). The baseline keys on the enclosing resource as well, so it no longer stores this one. */
 export const concernKeyOf: typeof keyOfConcern = keyOfConcern;
 
 /** A sorted copy of the findings: most severe first, then by `id`. */
@@ -272,10 +273,10 @@ export const loadBaselineFile: typeof loadBaselineFileAt = loadBaselineFileAt;
 /** The fixed findings the baseline under `cwd` records, as key to the date the fix was first seen. */
 export const loadResolvedLedger: typeof loadResolvedLedgerAt = loadResolvedLedgerAt;
 
-/** A baseline's keys from its text; null when it is malformed. */
+/** A baseline's keys from its text; null when it is malformed or not the current version. */
 export const parseBaseline: typeof parseBaselineText = parseBaselineText;
 
-/** A whole baseline document from its text; null when it is malformed. */
+/** A whole baseline document from its text; null when it is malformed or not the current version. */
 export const parseBaselineFile: typeof parseBaselineFileText = parseBaselineFileText;
 
 /**

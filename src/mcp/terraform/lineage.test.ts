@@ -68,7 +68,7 @@ describe("findReintroduced", () => {
   it("flags a concern whose key the ledger records as resolved, with the ledger date", () => {
     const back = concern({ id: "back" });
     const fresh = concern({ id: "fresh", rule_id: "trivy:OTHER" });
-    const ledger = new Map([[concernKeyOf(back), "2026-08-01"]]);
+    const ledger = new Map([[lineageKeyOf(back, null), "2026-08-01"]]);
     expect(findReintroduced([back, fresh], ledger)).toEqual([
       {
         concern_id: "back",

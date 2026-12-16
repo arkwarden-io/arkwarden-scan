@@ -17,7 +17,8 @@ import {
   type ScanScanners,
   scanGate,
 } from "#src/mcp/terraform/gateScan";
-import { buildConcern, type Concern, concernKeyOf } from "#src/mcp/terraform/types";
+import { lineageKeyOf } from "#src/mcp/terraform/lineage";
+import { buildConcern, type Concern } from "#src/mcp/terraform/types";
 import { log } from "#src/utils/cli";
 import { parseToolSelection } from "#src/utils/config/toolSelection";
 
@@ -190,6 +191,6 @@ describe("scanGate: the baseline", () => {
 
     const result = await scanGate(makeCtx(infra), fakeScanners([c]));
 
-    expect(result?.baseline?.keys).toEqual(new Set([concernKeyOf(c)]));
+    expect(result?.baseline?.keys).toEqual(new Set([lineageKeyOf(c, "aws_s3_bucket.b")]));
   });
 });

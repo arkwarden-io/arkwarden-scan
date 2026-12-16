@@ -3,7 +3,10 @@
  * Baseline + gate (2c).
  *
  * A committed `.arkwarden.baseline.json` records the line-independent keys of the
- * concerns that already existed when the baseline was taken. With a baseline in
+ * concerns that already existed when the baseline was taken: each names the rule,
+ * the file and the enclosing resource (`lineage.ts`), with an occurrence ordinal
+ * when one resource has several hits of a rule. A NEW resource that breaks an
+ * accepted rule in the same file is therefore a new finding. With a baseline in
  * place the check fails only on findings that are NEW relative to it (and at or
  * above the gate severity) — so a first scan on a messy repo doesn't fail the
  * build wholesale, and the team isn't pushed to suppress everything at once.
@@ -20,10 +23,11 @@
  * which are the only file access; the gate evaluation is fully unit-testable.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASELINE_FILE } from "#src/brand";
-import { type Concern, concernKeyOf, SEVERITY_RANK, type Severity } from "#src/mcp/terraform/types";
+import { lineageResolver, occurrenceKeys, repoFileReader } from "#src/mcp/terraform/lineage";
+import { type Concern, SEVERITY_RANK, type Severity } from "#src/mcp/terraform/types";
 import { compareText } from "#src/utils/compareText";
 import { BaseRefUnavailableError, readFileAtBaseRef } from "#src/utils/config/baseRefRead";
 import { type GateBase, gateBase } from "#src/utils/config/gateBaseRef";
@@ -33,11 +37,23 @@ export const BASELINE_FILENAME = BASELINE_FILE;
 /** Findings at/above this severity fail the gate. High = high + critical. */
 const DEFAULT_GATE_SEVERITY: Severity = "high";
 
+/**
+ * The baseline format this reads and writes. 2 keys a finding on rule, file and resource (1 keyed
+ * it on rule and file alone, which accepted a new resource's finding because an old one in the same
+ * file was accepted); a file of any other version is not read, so it accepts nothing until it is
+ * written again.
+ */
+const BASELINE_VERSION = 2;
+
+/** How a concern's lineage key is made: with a reader of the scanned tree, the enclosing resource's
+ *  address is in it; without one the key is the rule and file alone. */
+type LineageOf = (c: Concern) => string;
+
 export interface BaselineFile {
-  version: 1;
+  version: typeof BASELINE_VERSION;
   /** ISO date the baseline was taken (informational). */
   created?: string;
-  /** line-independent concern keys (see `concernKeyOf`) present at baseline time. */
+  /** line-independent concern keys (see `occurrenceKeys`) present at baseline time. */
   keys: string[];
   /**
    * The resolved ledger: keys an EARLIER baseline accepted that a later one no
@@ -66,9 +82,13 @@ interface ResolvedEntry extends Partial<FindingRef> {
 }
 
 /** The serialized baseline for the current concern set, with no ledger. */
-export function serializeBaseline(concerns: Concern[], created: string): BaselineFile {
-  const keys = Array.from(new Set(concerns.map((c) => concernKeyOf(c)))).sort();
-  return { version: 1, created, keys };
+export function serializeBaseline(
+  concerns: Concern[],
+  created: string,
+  lineageOf: LineageOf = lineageResolver(),
+): BaselineFile {
+  const keys = Array.from(new Set(occurrenceKeys(concerns, lineageOf))).sort();
+  return { version: BASELINE_VERSION, created, keys };
 }
 
 /**
@@ -86,12 +106,14 @@ export function nextBaseline(
   concerns: Concern[],
   previous: BaselineFile | null,
   created: string,
+  lineageOf: LineageOf = lineageResolver(),
 ): BaselineFile {
-  const next = serializeBaseline(concerns, created);
+  const next = serializeBaseline(concerns, created, lineageOf);
   const current = new Set(next.keys);
   const index: Record<string, FindingRef> = {};
-  for (const c of concerns) {
-    index[concernKeyOf(c)] ??= { rule_id: c.rule_id, file: c.location.file };
+  for (const [i, key] of occurrenceKeys(concerns, lineageOf).entries()) {
+    const c = concerns[i] as Concern;
+    index[key] ??= { rule_id: c.rule_id, file: c.location.file };
   }
   const resolved = new Map<string, ResolvedEntry>();
   for (const entry of previous?.resolved ?? []) {
@@ -144,7 +166,7 @@ export function parseBaselineFile(raw: string): BaselineFile | null {
     }
   }
   return {
-    version: 1,
+    version: BASELINE_VERSION,
     ...(typeof doc.created === "string" ? { created: doc.created } : {}),
     keys: [...keys],
     ...(resolved.length > 0 ? { resolved } : {}),
@@ -168,7 +190,12 @@ export function loadBaselineFile(cwd: string | undefined): BaselineFile | null {
  * and refusing to write would leave the repo with no baseline at all.
  */
 export function writeBaseline(cwd: string, concerns: Concern[], created: string): BaselineFile {
-  const next = nextBaseline(concerns, loadBaselineFile(cwd), created);
+  const next = nextBaseline(
+    concerns,
+    loadBaselineFile(cwd),
+    created,
+    lineageResolver(repoFileReader(cwd)),
+  );
   writeFileSync(join(cwd, BASELINE_FILENAME), `${JSON.stringify(next, null, 2)}\n`, "utf-8");
   return next;
 }
@@ -183,7 +210,7 @@ export function loadResolvedLedger(cwd: string | undefined): Map<string, string>
   return new Map((loadBaselineFile(cwd)?.resolved ?? []).map((e) => [e.key, e.resolved_at]));
 }
 
-/** Parse baseline JSON into a key set; tolerant of a malformed/old file (→ null). */
+/** Parse baseline JSON into a key set; null for a malformed file or one of another version. */
 export function parseBaseline(raw: string): Set<string> | null {
   let doc: unknown;
   try {
@@ -192,6 +219,7 @@ export function parseBaseline(raw: string): Set<string> | null {
     return null;
   }
   if (!doc || typeof doc !== "object") return null;
+  if ((doc as { version?: unknown }).version !== BASELINE_VERSION) return null;
   const keys = (doc as { keys?: unknown }).keys;
   if (!Array.isArray(keys)) return null;
   return new Set(keys.filter((k): k is string => typeof k === "string"));
@@ -230,7 +258,11 @@ export function loadBaselineForRun(
     };
   }
   const head = loadBaseline(cwd);
-  if (resolved.kind === "not-a-pr") return { keys: head };
+  if (resolved.kind === "not-a-pr") {
+    return head === null && existsSync(join(cwd, BASELINE_FILENAME))
+      ? { keys: null, note: unreadableNote("") }
+      : { keys: head };
+  }
   const baseRef = resolved.ref;
   const source = readFileAtBaseRef(cwd, baseRef, BASELINE_FILENAME);
   if (source.kind === "unavailable") {
@@ -244,6 +276,9 @@ export function loadBaselineForRun(
     };
   }
   const base = source.kind === "file" ? parseBaseline(source.raw) : null;
+  if (source.kind === "file" && base === null) {
+    return { keys: null, note: unreadableNote(` on the base ref (${source.ref})`) };
+  }
   const differs =
     (head === null) !== (base === null) ||
     (head !== null &&
@@ -257,6 +292,14 @@ export function loadBaselineForRun(
           "baseline so this change cannot accept its own findings. It takes effect once merged.",
       }
     : { keys: base };
+}
+
+/** Why a baseline file that is there accepts nothing. */
+function unreadableNote(where: string): string {
+  return (
+    `${BASELINE_FILENAME}${where} is malformed or not a version ${BASELINE_VERSION} baseline, so no ` +
+    "baseline applies and every finding is new — write it again with --write-baseline."
+  );
 }
 
 export interface LoadedBaseline {
@@ -339,11 +382,16 @@ export interface BaselineDelta {
 
 /**
  * The new / fixed / unchanged split of the current ACTIVE concern set against a
- * baseline checkpoint, keyed line-independently (`concernKeyOf`) so a line shift
+ * baseline checkpoint, keyed line-independently (`occurrenceKeys`) so a line shift
  * never reads as a fix or a regression. Pure — the report's "what changed" line.
+ * `lineageOf` must read the tree the concerns were scanned from, as the baseline's did.
  */
-export function baselineDelta(concerns: Concern[], baselineKeys: Set<string>): BaselineDelta {
-  const current = new Set(concerns.map((c) => concernKeyOf(c)));
+export function baselineDelta(
+  concerns: Concern[],
+  baselineKeys: Set<string>,
+  lineageOf: LineageOf = lineageResolver(),
+): BaselineDelta {
+  const current = new Set(occurrenceKeys(concerns, lineageOf));
   let added = 0;
   let unchanged = 0;
   for (const key of current) {
@@ -374,15 +422,20 @@ export interface GateResult {
  * Evaluate the gate. `concerns` should already be the ACTIVE set (suppressed
  * concerns excluded — a suppression keeps a finding out of the gate by design).
  * With no baseline (`baselineKeys` null) every active concern counts as new, so
- * the gate behaves as a plain High/Critical gate.
+ * the gate behaves as a plain High/Critical gate. `lineageOf` must read the tree the
+ * concerns were scanned from (`lineageResolver(repoFileReader(cwd))`), as the baseline's keys
+ * were made: a key made without the enclosing resource matches none made with it, so every
+ * finding is new.
  */
 export function evaluateGate(
   concerns: Concern[],
   baselineKeys: Set<string> | null,
   threshold: Severity = DEFAULT_GATE_SEVERITY,
+  lineageOf: LineageOf = lineageResolver(),
 ): GateResult {
+  const keys = baselineKeys ? occurrenceKeys(concerns, lineageOf) : [];
   const newConcerns = baselineKeys
-    ? concerns.filter((c) => !baselineKeys.has(concernKeyOf(c)))
+    ? concerns.filter((_, i) => !baselineKeys.has(keys[i] as string))
     : [...concerns];
   const gating = newConcerns.filter((c) => meetsGate(c.severity, threshold));
   return {
