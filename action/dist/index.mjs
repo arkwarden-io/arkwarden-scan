@@ -676,12 +676,12 @@ function toolInstallDirs(env, workspaces, probe = {}) {
 * What the Action reads from the workflow event: the repository's visibility, the pull
 * request a run belongs to, and whether the checked-out tree may be executed.
 */
-const obj$2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
-const str$2 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
+const obj$3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+const str$3 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 function readPayload(path) {
 	if (!path) return null;
 	try {
-		return obj$2(JSON.parse(readFileSync(path, "utf8"))) ?? null;
+		return obj$3(JSON.parse(readFileSync(path, "utf8"))) ?? null;
 	} catch {
 		return null;
 	}
@@ -691,7 +691,7 @@ function readPayload(path) {
 * treating an unknown repository as private would publish a public one's weak spots.
 */
 function visibilityOf(payload) {
-	const repository = obj$2(payload?.repository);
+	const repository = obj$3(payload?.repository);
 	const visibility = repository?.visibility;
 	if (visibility === "public" || visibility === "private" || visibility === "internal") return visibility;
 	if (repository?.private === true) return "private";
@@ -700,20 +700,20 @@ function visibilityOf(payload) {
 /** The pull request of a `pull_request` run, or null on any other event. */
 function pullRequestOf(eventName, payload) {
 	if (eventName !== "pull_request") return null;
-	const pr = obj$2(payload?.pull_request);
-	const base = obj$2(pr?.base);
-	const head = obj$2(pr?.head);
+	const pr = obj$3(payload?.pull_request);
+	const base = obj$3(pr?.base);
+	const head = obj$3(pr?.head);
 	const number = pr?.number;
-	const baseRef = str$2(base?.ref);
-	const baseSha = str$2(base?.sha);
+	const baseRef = str$3(base?.ref);
+	const baseSha = str$3(base?.sha);
 	if (typeof number !== "number" || !baseRef || !baseSha) return null;
-	const baseRepo = str$2(obj$2(base?.repo)?.full_name);
-	const headRepo = str$2(obj$2(head?.repo)?.full_name);
+	const baseRepo = str$3(obj$3(base?.repo)?.full_name);
+	const headRepo = str$3(obj$3(head?.repo)?.full_name);
 	return {
 		number,
 		baseRef,
 		baseSha,
-		headSha: str$2(head?.sha),
+		headSha: str$3(head?.sha),
 		fromFork: !baseRepo || !headRepo || baseRepo !== headRepo
 	};
 }
@@ -37803,6 +37803,42 @@ async function completeRange(cwd, mergeBase) {
 	}
 	return false;
 }
+// src/utils/github/mergeGroupEvent.ts
+const obj$2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+const str$2 = (v) => typeof v === "string" && v ? v : void 0;
+const OBJECT_ID$1 = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const BRANCH_PREFIX = "refs/heads/";
+/**
+* The merge group of a `merge_group` payload, or undefined on any other event and when the payload
+* does not name a branch and a full commit id for the base: a base that cannot be named is one the
+* caller must not guess.
+*/
+function parseMergeGroupEvent(eventName, raw) {
+	if (eventName !== "merge_group") return void 0;
+	const group = obj$2(obj$2(raw)?.merge_group);
+	const fullRef = str$2(group?.base_ref);
+	const baseSha = str$2(group?.base_sha)?.toLowerCase();
+	if (!fullRef?.startsWith(BRANCH_PREFIX) || !baseSha || !OBJECT_ID$1.test(baseSha)) return;
+	const baseRef = fullRef.slice(11);
+	if (baseRef === "") return void 0;
+	const headSha = str$2(group?.head_sha)?.toLowerCase();
+	return {
+		baseRef,
+		baseSha,
+		...headSha && OBJECT_ID$1.test(headSha) ? { headSha } : {}
+	};
+}
+/** {@link parseMergeGroupEvent} over the runner's event file; undefined when unreadable. */
+function readMergeGroupEvent(env = liveEnv()) {
+	if (env.GITHUB_EVENT_NAME !== "merge_group" || !env.GITHUB_EVENT_PATH) return void 0;
+	let raw;
+	try {
+		raw = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf-8"));
+	} catch {
+		return;
+	}
+	return parseMergeGroupEvent(env.GITHUB_EVENT_NAME, raw);
+}
 // src/utils/github/pullRequestEvent.ts
 const obj$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 const str$1 = (v) => typeof v === "string" && v ? v : void 0;
@@ -38203,6 +38239,46 @@ function commitOfRef(cwd, fullRef) {
 	const commit = peeled.stdout.trim();
 	return peeled.status === 0 && OBJECT_ID.test(commit) ? commit : void 0;
 }
+/**
+* The credential for the one base fetch, as environment variables for that git command only. A
+* checkout with `persist-credentials: false` leaves no credential behind, so the job's own token
+* authorises the fetch through the process env, as module fetching does: nothing is written to the
+* git config. The Action hands its `token` input over as ARKWARDEN_BASE_FETCH_TOKEN, which only
+* this fetch reads, and a GITHUB_TOKEN or GH_TOKEN the workflow set itself wins.
+*/
+function baseFetchAuth(env) {
+	const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
+	return token ? buildModuleFetchGitEnv(token, moduleFetchHosts()) : azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ?? gitlabFetchAuth(env.CI_JOB_TOKEN?.trim(), env.CI_SERVER_URL?.trim());
+}
+/**
+* Make `refs/remotes/origin/<baseRef>` the merge group's parent commit, `merge_group.base_sha`:
+* the commit a merge queue run is judged against, which is the base branch's tip or the head of
+* the group queued ahead, so the branch's current tip is not it. The commit is fetched by id
+* (one commit into a shallow clone) unless the clone holds it, with the same credential as the
+* branch fetch. Throws {@link BaseRefUnavailableError} unless the ref then names exactly that
+* commit: a tracking ref left at anything else is not the group's parent.
+*/
+function pinMergeGroupBase(cwd, baseRef, baseSha, env) {
+	const ref = remoteRefOf(baseRef);
+	let why = "";
+	if (!hasCommit(cwd, baseSha)) {
+		const fetched = run("git", [
+			"fetch",
+			"--no-tags",
+			"--quiet",
+			...isShallow(cwd) ? ["--depth=1"] : [],
+			"origin",
+			baseSha
+		], cwd, baseFetchAuth(env));
+		if (fetched.status !== 0) why = (fetched.stderr || fetched.stdout).trim().split("\n")[0] || `exit ${fetched.status}`;
+	}
+	if (hasCommit(cwd, baseSha)) run("git", [
+		"update-ref",
+		ref,
+		baseSha
+	], cwd);
+	if (commitOfRef(cwd, ref) !== baseSha) throw new BaseRefUnavailableError(baseRef, `the merge group's base commit ${baseSha.slice(0, 12)} could not be fetched${why ? `: ${why}` : ""}`);
+}
 const ensured = /* @__PURE__ */ new Set();
 /**
 * Make `origin/<baseRef>` a ref the readers can trust, so a workflow does not
@@ -38228,6 +38304,12 @@ function ensureBaseRef(cwd, baseRef, env = liveEnv()) {
 		"--branch",
 		baseRef
 	], cwd).status !== 0) throw new BaseRefUnavailableError(baseRef, "not a valid branch name");
+	const group = readMergeGroupEvent(env);
+	if (group?.baseRef === baseRef) {
+		pinMergeGroupBase(cwd, baseRef, group.baseSha, env);
+		ensured.add(key);
+		return;
+	}
 	const ref = remoteRefOf(baseRef);
 	const event = readPullRequestEvent(env)?.pr;
 	const eventBase = event?.baseRef === baseRef ? event.baseSha.toLowerCase() : void 0;
@@ -38237,8 +38319,7 @@ function ensureBaseRef(cwd, baseRef, env = liveEnv()) {
 		return;
 	}
 	const depth = isShallow(cwd) ? ["--depth=1"] : [];
-	const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
-	const auth = token ? buildModuleFetchGitEnv(token, moduleFetchHosts()) : azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ?? gitlabFetchAuth(env.CI_JOB_TOKEN?.trim(), env.CI_SERVER_URL?.trim());
+	const auth = baseFetchAuth(env);
 	const fetched = run("git", [
 		"fetch",
 		"--no-tags",
@@ -38553,6 +38634,11 @@ function applyBaseRefConfigPolicy(args) {
 * from the event payload, and from the PR a `checkout_pr` call put in the
 * working tree (an `issue_comment` run starts on the default branch and only
 * reaches the PR's code through that tool).
+*
+* A `merge_group` run (GitHub's merge queue) checks out the queue's merge commit, which carries
+* the PR's own edits, and leaves `GITHUB_BASE_REF` empty. Its base is `merge_group.base_ref`
+* from the event payload, pinned to `merge_group.base_sha` when it is fetched
+* (`ensureBaseRef`).
 */
 /** events whose checkout is a PR's own code although `GITHUB_BASE_REF` is empty. */
 const PR_CHECKOUT_EVENTS = /* @__PURE__ */ new Set([
@@ -38639,6 +38725,7 @@ function gateBaseRef(env = liveEnv()) {
 	if (isAzurePullRequestBuild(env)) return azureTargetBranch(env);
 	if (isGitLabPullRequestPipeline(env)) return gitlabTargetBranch(env);
 	const eventName = str(env.GITHUB_EVENT_NAME);
+	if (eventName === "merge_group") return readMergeGroupEvent(env)?.baseRef;
 	if (eventName && PR_CHECKOUT_EVENTS.has(eventName)) return baseRefFromEvent(eventName, str(env.GITHUB_EVENT_PATH));
 }
 function gateBase(env = liveEnv()) {
@@ -38649,7 +38736,7 @@ function gateBase(env = liveEnv()) {
 	};
 	if (isAzurePullRequestBuild(env) || isGitLabPullRequestPipeline(env)) return { kind: "none-trusted" };
 	const eventName = str(env.GITHUB_EVENT_NAME);
-	return eventName !== void 0 && PR_CHECKOUT_EVENTS.has(eventName) ? { kind: "none-trusted" } : { kind: "not-a-pr" };
+	return eventName !== void 0 && (eventName === "merge_group" || PR_CHECKOUT_EVENTS.has(eventName)) ? { kind: "none-trusted" } : { kind: "not-a-pr" };
 }
 // src/mcp/terraform/namingPolicy.ts
 /**
@@ -86862,6 +86949,22 @@ async function runAction(deps) {
 			headSha
 		};
 		wf.info(`judging only the findings pull request #${pr.number} introduces against ${pr.baseRef}`);
+	}
+	const group = parseMergeGroupEvent(env.GITHUB_EVENT_NAME, payload);
+	if (inputs.baseline === "pull-request" && group) {
+		const headSha = headCommit(cwd) ?? group.headSha;
+		if (!headSha) {
+			wf.annotate({
+				level: "error",
+				message: "baseline: pull-request needs a git checkout"
+			});
+			return 1;
+		}
+		review = {
+			baseSha: group.baseSha,
+			headSha
+		};
+		wf.info(`judging only the findings the merge group introduces against ${group.baseRef} at ${group.baseSha.slice(0, 12)}`);
 	}
 	if (inputs.token) (deps.setEnv ?? setEnvVar)(BASE_FETCH_TOKEN_ENV, inputs.token);
 	setLogSink("stderr");
