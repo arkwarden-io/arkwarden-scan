@@ -42,6 +42,7 @@ import { markTreeUntrusted } from "#src/mcp/terraform/treeTrust";
 import { type Concern, SEVERITIES } from "#src/mcp/terraform/types";
 import { neutralizeCapped } from "#src/mcp/untrustedContent";
 import { preferInstalledTools } from "#src/utils/engineProgram";
+import { parseMergeGroupEvent } from "#src/utils/github/mergeGroupEvent";
 import { setLogSink } from "#src/utils/log";
 import { setEnvVar } from "#src/utils/processEnv";
 import { redactSecrets } from "#src/utils/redact";
@@ -273,6 +274,20 @@ export async function runAction(deps: ActionDeps): Promise<number> {
     review = { baseSha: pr.baseSha, headSha };
     wf.info(
       `judging only the findings pull request #${pr.number} introduces against ${pr.baseRef}`,
+    );
+  }
+  // a merge queue run: the group's head is the base plus what the queue merges, so the base to
+  // compare with is the group's parent commit, which is not the branch's tip behind another group
+  const group = parseMergeGroupEvent(env.GITHUB_EVENT_NAME, payload);
+  if (inputs.baseline === "pull-request" && group) {
+    const headSha = headCommit(cwd) ?? group.headSha;
+    if (!headSha) {
+      wf.annotate({ level: "error", message: "baseline: pull-request needs a git checkout" });
+      return 1;
+    }
+    review = { baseSha: group.baseSha, headSha };
+    wf.info(
+      `judging only the findings the merge group introduces against ${group.baseRef} at ${group.baseSha.slice(0, 12)}`,
     );
   }
 

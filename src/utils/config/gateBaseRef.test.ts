@@ -165,3 +165,32 @@ describe("gateBase on a GitLab merge request pipeline", () => {
     }
   });
 });
+
+describe("gateBase on a merge queue run", () => {
+  const BASE_SHA = "a".repeat(40);
+  const mergeGroup = (extra: Record<string, unknown> = {}) =>
+    event({
+      action: "checks_requested",
+      merge_group: {
+        base_ref: "refs/heads/release/1",
+        base_sha: BASE_SHA,
+        head_ref: "refs/heads/gh-readonly-queue/release/1/pr-7-aaaa",
+        head_sha: "b".repeat(40),
+        ...extra,
+      },
+    });
+
+  it("names the branch the group merges into, where GITHUB_BASE_REF is empty", () => {
+    const env = { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: mergeGroup() };
+    expect(gateBaseRef(env)).toBe("release/1");
+    expect(gateBase(env)).toEqual({ kind: "base", ref: "release/1" });
+  });
+
+  it("trusts nothing from the group's head when the payload names no base", () => {
+    const path = mergeGroup({ base_sha: undefined });
+    expect(gateBase({ GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: path })).toEqual({
+      kind: "none-trusted",
+    });
+    expect(gateBase({ GITHUB_EVENT_NAME: "merge_group" })).toEqual({ kind: "none-trusted" });
+  });
+});

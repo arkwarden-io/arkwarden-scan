@@ -6,11 +6,12 @@
  * the git plumbing, kept free of logging so the gate modules can import it.
  */
 
-import { isShallow } from "#src/mcp/terraform/baseHistory";
+import { hasCommit, isShallow } from "#src/mcp/terraform/baseHistory";
 // the sync, restricted-env, timeout-bounded runner every other git shell-out
 // uses (`resolveBaseRef` in mcp/terraform/paths.ts does the same) — a config
 // read must not inherit the ambient env any more than a scanner does.
 import { run } from "#src/mcp/terraform/subprocess";
+import { readMergeGroupEvent } from "#src/utils/github/mergeGroupEvent";
 import { readPullRequestEvent } from "#src/utils/github/pullRequestEvent";
 import { liveEnv } from "#src/utils/processEnv";
 import { buildModuleFetchGitEnv, moduleFetchHosts } from "#src/utils/setup/moduleFetch";
@@ -125,6 +126,61 @@ function commitOfRef(cwd: string, fullRef: string): string | undefined {
   return peeled.status === 0 && OBJECT_ID.test(commit) ? commit : undefined;
 }
 
+/**
+ * The credential for the one base fetch, as environment variables for that git command only. A
+ * checkout with `persist-credentials: false` leaves no credential behind, so the job's own token
+ * authorises the fetch through the process env, as module fetching does: nothing is written to the
+ * git config. The Action hands its `token` input over as ARKWARDEN_BASE_FETCH_TOKEN, which only
+ * this fetch reads, and a GITHUB_TOKEN or GH_TOKEN the workflow set itself wins.
+ */
+function baseFetchAuth(env: NodeJS.ProcessEnv): Record<string, string> | undefined {
+  const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
+  return token
+    ? buildModuleFetchGitEnv(token, moduleFetchHosts())
+    : (azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ??
+        gitlabFetchAuth(env.CI_JOB_TOKEN?.trim(), env.CI_SERVER_URL?.trim()));
+}
+
+/**
+ * Make `refs/remotes/origin/<baseRef>` the merge group's parent commit, `merge_group.base_sha`:
+ * the commit a merge queue run is judged against, which is the base branch's tip or the head of
+ * the group queued ahead, so the branch's current tip is not it. The commit is fetched by id
+ * (one commit into a shallow clone) unless the clone holds it, with the same credential as the
+ * branch fetch. Throws {@link BaseRefUnavailableError} unless the ref then names exactly that
+ * commit: a tracking ref left at anything else is not the group's parent.
+ */
+function pinMergeGroupBase(
+  cwd: string,
+  baseRef: string,
+  baseSha: string,
+  env: NodeJS.ProcessEnv,
+): void {
+  const ref = remoteRefOf(baseRef);
+  let why = "";
+  if (!hasCommit(cwd, baseSha)) {
+    const depth = isShallow(cwd) ? ["--depth=1"] : [];
+    const fetched = run(
+      "git",
+      ["fetch", "--no-tags", "--quiet", ...depth, "origin", baseSha],
+      cwd,
+      baseFetchAuth(env),
+    );
+    if (fetched.status !== 0) {
+      why = (fetched.stderr || fetched.stdout).trim().split("\n")[0] || `exit ${fetched.status}`;
+    }
+  }
+  if (hasCommit(cwd, baseSha)) {
+    // `ref` is a fixed, validated name: this only moves the one tracking ref the readers trust
+    run("git", ["update-ref", ref, baseSha], cwd);
+  }
+  if (commitOfRef(cwd, ref) !== baseSha) {
+    throw new BaseRefUnavailableError(
+      baseRef,
+      `the merge group's base commit ${baseSha.slice(0, 12)} could not be fetched${why ? `: ${why}` : ""}`,
+    );
+  }
+}
+
 // the base is fetched once per (cwd, baseRef) per process.
 const ensured = new Set<string>();
 
@@ -157,6 +213,13 @@ export function ensureBaseRef(
   ) {
     throw new BaseRefUnavailableError(baseRef, "not a valid branch name");
   }
+  const group = readMergeGroupEvent(env);
+  if (group?.baseRef === baseRef) {
+    // a merge queue run compares against the group's parent commit, not the branch's tip
+    pinMergeGroupBase(cwd, baseRef, group.baseSha, env);
+    ensured.add(key);
+    return;
+  }
   const ref = remoteRefOf(baseRef);
   const event = readPullRequestEvent(env)?.pr;
   const eventBase = event?.baseRef === baseRef ? event.baseSha.toLowerCase() : undefined;
@@ -166,16 +229,7 @@ export function ensureBaseRef(
     return;
   }
   const depth = isShallow(cwd) ? ["--depth=1"] : [];
-  // a checkout with `persist-credentials: false` leaves no credential behind, so
-  // the job's own token authorises this one fetch through the process env, as
-  // module fetching does: nothing is written to the git config. The Action hands its `token`
-  // input over as ARKWARDEN_BASE_FETCH_TOKEN, which only this fetch reads, and a GITHUB_TOKEN or
-  // GH_TOKEN the workflow set itself wins.
-  const token = (env.GITHUB_TOKEN || env.GH_TOKEN || env.ARKWARDEN_BASE_FETCH_TOKEN || "").trim();
-  const auth = token
-    ? buildModuleFetchGitEnv(token, moduleFetchHosts())
-    : (azureFetchAuth(env.SYSTEM_ACCESSTOKEN?.trim(), env.SYSTEM_COLLECTIONURI) ??
-      gitlabFetchAuth(env.CI_JOB_TOKEN?.trim(), env.CI_SERVER_URL?.trim()));
+  const auth = baseFetchAuth(env);
   const fetched = run(
     "git",
     ["fetch", "--no-tags", "--quiet", ...depth, "origin", `+refs/heads/${baseRef}:${ref}`],

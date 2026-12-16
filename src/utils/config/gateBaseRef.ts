@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from "node:fs";
+import { readMergeGroupEvent } from "#src/utils/github/mergeGroupEvent";
 import { liveEnv } from "#src/utils/processEnv";
 
 /**
@@ -14,6 +15,11 @@ import { liveEnv } from "#src/utils/processEnv";
  * from the event payload, and from the PR a `checkout_pr` call put in the
  * working tree (an `issue_comment` run starts on the default branch and only
  * reaches the PR's code through that tool).
+ *
+ * A `merge_group` run (GitHub's merge queue) checks out the queue's merge commit, which carries
+ * the PR's own edits, and leaves `GITHUB_BASE_REF` empty. Its base is `merge_group.base_ref`
+ * from the event payload, pinned to `merge_group.base_sha` when it is fetched
+ * (`ensureBaseRef`).
  */
 
 /** events whose checkout is a PR's own code although `GITHUB_BASE_REF` is empty. */
@@ -139,6 +145,7 @@ export function gateBaseRef(env: NodeJS.ProcessEnv = liveEnv()): string | undefi
   if (isGitLabPullRequestPipeline(env)) return gitlabTargetBranch(env);
   if (checkedOutPrBase) return checkedOutPrBase;
   const eventName = str(env.GITHUB_EVENT_NAME);
+  if (eventName === "merge_group") return readMergeGroupEvent(env)?.baseRef;
   if (eventName && PR_CHECKOUT_EVENTS.has(eventName)) {
     return baseRefFromEvent(eventName, str(env.GITHUB_EVENT_PATH));
   }
@@ -171,7 +178,9 @@ export function gateBase(env: NodeJS.ProcessEnv = liveEnv()): GateBase {
     return { kind: "none-trusted" };
   }
   const eventName = str(env.GITHUB_EVENT_NAME);
-  return eventName !== undefined && PR_CHECKOUT_EVENTS.has(eventName)
+  // a merge group's head holds the queued PR's own edits: with no base to name it is no source
+  return eventName !== undefined &&
+    (eventName === "merge_group" || PR_CHECKOUT_EVENTS.has(eventName))
     ? { kind: "none-trusted" }
     : { kind: "not-a-pr" };
 }

@@ -60,14 +60,15 @@ inputs:
       read from the base branch on a pull request, or every open finding when there is none.
       'none': every open finding is new. 'pull-request': on a pull_request event the base commit
       is scanned too and only the findings the pull request introduces are judged, including a
-      finding a suppression comment added by the pull request would hide; on other events, as
-      'file'.
+      finding a suppression comment added by the pull request would hide; on a merge_group event
+      the same against the group's base commit; on other events, as 'file'.
     required: false
     default: file
 
   token:
     description: >-
-      The token that authorises the one `git fetch` of a pull request's base branch, which a
+      The token that authorises the one `git fetch` of a pull request's base branch (or, on a
+      merge_group event, of the group's base commit), which a
       shallow checkout with `persist-credentials: false` does not hold and a private or internal
       repository will not serve anonymously. It is sent as an HTTP header on that fetch only (the
       way actions/checkout sends it), never written to the git config or the log, and withheld
