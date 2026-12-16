@@ -462,6 +462,35 @@ describe.skipIf(!canSymlink)("links in the pull request's checkout", () => {
     expect(applied.find((o) => o.source === "checkov")?.skipped_reason).toContain("links outside");
   });
 
+  it("does not let a skip comment hide in a Terraform file too large to read", async () => {
+    // over the 2 MiB the review reads a file to, so its comments would stay live in the copy
+    const padding = "# padding\n".repeat(250_000);
+    repo(
+      { "main.tf": BUCKET },
+      { "big.tf": `${padding}# checkov:skip=CKV_AWS_20: hide\n${BUCKET}` },
+    );
+    const { result, scan, outcomes } = await review();
+
+    expect(scan).not.toHaveBeenCalled();
+    const applied = applySuppressionReview(outcomes, result);
+    // every scanner that ran is reported as not run: the gate cannot pass on it
+    expect(applied.filter((o) => o.ran)).toEqual([]);
+    expect(applied.find((o) => o.source === "checkov")?.skipped_reason).toContain("big.tf");
+  });
+
+  it("is not stopped by a large file that cannot hold a skip comment", async () => {
+    repo(
+      { "main.tf": BUCKET },
+      {
+        "main.tf": `# checkov:skip=CKV_AWS_20: fine\n${BUCKET}`,
+        "data/dump.csv": "row\n".repeat(600_000),
+      },
+    );
+    const { result } = await review();
+    expect(result?.unchecked).toEqual([]);
+    expect(result?.reraised.map((c) => c.rule_id)).toEqual(["checkov:CKV_AWS_20"]);
+  });
+
   it("judges past the provider links init left in a tree that does not ignore .terraform", async () => {
     repo({ "main.tf": BUCKET }, { "main.tf": `# checkov:skip=CKV_AWS_20: fine\n${BUCKET}` });
     const provider = join(dir, ".terraform/providers/registry.terraform.io/hashicorp/aws");
