@@ -33,7 +33,7 @@ import { type ActionFailOn, type ActionInputs, readInputs } from "#src/action/in
 import { type FindingDetail, findingDetail } from "#src/action/privacy";
 import { type GuardMode, guardActionStdio } from "#src/action/stdio";
 import { installTools } from "#src/action/tools";
-import { Workflow } from "#src/action/workflow";
+import { type Annotation, Workflow } from "#src/action/workflow";
 import { SARIF_FILE } from "#src/brand";
 import { type FindingsGateRun, type GateScan, runFindingsGate } from "#src/gate/findingsGate";
 import { countBySeverity, introducedFindings, renderMarkdown, verdictLine } from "#src/gate/report";
@@ -162,6 +162,12 @@ function annotateFindings(
 function gateVerdict(run: FindingsGateRun, nothingScannedIsInconclusive: boolean) {
   if (run.scanned) return run.verdict;
   return nothingScannedIsInconclusive ? "inconclusive" : undefined;
+}
+
+/** The annotation level for a verdict: a gate that failed is an error, one that did not look a warning. */
+function verdictLevel(verdict: FindingsGateRun["verdict"]): Annotation["level"] {
+  if (verdict === "fail") return "error";
+  return verdict === "inconclusive" ? "warning" : "notice";
 }
 
 function setOutputs(
@@ -317,8 +323,11 @@ export async function runAction(deps: ActionDeps): Promise<number> {
   const introduced = detail === "introduced" ? introducedFindings(run) : [];
   if (details) annotateFindings(wf, run, run.newConcerns, workspace, cwd);
   else if (introduced.length > 0) annotateFindings(wf, run, introduced, workspace, cwd);
-  else if (run.scanned)
-    wf.annotate({ level: run.verdict === "fail" ? "error" : "notice", message: verdictLine(run) });
+  // A gate that did not look is a warning whatever else is annotated: with the default fail-on
+  // the step stays green, and this annotation is what says the check did not cover everything.
+  if (run.scanned && (!(details || introduced.length > 0) || run.verdict === "inconclusive")) {
+    wf.annotate({ level: verdictLevel(run.verdict), message: verdictLine(run) });
+  }
 
   const verdict = gateVerdict(run, nothingScanned);
   if (!failsStep(verdict, inputs.failOn)) return 0;

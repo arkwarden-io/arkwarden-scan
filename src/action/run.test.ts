@@ -236,6 +236,51 @@ describe("fail-on", () => {
     expect(r.log).toContain("failing the step");
   });
 
+  // The default lets a gate that did not run end in a green step: what each value does with a
+  // crashed scan is pinned here, so a change to the default is a decision, not an accident.
+  describe("a scan that failed (crashed, or its settings could not be read)", () => {
+    beforeEach(() => {
+      state.result = { inconclusive: ["findings scan failed: boom"] };
+    });
+
+    it.each([
+      [undefined, 0],
+      ["never", 0],
+      ["fail", 0],
+      ["inconclusive", 1],
+    ])("exits with fail-on %s: %s", async (failOn, code) => {
+      const r = await act(failOn === undefined ? {} : { "fail-on": failOn });
+      expect(r.code).toBe(code);
+      expect(r.outputs).toEqual({ "findings-gate": "inconclusive" });
+    });
+
+    it("says so as a warning annotation, not a notice", async () => {
+      const r = await act();
+      expect(r.log).toContain("::warning::arkwarden-scan: inconclusive");
+      expect(r.log).not.toContain("::notice::");
+    });
+  });
+
+  it("annotates a coverage gap as a warning, also beside the findings it names", async () => {
+    state.result = {
+      concerns: [],
+      coverage: { gaps: ["trivy did not run: trivy not installed"], counted: [] },
+    };
+    expect((await act()).log).toContain("::warning::arkwarden-scan: inconclusive");
+    state.result = {
+      concerns: [concern("low")],
+      coverage: { gaps: ["trivy did not run: trivy not installed"], counted: [] },
+    };
+    const named = await act({ details: "full" });
+    expect(named.log).toContain("::warning::arkwarden-scan: inconclusive");
+    expect(named.log).toContain("::warning title=low");
+  });
+
+  it("annotates a pass as a notice", async () => {
+    state.result = { concerns: [], coverage: { gaps: [], counted: [] } };
+    expect((await act({}, PUBLIC)).log).toContain("::notice::arkwarden-scan: pass");
+  });
+
   it("decides from the verdict", () => {
     expect(failsStep(undefined, "inconclusive")).toBe(false);
     expect(failsStep("fail", "never")).toBe(false);
