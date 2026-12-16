@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from "node:fs";
 import { posix } from "node:path";
-import { walkTfFiles } from "#src/mcp/modules";
+import { walkFilesBySuffix } from "#src/mcp/modules";
 import { completeRange, fetchCommit, hasCommit, mergeBaseOf } from "#src/mcp/terraform/baseHistory";
 import { loadBaselineForRun, loadResolvedLedger } from "#src/mcp/terraform/baseline";
 import { checkOutDetached, relativeToPrefix, scanPrefix } from "#src/mcp/terraform/gitScope";
@@ -54,6 +54,20 @@ import type { ScanConfig } from "#src/utils/config/scanConfig";
 import { resolveToolSelection } from "#src/utils/config/toolSelection";
 import type { PullRequestRunContext } from "#src/utils/github/pullRequestEvent";
 import { resolveModuleCredentialEnv } from "#src/utils/setup/registryAuth";
+
+/** The files that hold Terraform or OpenTofu configuration: HCL in either dialect, and JSON syntax. */
+const CONFIGURATION_SUFFIXES = [".tf", ".tofu", ".tf.json"];
+
+/** The configuration files under `cwd`, so a tree of `.tf.json` (CDK for Terraform output) or
+ *  `.tofu` files only is a tree the gate scans, not "nothing to scan". */
+function configurationFiles(cwd: string): string[] {
+  return walkFilesBySuffix(cwd, CONFIGURATION_SUFFIXES);
+}
+
+/** The HCL files under `cwd`: the ones that carry comments, resource blocks and `moved` blocks. */
+function hclFiles(cwd: string): string[] {
+  return walkFilesBySuffix(cwd, [".tf", ".tofu"]);
+}
 
 /** The scanner entry points a scan runs through; tests pass doubles. */
 export interface ScanScanners {
@@ -137,14 +151,14 @@ async function gateScanOf(
   scanners: ScanScanners,
 ): Promise<ScannedGate | undefined> {
   const cwd = ctx.payload.cwd ?? process.cwd();
-  if (walkTfFiles(cwd).length === 0) return undefined;
+  if (configurationFiles(cwd).length === 0) return undefined;
   let outcomes: ScannerOutcome[] = [];
   const head = await scanTree(
     ctx,
     cwd,
     diffScope(ctx, cwd, scanners),
     scanners,
-    undefined,
+    reviewedConcern,
     undefined,
     (o) => {
       outcomes = o;
@@ -247,7 +261,7 @@ async function scanTree(
 function reviewedInlineKeys(base: BaseCheckout): Set<string> {
   const read = repoFileReader(base.cwd);
   const keys = new Set<string>();
-  for (const rel of walkTfFiles(base.cwd)) {
+  for (const rel of hclFiles(base.cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
@@ -259,7 +273,7 @@ function reviewedInlineKeys(base: BaseCheckout): Set<string> {
 function unreviewedInlineDirectives(cwd: string, reviewed: ReadonlySet<string>): string[] {
   const read = repoFileReader(cwd);
   const out: string[] = [];
-  for (const rel of walkTfFiles(cwd)) {
+  for (const rel of hclFiles(cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) {
@@ -356,7 +370,7 @@ async function reviewScans(
   scanners: ScanScanners,
 ): Promise<ScannedGate | undefined> {
   const cwd = ctx.payload.cwd ?? process.cwd();
-  if (walkTfFiles(cwd).length === 0) return undefined;
+  if (configurationFiles(cwd).length === 0) return undefined;
   const base = await checkOutBase(cwd, pr, ctx.tmpdir);
   const headReader = repoFileReader(cwd);
   const readHeadFile = (rel: string) => headReader(rel) ?? "";
@@ -509,7 +523,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
   const modules = new Map<string, Map<string, string>>();
   const addresses = new Map<string, Set<string>>();
   const readHead = repoFileReader(cwd);
-  for (const rel of walkTfFiles(cwd)) {
+  for (const rel of hclFiles(cwd)) {
     const src = readHead(rel);
     if (src === null) continue;
     const dir = posix.dirname(rel.replace(/\\/g, "/"));
@@ -522,7 +536,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
   }
   const readBase = repoFileReader(base.cwd);
   const baseAddresses = new Map<string, Set<string>>();
-  for (const rel of walkTfFiles(base.cwd)) {
+  for (const rel of hclFiles(base.cwd)) {
     const src = readBase(rel);
     if (src === null) continue;
     const dir = posix.dirname(rel.replace(/\\/g, "/"));

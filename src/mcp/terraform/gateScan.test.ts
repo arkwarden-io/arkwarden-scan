@@ -117,6 +117,30 @@ describe("runGateScan", () => {
     expect(gate?.[0]?.suppression).toBeDefined();
   });
 
+  it("keeps a finding in Terraform JSON syntax, as the review does", async () => {
+    const cwd = makeDir({ "main.tf": TF, "extra.tf.json": '{"resource": {}}' });
+    const json = concern("CKV_AWS_18", "extra.tf.json", "critical");
+    const vars = concern("CKV_AWS_18", "prod.auto.tfvars.json", "high");
+
+    const gate = await runGateScan(makeCtx(cwd), fakeScanners([json, vars]));
+
+    expect(gate?.map((c) => c.id).sort()).toEqual([json.id, vars.id].sort());
+  });
+
+  it.each([
+    ["Terraform JSON syntax (CDK for Terraform output)", "cdk.tf.json", '{"resource": {}}'],
+    ["OpenTofu configuration", "main.tofu", TF],
+  ])("scans a checkout whose only configuration is %s", async (_what, name, text) => {
+    const cwd = makeDir({ [name]: text });
+    const found = concern("CKV_AWS_18", name, "critical");
+    const scanners = fakeScanners([found]);
+
+    const gate = await runGateScan(makeCtx(cwd), scanners);
+
+    expect(scanners.runScannersCached).toHaveBeenCalledTimes(1);
+    expect(gate?.map((c) => c.id)).toEqual([found.id]);
+  });
+
   it("returns undefined for a checkout with no Terraform, without scanning", async () => {
     const cwd = makeDir({ "README.md": "# hi" });
     const scanners = fakeScanners([]);
