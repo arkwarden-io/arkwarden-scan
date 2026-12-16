@@ -222,7 +222,10 @@ describe("terraform init in CI", () => {
     expect(result.refused).toBe(true);
     expect(result.status).toBe(-1);
     expect(result.stderr).toContain("cannot sandbox it");
-    expect(result.stderr).toContain("tools_network: terraform=open");
+    // a setting the surface has: the command's flag, and a runner that can give the sandbox
+    expect(result.stderr).toContain("--tools-network terraform=open");
+    expect(result.stderr).toContain("Linux runner");
+    expect(result.stderr).not.toContain("tools_network");
     expect(cp.spawn).not.toHaveBeenCalled();
   });
 

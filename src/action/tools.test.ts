@@ -216,6 +216,9 @@ describe("pinArch", () => {
     expect(pinArch("linux", "arm64")).toBe("arm64");
     expect(() => pinArch("darwin", "arm64")).toThrow(/Linux runners only/);
     expect(() => pinArch("win32", "x64")).toThrow(/install-tools: false/);
+    // the way out it names must exist: terraform validate needs the sandbox of a Linux runner too
+    expect(() => pinArch("win32", "x64")).toThrow(/use a Linux runner/);
+    expect(() => pinArch("win32", "x64")).toThrow(/verdict is inconclusive/);
     expect(() => pinArch("linux", "s390x")).toThrow(/no pinned builds/);
   });
 });

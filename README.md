@@ -153,6 +153,12 @@ pinned versions and checks each download against a sha256 written in
 tool's version is checked after it is installed. The opt-out expects
 `terraform`, `trivy` and `checkov` (and `tflint` for the full flavor) on `PATH`.
 
+`terraform init` and `validate` run in a sandbox, which needs a Linux runner with `unshare` and
+`setpriv` (or passwordless `sudo` for them); GitHub-hosted `ubuntu-*` runners have both. Where
+the runner cannot give it, they are not run on the host: the verdict is `inconclusive` and the
+reason says so, and `fail-on: inconclusive` makes that fail the step. The Action has no input to
+run them unsandboxed; the `arkwarden-scan` command does, with `--tools-network terraform=open`.
+
 ## `.arkwarden.yml`
 
 The CLI and the Action read these scan keys from `.arkwarden.yml` (or

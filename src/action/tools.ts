@@ -73,7 +73,8 @@ const defaultDeps: InstallDeps = {
 export function pinArch(platform: NodeJS.Platform, arch: string): Arch {
   if (platform !== "linux") {
     throw new Error(
-      `install-tools supports Linux runners only (this one is ${platform}); set install-tools: false and put terraform, trivy and checkov on PATH`,
+      `install-tools supports Linux runners only (this one is ${platform}); use a Linux runner, since the sandbox around terraform init and validate needs one too. ` +
+        "With install-tools: false and terraform, trivy and checkov on PATH, the static scanners run and terraform validate is reported as not run, so the verdict is inconclusive",
     );
   }
   if (arch === "x64") return "amd64";
