@@ -14,9 +14,11 @@
  *
  * The lineage key adds the enclosing resource address (`aws_s3_bucket.logs`),
  * read from the source the same way resource-scoped waivers are matched. It is
- * stable across line shifts and distinct per resource. A line outside any
- * resource block (a provider block, a stray comment) has no address, and its key
- * degrades to the per-file identity rather than guessing one.
+ * stable across line shifts and distinct per resource. A finding in a `module`,
+ * `provider`, `variable`, `output`, `locals` or `terraform` block is named by
+ * that block (`module.net`), as the scan delta names it. A line outside any such
+ * block (a stray comment) has no address, and its key degrades to the per-file
+ * identity rather than guessing one.
  *
  * It is not quite per INSTANCE: two hits of one rule inside one resource (two
  * `ingress` blocks) share a key. Nothing in the source names them apart stably —
@@ -33,6 +35,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseBlocks } from "#src/mcp/terraform/hcl";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
 import { bareRuleOf, type Concern } from "#src/mcp/terraform/types";
 import { compareText } from "#src/utils/compareText";
@@ -61,6 +64,19 @@ export function lineageKeyOf(c: LineageInput, address: string | null): string {
     .slice(0, 16);
 }
 
+/** Named blocks a finding outside a resource is keyed on. */
+const NAMED_BLOCKS = ["terraform", "provider", "variable", "output", "module", "locals"];
+
+/** The enclosing named block at `line`: `module.net`, `provider.aws`, `variable.region`, `terraform`. */
+export function namedBlockAt(content: string, line: number | null): string | null {
+  if (line === null) return null;
+  for (const block of parseBlocks(content, NAMED_BLOCKS)) {
+    if (line < block.line || line > block.endLine) continue;
+    return block.labels[0] ? `${block.keyword}.${block.labels[0]}` : block.keyword;
+  }
+  return null;
+}
+
 /**
  * The address of the resource or data block enclosing each concern's line
  * (`aws_s3_bucket.logs`), reading each file at most once. Null without a reader,
@@ -87,8 +103,21 @@ export function resourceAddressResolver(
  * coarser — so a caller with no filesystem gets a stable answer, not an error.
  */
 export function lineageResolver(read?: ReadRepoFile): (c: LineageInput) => string {
-  const addressOf = resourceAddressResolver(read);
-  return (c) => lineageKeyOf(c, addressOf(c));
+  const files = new Map<string, string | null>();
+  return (c) => {
+    if (!read) return lineageKeyOf(c, null);
+    let content = files.get(c.location.file);
+    if (content === undefined) {
+      content = read(c.location.file);
+      files.set(c.location.file, content);
+    }
+    if (content === null) return lineageKeyOf(c, null);
+    // a finding in a module call, a provider or a variable is named by that block (`module.net`),
+    // so another block inserted above it does not change which of them holds the bare key
+    const address =
+      resourceAddressAt(content, c.location.line) ?? namedBlockAt(content, c.location.line);
+    return lineageKeyOf(c, address);
+  };
 }
 
 /**

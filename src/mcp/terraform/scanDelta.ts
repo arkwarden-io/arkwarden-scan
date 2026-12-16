@@ -30,7 +30,7 @@
  */
 import { posix } from "node:path";
 import { blockAddress, parseBlocks, topLevelAssignments } from "#src/mcp/terraform/hcl";
-import type { ReadRepoFile } from "#src/mcp/terraform/lineage";
+import { namedBlockAt, type ReadRepoFile } from "#src/mcp/terraform/lineage";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
 import { bareRuleOf, type Concern } from "#src/mcp/terraform/types";
 import { compareText } from "#src/utils/compareText";
@@ -125,19 +125,6 @@ function unconstrainedProvider(c: Concern): string | null {
   return /provider "([^"]+)"/.exec(c.evidence)?.[1] ?? null;
 }
 
-/** Named blocks a finding outside a resource is keyed on. */
-const IDENTIFIED_BLOCKS = ["terraform", "provider", "variable", "output", "module", "locals"];
-
-/** The enclosing named block at `line`: `provider.aws`, `variable.region`, `terraform`. */
-function blockAt(content: string, line: number | null): string | null {
-  if (line === null) return null;
-  for (const block of parseBlocks(content, IDENTIFIED_BLOCKS)) {
-    if (line < block.line || line > block.endLine) continue;
-    return block.labels[0] ? `${block.keyword}.${block.labels[0]}` : block.keyword;
-  }
-  return null;
-}
-
 export interface ScanDeltaInput {
   /** the base scan's ACTIVE concerns (suppressed ones left out). */
   base: Concern[];
@@ -199,7 +186,7 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
       if (content === null) return { dir, address: null };
       const address = resourceAddressAt(content, c.location.line);
       if (address !== null) return { dir, address };
-      const block = blockAt(content, c.location.line);
+      const block = namedBlockAt(content, c.location.line);
       return block === null ? { dir, address } : { dir, address, block };
     };
   };
