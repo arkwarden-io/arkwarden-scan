@@ -429,6 +429,10 @@ export function parseFmtOutput(stdout: string, cwd = ""): Concern[] {
 // dropped so a scan can't emit false positives from toolchain hiccups — e.g.
 // after `terraform init` (Bug 3), a crashed provider plugin surfaces as
 // "Failed to load plugin schemas", which is noise, not a defect in the HCL.
+//
+// Matched on the diagnostic's SUMMARY, which is Terraform's own wording. The detail quotes the
+// configuration, so a name in it (a resource called `uninitialized`) must not drop a real error;
+// only the instruction Terraform itself gives (`run "terraform init"`) is read there.
 const VALIDATE_NOISE = [
   "terraform init",
   "missing required provider",
@@ -440,6 +444,7 @@ const VALIDATE_NOISE = [
   "plugin did not respond",
   "could not load plugin",
 ];
+const VALIDATE_INIT_HINT = /\brun(?:ning)?:?\s+["'`]?terraform init\b/;
 
 /**
  * A local module source that resolves to no Terraform configuration, for every
@@ -588,8 +593,9 @@ export function parseValidateOutput(stdout: string, cwd = ""): Concern[] {
   const diags = (parsed.diagnostics ?? []).filter((d) => d.severity === "error");
   const concerns: Concern[] = [];
   for (const d of diags) {
-    const text = `${d.summary ?? ""} ${d.detail ?? ""}`.toLowerCase();
-    if (VALIDATE_NOISE.some((n) => text.includes(n))) continue;
+    const summary = (d.summary ?? "").toLowerCase();
+    if (VALIDATE_NOISE.some((n) => summary.includes(n))) continue;
+    if (VALIDATE_INIT_HINT.test((d.detail ?? "").toLowerCase())) continue;
     concerns.push(
       buildConcern({
         source: "terraform-validate",
