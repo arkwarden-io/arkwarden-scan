@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.6...v0.1.7) (2026-12-16)
+
+
+### Features
+
+* **exports:** publish the subpaths arkwarden-refactor imports under semver ([#29](https://github.com/arkwarden-io/arkwarden-scan/issues/29)) ([3a0c78e](https://github.com/arkwarden-io/arkwarden-scan/commit/3a0c78e01b031877ddc990ca09ee1fb60dfa51b6eed2e65f8853a8647d5e41d2))
+
 ## [0.1.6](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.5...v0.1.6) (2026-12-16)
 
 
