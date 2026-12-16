@@ -93,12 +93,14 @@
     }
   },
   "scripts": {
+    "bench:scan": "node --conditions=@arkwarden/source scripts/bench-scan.ts",
     "build": "tsc -p tsconfig.build.json",
     "build:action": "node scripts/build-action.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "clean": "rm -rf dist coverage",
     "eval:scan": "node --conditions=@arkwarden/source test/eval/run.ts",
     "format": "biome format --write .",
+    "gen:checkov-severities": "node --conditions=@arkwarden/source scripts/generate-checkov-severities.ts",
     "knip": "knip",
     "lint": "biome check .",
     "lint:ci": "biome ci .",

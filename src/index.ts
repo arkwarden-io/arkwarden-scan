@@ -76,8 +76,6 @@ import {
 import { scanPrefix as scanPrefixOf } from "#src/mcp/terraform/gitScope";
 import { markTreeUntrusted as markUntrusted } from "#src/mcp/terraform/treeTrust";
 import {
-  type Concern as ConcernShape,
-  type ConcernSuppression as ConcernSuppressionShape,
   concernKeyOf as keyOfConcern,
   type Severity as SeverityName,
   SEVERITIES as severities,
@@ -169,14 +167,14 @@ export const installScanSandbox: typeof installSandbox = installSandbox;
 // --- findings ----------------------------------------------------------------
 
 /**
- * One finding: one scanner's report of one rule at one place. `id` is a content hash, and
- * `concernKeyOf` gives its line-independent key (scanner, rule and file); the baseline also keys on
- * the enclosing resource.
+ * `Concern` is one finding: one scanner's report of one rule at one place (`id` is a content hash, and
+ * `concernKeyOf` gives the line-independent key of scanner, rule and file; the baseline also keys on
+ * the enclosing resource). `ConcernSuppression` says why a finding is suppressed: an inline comment
+ * in the tree or the suppression policy. Both are re-exported as the same symbols the package's
+ * functions return, not aliased, so a declaration that names a type inferred from one of them can
+ * point at this entry.
  */
-export type Concern = ConcernShape;
-
-/** Why a finding is suppressed: an inline comment in the tree or the suppression policy. */
-export type ConcernSuppression = ConcernSuppressionShape;
+export type { Concern, ConcernSuppression } from "#src/mcp/terraform/types";
 
 /** A finding's severity, from `critical` down to `info`. */
 export type Severity = SeverityName;

@@ -10,8 +10,9 @@
  * Terraform sandbox and the route of a tool that reads the tree's own code or
  * configuration (`configureTerraformSandbox`, `treeToolRoute`,
  * `runTreeToolSandboxed`), the isolation of a tool that holds a credential,
- * where a workflow-installed tool is found, and the module credentials' hosts
- * and directory.
+ * where a workflow-installed tool is found, the module credentials' hosts and
+ * directory, and the data directory the scanner keeps its own configuration in
+ * (`bootstrapArkwardenDataDir`).
  *
  * `markTreeWritableDuringRun` tells the scanner that something else in the
  * same process can write the checkout, so the tree tools are never run on the
@@ -40,7 +41,7 @@ export {
   runTfAsync,
   SUBPROCESS_TIMEOUT_MS,
 } from "#src/mcp/terraform/subprocess";
-export { configureTerraformSandbox } from "#src/mcp/terraform/tfSandbox";
+export { configureTerraformSandbox, terraformSandboxed } from "#src/mcp/terraform/tfSandbox";
 export { prepareToolIsolation } from "#src/mcp/terraform/toolIsolation";
 export {
   markTreeWritableDuringRun,
@@ -50,5 +51,6 @@ export {
   treeToolRoute,
 } from "#src/mcp/terraform/treeTools";
 export { workspaceToolBinary } from "#src/mcp/workspaceTool";
+export { bootstrapArkwardenDataDir } from "#src/utils/setup/fencedScratch";
 export { MODULE_FETCH_CRED_SUBDIR } from "#src/utils/setup/moduleFetch";
 export { registryHosts } from "#src/utils/setup/registryAuth";

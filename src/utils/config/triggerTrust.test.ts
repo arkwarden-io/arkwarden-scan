@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from "vitest";
-import { triggererBelowWriteReason } from "#src/utils/config/triggerTrust";
+import {
+  markRunStartedByOutsider,
+  triggererBelowWriteReason,
+} from "#src/utils/config/triggerTrust";
 
 describe("triggererBelowWriteReason", () => {
   it("says nothing when no one states who triggered the run", () => {
@@ -201,5 +204,34 @@ describe("triggererBelowWriteReason on an event that carries somebody's text", (
 
   it("says nothing when there is no workflow event at all (a local run)", () => {
     expect(triggererBelowWriteReason({})).toBeUndefined();
+  });
+});
+
+describe("markRunStartedByOutsider", () => {
+  const comment = (association: string) => ({
+    prComment: { association, author: "mallory" },
+  });
+
+  it("marks the run when its trigger is text from someone below write access", () => {
+    const state: { untrustedTextReason?: string | undefined } = {};
+    markRunStartedByOutsider(state, comment("NONE"));
+    expect(state.untrustedTextReason).toMatch(
+      /^this run was started by text from someone without write access to the repository \(.*mallory/,
+    );
+  });
+
+  it("leaves a trusted trigger and a trigger with no outside text unmarked", () => {
+    const owner: { untrustedTextReason?: string | undefined } = {};
+    markRunStartedByOutsider(owner, comment("OWNER"));
+    const dispatch: { untrustedTextReason?: string | undefined } = {};
+    markRunStartedByOutsider(dispatch, { trigger: { eventName: "workflow_dispatch" } });
+    expect(owner.untrustedTextReason).toBeUndefined();
+    expect(dispatch.untrustedTextReason).toBeUndefined();
+  });
+
+  it("keeps an earlier reason", () => {
+    const state = { untrustedTextReason: "read a comment" };
+    markRunStartedByOutsider(state, comment("NONE"));
+    expect(state.untrustedTextReason).toBe("read a comment");
   });
 });
