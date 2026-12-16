@@ -245,3 +245,56 @@ describe("scanGate: Terraform below the walk's depth", () => {
     expect(result?.concerns).toBeDefined();
   });
 });
+
+describe("scanGate: the secrets a pull request adds", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const BUCKET = (name: string) =>
+    `resource "aws_s3_bucket" "${name}" {\n  bucket = "${name}"\n}\n`;
+
+  function prRepo(): { cwd: string; baseSha: string; headSha: string } {
+    const cwd = makeDir({ "infra/main.tf": BUCKET("logs") });
+    git(cwd, "init", "-q", "-b", "main");
+    git(cwd, "-c", "user.email=t@t", "-c", "user.name=t", "add", ".");
+    git(cwd, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base");
+    const baseSha = git(cwd, "rev-parse", "HEAD");
+    mkdirSync(join(cwd, "app"), { recursive: true });
+    writeFileSync(join(cwd, "app/config.env"), "A=1\nKEY=AKIAIOSFODNN7EXAMPLE\n");
+    git(cwd, "add", ".");
+    git(cwd, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "head");
+    return { cwd, baseSha, headSha: git(cwd, "rev-parse", "HEAD") };
+  }
+
+  it("adds the secrets the PR's commits add, in any file, when betterleaks is enabled", async () => {
+    const { cwd, baseSha, headSha } = prRepo();
+    const secret = buildConcern({
+      source: "betterleaks",
+      rule: "aws-access-token",
+      file: "app/config.env",
+      line: 2,
+      severity: "critical",
+      category: "security",
+      evidence: "AWS access key: a secret is added (value redacted)",
+      remediation_hint: null,
+    });
+    secretScan.scanAddedSecrets.mockResolvedValueOnce({ ran: true, concerns: [secret] } as never);
+    const ctx = makeCtx(cwd, { toolsEnabled: parseToolSelection("+betterleaks") });
+
+    const result = await scanGate(ctx, fakeScanners([]), { baseSha, headSha });
+
+    expect(secretScan.scanAddedSecrets).toHaveBeenCalledWith(cwd, baseSha, ctx.tmpdir);
+    expect(result?.delta?.introduced.map((f) => f.concern.rule_id)).toContain(
+      "betterleaks:aws-access-token",
+    );
+    expect(result?.concerns?.map((c) => c.location.file)).toContain("app/config.env");
+  });
+
+  it("does not run betterleaks unless tools_enabled names it", async () => {
+    const { cwd, baseSha, headSha } = prRepo();
+    const ctx = makeCtx(cwd, { toolsEnabled: undefined });
+
+    await scanGate(ctx, fakeScanners([]), { baseSha, headSha });
+
+    expect(secretScan.scanAddedSecrets).not.toHaveBeenCalled();
+  });
+});
