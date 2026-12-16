@@ -41,6 +41,7 @@ import { run as runProcess } from "#src/mcp/terraform/subprocess";
 import { markTreeUntrusted } from "#src/mcp/terraform/treeTrust";
 import { type Concern, SEVERITIES } from "#src/mcp/terraform/types";
 import { neutralizeCapped } from "#src/mcp/untrustedContent";
+import { preferInstalledTools } from "#src/utils/engineProgram";
 import { setLogSink } from "#src/utils/log";
 import { setEnvVar } from "#src/utils/processEnv";
 import { redactSecrets } from "#src/utils/redact";
@@ -252,6 +253,8 @@ export async function runAction(deps: ActionDeps): Promise<number> {
         env,
       });
       (deps.setEnv ?? setEnvVar)("PATH", [bin, env.PATH].filter(Boolean).join(delimiter));
+      // the scan runs these, not a copy of the same program the runner image has in /usr/bin
+      preferInstalledTools(bin);
       wf.info(`scanners installed in ${bin}`);
     } catch (error) {
       wf.annotate({ level: "error", message: `install-tools: ${errorMessage(error)}` });

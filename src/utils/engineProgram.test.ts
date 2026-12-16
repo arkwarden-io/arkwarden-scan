@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TRUSTED_DIRS } from "@arkwarden/sandbox/trustedBinary";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { engineProgram } from "#src/utils/engineProgram";
+import { engineProgram, preferInstalledTools } from "#src/utils/engineProgram";
 
 // The real file system, as a CI run sees it: a PATH whose first entry is inside the checkout.
 describe.skipIf(process.platform === "win32")("engineProgram", () => {
@@ -26,6 +26,7 @@ describe.skipIf(process.platform === "win32")("engineProgram", () => {
     );
   });
   afterEach(() => {
+    preferInstalledTools(undefined);
     vi.unstubAllEnvs();
     rmSync(checkout, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
@@ -51,6 +52,22 @@ describe.skipIf(process.platform === "win32")("engineProgram", () => {
 
   it("leaves a program that is not installed as the bare name, so the spawn fails with ENOENT", () => {
     expect(engineProgram("iw-engine-tool-c")).toBe("iw-engine-tool-c");
+  });
+
+  it("runs the pinned install's copy, not the root-owned one a runner image carries", () => {
+    plant(outside, "sh");
+    preferInstalledTools(outside);
+    expect(engineProgram("sh")).toBe(join(outside, "sh"));
+    // a program the install lacks resolves as it always did
+    expect(engineProgram("env")).not.toBe(join(outside, "env"));
+    expect(engineProgram("env").startsWith("/")).toBe(true);
+  });
+
+  it("does not take an install directory the run's shell can write", () => {
+    const inside = join(checkout, "tools");
+    plant(inside, "sh");
+    preferInstalledTools(inside);
+    expect(engineProgram("sh").startsWith(checkout)).toBe(false);
   });
 
   it("keeps the bare name off CI", () => {

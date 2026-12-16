@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +19,7 @@ import { lineageKeyOf } from "#src/mcp/terraform/lineage";
 import { resetTreeTrust, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
 import type { Concern } from "#src/mcp/terraform/types";
 import { resolveToolSelection } from "#src/utils/config/toolSelection";
+import { engineProgram, preferInstalledTools } from "#src/utils/engineProgram";
 import { installScanLogger, log } from "#src/utils/log";
 
 // the logger src/action/main.ts installs before it runs the Action
@@ -541,6 +550,28 @@ describe("install-tools", () => {
     expect(set).toEqual([
       ["PATH", `${join(root, "toolcache", "arkwarden-scan-tools", "bin")}:/usr/bin`],
     ]);
+  });
+
+  it("makes the scan run the installed tools, not a copy of them elsewhere on the runner", async () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    try {
+      const bin = join(root, "toolcache", "arkwarden-scan-tools", "bin");
+      const install = vi.fn(async () => {
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, "sh"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(bin, "sh"), 0o755);
+        return bin;
+      });
+      await act({ "install-tools": "true" }, PRIVATE, {
+        install: install as never,
+        setEnv: () => {},
+      });
+      // a root-owned /usr/bin/sh exists on every runner: the pinned install's copy still wins
+      expect(engineProgram("sh")).toBe(join(bin, "sh"));
+    } finally {
+      preferInstalledTools(undefined);
+      vi.unstubAllEnvs();
+    }
   });
 
   it("fails the step when the install fails, before scanning", async () => {
