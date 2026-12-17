@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloudReportInput } from "#src/action/cloudReport";
 import { failsStep, runAction, sarifFileFor, scanDirectory } from "#src/action/run";
 import type { GateScan } from "#src/gate/findingsGate";
 import type { GateScanResult } from "#src/mcp/terraform/gateScan";
@@ -90,6 +92,7 @@ async function act(
     env?: Record<string, string>;
     install?: never;
     setEnv?: (n: string, v: string) => void;
+    report?: (input: CloudReportInput) => Promise<void>;
   } = {},
 ) {
   const stdout: string[] = [];
@@ -116,6 +119,7 @@ async function act(
     scan,
     ...(extra.install ? { install: extra.install } : {}),
     ...(extra.setEnv ? { setEnv: extra.setEnv } : {}),
+    ...(extra.report ? { report: extra.report } : {}),
   });
   const outputs: Record<string, string> = {};
   const raw = readFileSync(env.GITHUB_OUTPUT as string, "utf8");
@@ -128,6 +132,34 @@ async function act(
     outputs,
   };
 }
+
+describe("the Cloud report", () => {
+  it("is not made unless the workflow sets cloud: true, and leaves the outputs as they were", async () => {
+    const report = vi.fn(async () => {});
+    const off = await act({ "fail-on": "never" }, PRIVATE, { report });
+    expect(report).not.toHaveBeenCalled();
+    const on = await act({ "fail-on": "never", cloud: "true" }, PRIVATE, { report });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(on.outputs).toEqual(off.outputs);
+    expect(on.code).toBe(off.code);
+  });
+
+  it("hands the reporter the run, the api-token input and the directories", async () => {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version: "9.8.7" }));
+    const seen: CloudReportInput[] = [];
+    await act({ cloud: "true", "api-token": "akw_x" }, PRIVATE, {
+      report: async (input) => {
+        seen.push(input);
+      },
+    });
+    expect(seen).toHaveLength(1);
+    const input = seen[0] as CloudReportInput;
+    expect(input.apiToken).toBe("akw_x");
+    expect(input.version).toBe("9.8.7");
+    expect(input.cwd).toBe(join(realpathSync(workspace), "infra"));
+    expect(input.run.verdict).toBe("fail");
+  });
+});
 
 describe("outputs", () => {
   it("sets the five outputs with the meanings workflows read", async () => {

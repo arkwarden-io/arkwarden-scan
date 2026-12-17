@@ -87,6 +87,8 @@ describe("the inputs", () => {
       details: "auto",
       baseline: "pull-request",
       token: "",
+      cloud: false,
+      apiToken: "",
     });
   });
 
@@ -100,6 +102,8 @@ describe("the inputs", () => {
       INPUT_DETAILS: "counts",
       INPUT_BASELINE: "pull-request",
       INPUT_TOKEN: " ghs_example ",
+      INPUT_CLOUD: "true",
+      "INPUT_API-TOKEN": " akw_example ",
     });
     expect(inputs).toEqual({
       workingDirectory: "infra",
@@ -110,8 +114,11 @@ describe("the inputs", () => {
       details: "counts",
       baseline: "pull-request",
       token: "ghs_example",
+      cloud: true,
+      apiToken: "akw_example",
     });
     expect(readInputs({ "INPUT_TRUST-TREE": "off" }).trustTree).toBe("false");
+    expect(() => readInputs({ INPUT_CLOUD: "maybe" })).toThrow(/input cloud/);
   });
 
   it("reads require-sandbox on its own, off unless the workflow turns it on", () => {
@@ -289,6 +296,10 @@ describe("action.yml", () => {
     expect(yml).toMatch(/using: node24\n\s+main: action\/dist\/index\.mjs/);
   });
 
+  it("leaves the Cloud report off unless the workflow turns it on", () => {
+    expect(yml).toMatch(/\n {2}cloud:\n[\s\S]*?default: "false"\n/);
+  });
+
   it("defaults the base-fetch token to the workflow's own, so a private repository needs no setup", () => {
     expect(yml).toMatch(/\n {2}token:\n[\s\S]*?default: \$\{\{ github\.token \}\}\n/);
   });
@@ -303,6 +314,8 @@ describe("action.yml", () => {
       "details",
       "baseline",
       "require-sandbox",
+      "cloud",
+      "api-token",
       "token",
     ]) {
       expect(yml).toContain(`\n  ${name}:\n`);

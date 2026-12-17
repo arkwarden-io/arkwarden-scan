@@ -37,3 +37,12 @@ export const CONFIG_FILE_JSON = `.${PRODUCT_SLUG}.json`;
 export const BASELINE_FILE = `.${PRODUCT_SLUG}.baseline.json`;
 /** SARIF report. */
 export const SARIF_FILE = `${PRODUCT_SLUG}.sarif`;
+
+// ---------------------------------------------------------------------------
+// ArkWarden Cloud, which the Action reports to only when the workflow opts in.
+// ---------------------------------------------------------------------------
+
+/** The Cloud's base URL. */
+export const CLOUD_URL = "https://arkwarden.io";
+/** The audience of the GitHub Actions OIDC token the Cloud accepts. */
+export const OIDC_AUDIENCE = `${PRODUCT_SLUG}-api`;
