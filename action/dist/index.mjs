@@ -1989,7 +1989,7 @@ async function retry(fn, options = {}) {
 	}
 	throw lastError;
 }
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.3/node_modules/@arkwarden/report-contract/dist/limits.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/limits.js
 /**
 * The caps the engine truncates to and the Cloud rejects above.
 *
@@ -2070,6 +2070,9 @@ const WIRE_LIMITS = Object.freeze({
 	run_model: 128,
 	/** the engine crosswalk revision stamped on the run. */
 	crosswalk_version: 64,
+	/** `run.engine`: the name and the version of the program that produced the report. */
+	engine_name: 64,
+	engine_version: 64,
 	/** `run.pr_number` is 1 to this. */
 	pr_number_max: 1e6,
 	/** a refactor run's third-party module source and version. */
@@ -2136,6 +2139,10 @@ const WIRE_FIELD_LIMITS = Object.freeze({
 		doc_url: "doc_url",
 		suppression_reason: "suppression_reason",
 		suppression_expires: "suppression_expires"
+	},
+	engine: {
+		name: "engine_name",
+		version: "engine_version"
 	},
 	refactor: {
 		module_source: "module_source",
@@ -2232,7 +2239,7 @@ function capWire(text, max) {
 function isHighSurrogate(unit) {
 	return unit >= 55296 && unit <= 56319;
 }
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.3/node_modules/@arkwarden/report-contract/dist/enums.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/enums.js
 /**
 * How far a check actually got — the five-status honesty taxonomy.
 *
@@ -2255,7 +2262,7 @@ const ASSESSABILITIES = [
 	"inconclusive",
 	"not-code-verifiable"
 ];
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.3/node_modules/@arkwarden/report-contract/dist/posture.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/posture.js
 /**
 * The two derivations both ends of the wire run over the same findings.
 *

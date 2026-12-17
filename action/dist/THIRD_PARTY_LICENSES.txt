@@ -1807,7 +1807,7 @@ Mozilla Public License 2.0. No source file of that project is included in this
 product; its source is available at that address.
 
 ------------------------------------------------------------------------------
-@arkwarden/report-contract@0.2.3 (AGPL-3.0-only)
+@arkwarden/report-contract@0.2.4 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
