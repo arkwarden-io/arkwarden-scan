@@ -109,6 +109,12 @@ workflow. GitHub gives a pull request from a fork a read-only token, which
 `upload-sarif` cannot use, so the upload step is for pull requests from the same
 repository and for pushes.
 
+The upload sends every finding, the backlog included, not only the new ones the Action
+names. The Security tab lists them only to people with write access, but on a public
+repository anyone can read the code scanning annotations on a pull request. To keep a
+public repository to the Action's own summary, add `&& github.event.repository.private` to
+the upload step's `if`.
+
 A pull request run judges against the policy on its base branch, so a pull request
 cannot relax the gate that reviews it, and it fetches that branch (one commit) with
 the `token` input. The default, the workflow's `github.token`, is enough on a
@@ -125,7 +131,7 @@ policy (`.arkwarden.yml`, the baseline, suppression waivers) is read from `merge
 the group's parent commit, which is the base branch's tip or the head of the group queued ahead of
 it. That commit is fetched by id with the same `token`; if it cannot be fetched, or the event names
 no base, the gate is `inconclusive` and the step fails under the default `fail-on`. With
-`baseline: pull-request` the group is reviewed against `base_sha` too, and only the findings it
+`baseline: pull-request`, the default, the group is reviewed against `base_sha` too, and only the findings it
 introduces are judged.
 
 | Input | Default | What it does |
@@ -136,7 +142,7 @@ introduces are judged.
 | `install-tools` | `true` | install the pinned, checksum-verified scanners (Linux runners); `false` uses those on `PATH` |
 | `trust-tree` | `auto` | whether Terraform may run on the checkout; `auto` trusts the repository's own code, never a fork's |
 | `details` | `auto` | `auto` names findings on a private repository and, on a public one, names only the new ones and counts the rest; `counts` counts all, `full` names all |
-| `baseline` | `file` | `file` (the committed baseline), `none`, or `pull-request` (judge only what the pull request, or the merge group, introduces) |
+| `baseline` | `pull-request` | `pull-request` (judge only what the pull request, or the merge group, introduces; on a push, as `file`), `file` (the committed baseline), or `none`. `pull-request` scans the base commit too, so a pull request takes about twice as long; `file` scans once |
 | `require-sandbox` | `false` | `true` refuses a command the runner cannot sandbox instead of running it unsandboxed, and sandboxes on a CI the sandbox does not recognise; anything but `true` or `false` fails the step |
 | `token` | `${{ github.token }}` | authorises the fetch of a pull request's base branch, or of a merge group's base commit (needs `contents: read`); used for that fetch only |
 

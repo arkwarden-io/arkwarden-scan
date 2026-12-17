@@ -32,10 +32,13 @@ jobs:
           persist-credentials: false
 
       # This repository is public, so the summary, the annotations and the log carry counts only.
+      # Every step sets baseline: file: on a pull request the default compares with the base, where
+      # the fixture is the same, so nothing would be new and the gate under test would not fail.
       - id: scan
         uses: ./
         with:
           working-directory: fixtures/terraform-bad
+          baseline: file
           # the fixture fails the gate on purpose; the next step reads its outputs
           fail-on: never
 
@@ -44,6 +47,7 @@ jobs:
         continue-on-error: true
         with:
           working-directory: fixtures/terraform-bad
+          baseline: file
           fail-on: fail
 
       # The full flavor, with the findings named on purpose: the fixture is public test data.
@@ -51,6 +55,7 @@ jobs:
         uses: ./
         with:
           working-directory: fixtures/terraform-bad
+          baseline: file
           flavor: full
           details: full
           fail-on: never

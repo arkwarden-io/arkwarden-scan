@@ -658,8 +658,8 @@ describe("trust and review", () => {
     expect(untrustedTreeReason()).toBeUndefined();
   });
 
-  it("reviews the pull request against its base with baseline: pull-request", async () => {
-    await act({ baseline: "pull-request" }, prEvent("o/r"), {
+  it("reviews the pull request against its base by default", async () => {
+    await act({}, prEvent("o/r"), {
       env: { GITHUB_EVENT_NAME: "pull_request" },
     });
     // not a git checkout here, so the head is the event's
@@ -759,8 +759,8 @@ describe("trust and review", () => {
       expect(state.calls[0]?.[0].payload).toMatchObject({ severityThreshold: "high" });
     });
 
-    it("does not review the group with the default baseline", async () => {
-      await act({}, mergeGroupEvent, { env });
+    it("does not review the group with baseline: file", async () => {
+      await act({ baseline: "file" }, mergeGroupEvent, { env });
       expect(state.calls[0]?.[1]).toBeUndefined();
     });
 
@@ -780,7 +780,7 @@ describe("trust and review", () => {
   });
 
   it("does not review a push", async () => {
-    await act({ baseline: "pull-request" });
+    await act();
     expect(state.calls[0]?.[1]).toBeUndefined();
   });
 });
