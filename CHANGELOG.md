@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.9](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.8...v0.1.9) (2026-12-17)
+
+
+### Features
+
+* **action:** judge only what a pull request introduces by default, and say what a SARIF upload shows on a public repository ([#35](https://github.com/arkwarden-io/arkwarden-scan/issues/35)) ([0a731a6](https://github.com/arkwarden-io/arkwarden-scan/commit/0a731a68706b2d6c348feecabe852963013fee4425dac1aa9e827ef7557bd651))
+* **action:** report a default-branch scan to ArkWarden Cloud when the workflow sets cloud: true ([#34](https://github.com/arkwarden-io/arkwarden-scan/issues/34)) ([035bf4e](https://github.com/arkwarden-io/arkwarden-scan/commit/035bf4efdd78b94415d1e3104e9e4b839b42d9061057507ad6b48df774cebc67))
+
 ## [0.1.8](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.7...v0.1.8) (2026-12-16)
 
 
