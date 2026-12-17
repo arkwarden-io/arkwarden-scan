@@ -205,8 +205,6 @@ describe("buildReportBody", () => {
 
   it("sends only the fields the report contract carries", () => {
     const contract = reportWireContract() as { fields: Record<string, string[]> };
-    // declared by the Cloud ahead of the contract package; remove once the package carries it
-    const ahead: Record<string, string[]> = { run: ["engine"] };
     const body = buildReportBody(
       gateRun({
         concerns: [
@@ -219,14 +217,11 @@ describe("buildReportBody", () => {
       CTX,
     );
     const keysOutside = (group: string, value: object) =>
-      Object.keys(value).filter(
-        (k) => !(contract.fields[group] ?? []).includes(k) && !(ahead[group] ?? []).includes(k),
-      );
+      Object.keys(value).filter((k) => !(contract.fields[group] ?? []).includes(k));
     expect(keysOutside("report", body)).toEqual([]);
     expect(keysOutside("run", body.run)).toEqual([]);
     expect(keysOutside("finding", body.findings[0] as object)).toEqual([]);
     expect(keysOutside("review", body.run.review as object)).toEqual([]);
-    for (const key of ahead.run ?? []) expect(contract.fields.run ?? []).not.toContain(key);
   });
 });
 
