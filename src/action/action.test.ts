@@ -85,7 +85,7 @@ describe("the inputs", () => {
       installTools: true,
       trustTree: "auto",
       details: "auto",
-      baseline: "file",
+      baseline: "pull-request",
       token: "",
     });
   });

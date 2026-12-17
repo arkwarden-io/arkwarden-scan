@@ -82,7 +82,7 @@ export function readInputs(env: NodeJS.ProcessEnv): ActionInputs {
     installTools: bool(env, "install-tools", true),
     trustTree,
     details: choice(env, "details", DETAILS, "auto"),
-    baseline: choice(env, "baseline", BASELINES, "file"),
+    baseline: choice(env, "baseline", BASELINES, "pull-request"),
     token: input(env, "token"),
   };
 }

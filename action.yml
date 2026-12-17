@@ -56,14 +56,15 @@ inputs:
     default: auto
   baseline:
     description: >-
-      What a finding is new against. 'file' (the default): the committed .arkwarden.baseline.json,
-      read from the base branch on a pull request, or every open finding when there is none.
-      'none': every open finding is new. 'pull-request': on a pull_request event the base commit
-      is scanned too and only the findings the pull request introduces are judged, including a
-      finding a suppression comment added by the pull request would hide; on a merge_group event
-      the same against the group's base commit; on other events, as 'file'.
+      What a finding is new against. 'pull-request' (the default): on a pull_request event the base
+      commit is scanned too and only the findings the pull request introduces are judged, including
+      a finding a suppression comment added by the pull request would hide; on a merge_group event
+      the same against the group's base commit; on other events, as 'file'. 'file': the committed
+      .arkwarden.baseline.json, read from the base branch on a pull request, or every open finding
+      when there is none; it scans once, where 'pull-request' scans the base too. 'none': every
+      open finding is new.
     required: false
-    default: file
+    default: pull-request
   require-sandbox:
     description: >-
       Refuse any command the runner cannot sandbox instead of running it unsandboxed, and sandbox
