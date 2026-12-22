@@ -1,0 +1,5 @@
+{
+  "$comment": "DECLARED GROUND TRUTH for the CLEAN fixture: nothing in this tree is a defect that a gate should stop on. Precision is measured here, where any high or critical finding is a false positive. The medium and low findings that remain (flow logs, lifecycle rules, cross-region replication, repeated literals) are hardening advice the fixture does not claim to follow.",
+  "target": "fixtures/terraform-good-multicloud",
+  "defects": []
+}

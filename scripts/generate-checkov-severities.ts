@@ -64,6 +64,10 @@ export const OVERRIDES: Readonly<Record<string, { severity: Severity; why: strin
     severity: "medium",
     why: "the platform's sign-in layer; the function may authenticate itself",
   },
+  CKV_GCP_2: {
+    severity: "high",
+    why: "tcp/22 from the internet is rated like the AWS and Azure checks for the same exposure; trivy's own GCP-0071 rating is passed through as trivy gives it",
+  },
   CKV_GCP_59: { severity: "medium", why: "a SQL Server hardening flag" },
   CKV_LIN_2: {
     severity: "medium",

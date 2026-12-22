@@ -687,7 +687,7 @@ export const CHECKOV_SEVERITIES: Readonly<Record<string, Severity>> = {
   CKV_DIO_3: "high", // internet-exposure — Ensure the Spaces bucket is private
   CKV_DIO_4: "medium", // network-placement — Ensure the firewall ingress is not wide open
   CKV_GCP_1: "medium", // audit-logging — Ensure Stackdriver Logging is set to Enabled on Kubernetes Engine Clusters
-  CKV_GCP_2: "medium", // trivy GCP-0071 — Ensure Google compute firewall ingress does not allow unrestricted ssh access
+  CKV_GCP_2: "high", // reviewed: tcp/22 from the internet is rated like the AWS and Azure checks for the same exposure; trivy's own GCP-0071 rating is passed through as trivy gives it — Ensure Google compute firewall ingress does not allow unrestricted ssh access
   CKV_GCP_3: "high", // trivy GCP-0070 — Ensure Google compute firewall ingress does not allow unrestricted rdp access
   CKV_GCP_4: "high", // encryption-in-transit — Ensure no HTTPS or SSL proxy load balancers permit SSL policies with weak cipher suites
   CKV_GCP_6: "high", // trivy GCP-0015 — Ensure all Cloud SQL database instance requires all incoming connections to use SSL
