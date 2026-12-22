@@ -100,6 +100,23 @@ describe("cloudReportSkip", () => {
     expect(cloudReportSkip(ENV, PAYLOAD, gateRun({ scanned: false }))).toMatch(/no Terraform/);
     expect(cloudReportSkip(ENV, PAYLOAD, gateRun({ failed: true }))).toMatch(/scan failed/);
   });
+
+  it("does not report a scan that did not cover everything, whose partial snapshot would replace the findings", () => {
+    const gaps = ["trivy was not found, so its checks did not run", "module ../gone"];
+    for (const verdict of ["inconclusive", "fail"] as const) {
+      const skip = cloudReportSkip(ENV, PAYLOAD, gateRun({ verdict, gaps }));
+      expect(skip).toBe(
+        "the scan did not cover everything (2 coverage gaps), and a partial snapshot would replace the findings held in ArkWarden Cloud",
+      );
+      // the count only: a gap names files, modules and errors, and the job log may be public
+      expect(skip).not.toMatch(/trivy|gone/);
+    }
+    expect(cloudReportSkip(ENV, PAYLOAD, gateRun({ gaps: ["one"] }))).toMatch(/\(1 coverage gap\)/);
+  });
+
+  it("still reports a scan with findings and no gaps", () => {
+    expect(cloudReportSkip(ENV, PAYLOAD, gateRun({ verdict: "fail", gaps: [] }))).toBeUndefined();
+  });
 });
 
 describe("buildReportBody", () => {
@@ -336,6 +353,19 @@ describe("reportToCloud", () => {
     const log = await report({ env: { ...OIDC_ENV, GITHUB_EVENT_NAME: "pull_request" } }, fetchFn);
     expect(calls).toHaveLength(0);
     expect(log).toContain("not reported to ArkWarden Cloud: only push");
+  });
+
+  it("sends nothing from an inconclusive scan, and says why", async () => {
+    const { calls, fetchFn } = cloud([200]);
+    const log = await report(
+      { run: gateRun({ verdict: "inconclusive", gaps: ["checkov was not found"] }) },
+      fetchFn,
+    );
+    expect(calls).toHaveLength(0);
+    expect(log).toContain(
+      "not reported to ArkWarden Cloud: the scan did not cover everything (1 coverage gap)",
+    );
+    expect(log).not.toContain("checkov was not found");
   });
 
   it("warns, and sends nothing, with no credential", async () => {

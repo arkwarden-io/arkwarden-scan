@@ -134,6 +134,74 @@ async function act(
 }
 
 describe("the Cloud report", () => {
+  it("SCAN-06: an inconclusive scan reports nothing, and a counts-only run says only how many gaps", async () => {
+    const GAP = "module ../../private-modules/payments-GAPCANARY could not be resolved";
+    state.result = {
+      concerns: [concern("high")],
+      baseline: { keys: null },
+      coverage: { gaps: [GAP], counted: ["1 module could not be resolved"] },
+    };
+    const fetchSpy = vi.fn(async (_url: unknown) => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const payload = {
+      repository: { full_name: "o/r", visibility: "public", default_branch: "main" },
+    };
+    const env = {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_RUN_ID: "1",
+      GITHUB_RUN_NUMBER: "1",
+    };
+    try {
+      // the real reporter, so the skip reason is the one a job log would carry
+      const r = await act(
+        { "fail-on": "never", cloud: "true", "api-token": "akw_x", details: "counts" },
+        payload,
+        { env },
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(r.log).toContain(
+        "not reported to ArkWarden Cloud: the scan did not cover everything (1 coverage gap)",
+      );
+      // not in the log, the annotations, the step summary or the action outputs
+      for (const [where, text] of Object.entries({
+        log: r.log,
+        summary: r.summary,
+        outputs: JSON.stringify(r.outputs),
+      })) {
+        expect(text, where).not.toContain("GAPCANARY");
+        expect(text, where).not.toContain("private-modules");
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("SCAN-14: with cloud unset no request leaves the process, a default-branch push included", async () => {
+    const fetchSpy = vi.fn(async (_url: unknown) => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const payload = {
+      repository: { full_name: "o/r", visibility: "private", default_branch: "main" },
+    };
+    const env = {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_RUN_ID: "1",
+      GITHUB_RUN_NUMBER: "1",
+    };
+    try {
+      // the real reporter, not a stub: a default that turned cloud on would call fetch
+      await act({ "fail-on": "never" }, payload, { env });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      // control: the same run with cloud: true does reach for the network, so the check above can fail
+      await act({ "fail-on": "never", cloud: "true", "api-token": "akw_x" }, payload, { env });
+      expect(fetchSpy).toHaveBeenCalled();
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(/^https:\/\/arkwarden\.io\//);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("is not made unless the workflow sets cloud: true, and leaves the outputs as they were", async () => {
     const report = vi.fn(async () => {});
     const off = await act({ "fail-on": "never" }, PRIVATE, { report });
