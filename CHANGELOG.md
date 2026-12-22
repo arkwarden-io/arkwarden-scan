@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.10](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.9...v0.1.10) (2026-12-22)
+
+
+### Bug Fixes
+
+* **action:** do not report an inconclusive scan to Cloud, and rate Google Cloud SSH open to the internet high ([#39](https://github.com/arkwarden-io/arkwarden-scan/issues/39)) ([6e10995](https://github.com/arkwarden-io/arkwarden-scan/commit/6e10995b2f07aabba8fe9129daf774ca52f81ae802a42bd877ac72821d4c5967))
+
 ## [0.1.9](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.8...v0.1.9) (2026-12-17)
 
 
