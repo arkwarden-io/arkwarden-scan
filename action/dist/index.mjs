@@ -10967,7 +10967,8 @@ const MAX_REPORT_JSON_BYTES = 16e6;
 const obj$4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 /**
 * Why this run must not report, or undefined when it may. Only a run that scanned the default
-* branch on its own account reports: its findings replace the repository's in the Cloud.
+* branch on its own account reports: its findings replace the repository's in the Cloud, so a scan
+* that left something unchecked (an inconclusive verdict) does not.
 */
 function cloudReportSkip(env, payload, run) {
 	const event = env.GITHUB_EVENT_NAME ?? "";
@@ -10977,6 +10978,10 @@ function cloudReportSkip(env, payload, run) {
 	if (typeof defaultBranch === "string" && env.GITHUB_REF !== `refs/heads/${defaultBranch}`) return `only the default branch (${defaultBranch}) is reported`;
 	if (!run.scanned) return "there was no Terraform to scan";
 	if (run.failed) return "the scan failed, and an empty report would clear the repository's findings";
+	if (run.gaps.length > 0) {
+		const n = run.gaps.length;
+		return `the scan did not cover everything (${n} coverage gap${n === 1 ? "" : "s"}), and a partial snapshot would replace the findings held in ${PRODUCT_NAME} Cloud`;
+	}
 }
 /** One finding as the report carries it: no source lines, the message with secrets redacted. */
 function findingOf(c) {
@@ -51194,7 +51199,7 @@ const CHECKOV_SEVERITIES = {
 	CKV_DIO_3: "high",
 	CKV_DIO_4: "medium",
 	CKV_GCP_1: "medium",
-	CKV_GCP_2: "medium",
+	CKV_GCP_2: "high",
 	CKV_GCP_3: "high",
 	CKV_GCP_4: "high",
 	CKV_GCP_6: "high",

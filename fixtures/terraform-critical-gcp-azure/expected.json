@@ -1,0 +1,18 @@
+{
+  "$comment": "DECLARED GROUND TRUTH for the Google Cloud and Azure half of the eval (terraform-critical-multicloud holds AWS and Azure only). Hand-authored from the source, by canonical taxonomy class; every class id exists in src/mcp/terraform/taxonomy.ts.",
+  "target": "fixtures/terraform-critical-gcp-azure",
+  "defects": [
+    { "class": "gcp-storage-public-access", "file": "main.tf", "resource": "google_storage_bucket_iam_member.all_users", "min_severity": "high", "why": "roles/storage.objectViewer granted to allUsers" },
+    { "class": "gcp-storage-uniform-access", "file": "main.tf", "resource": "google_storage_bucket.public", "min_severity": "medium", "why": "uniform_bucket_level_access = false" },
+    { "class": "gcp-firewall-ssh-from-internet", "file": "main.tf", "resource": "google_compute_firewall.ssh_from_anywhere", "min_severity": "high", "why": "tcp/22 from 0.0.0.0/0" },
+    { "class": "gcp-firewall-unrestricted-ingress", "file": "main.tf", "resource": "google_compute_firewall.ssh_from_anywhere", "why": "incidental: the same rule is ingress from any IP, which trivy GCP-0027 reports on every public ingress rule" },
+    { "class": "gcp-sql-public-access", "file": "main.tf", "resource": "google_sql_database_instance.public", "min_severity": "high", "why": "ipv4_enabled with 0.0.0.0/0 authorised" },
+    { "class": "gcp-sql-require-ssl", "file": "main.tf", "resource": "google_sql_database_instance.public", "min_severity": "high", "why": "ssl_mode = ALLOW_UNENCRYPTED_AND_ENCRYPTED" },
+    { "class": "gcp-kms-key-rotation", "file": "main.tf", "resource": "google_kms_crypto_key.never_rotated", "min_severity": "high", "why": "no rotation_period" },
+    { "class": "azure-storage-https", "file": "main.tf", "resource": "azurerm_storage_account.http", "min_severity": "high", "why": "enable_https_traffic_only = false" },
+    { "class": "azure-sql-public-network-access", "file": "main.tf", "resource": "azurerm_mssql_server.public", "min_severity": "medium", "why": "public_network_access_enabled = true" },
+    { "class": "azure-sql-firewall-open", "file": "main.tf", "resource": "azurerm_mssql_firewall_rule.open", "min_severity": "high", "why": "0.0.0.0 to 255.255.255.255" },
+    { "class": "azure-nsg-rdp-from-internet", "file": "main.tf", "resource": "azurerm_network_security_group.rdp", "min_severity": "high", "why": "tcp/3389 from *" },
+    { "class": "azure-nsg-unrestricted-ingress", "file": "main.tf", "resource": "azurerm_network_security_group.rdp", "why": "incidental: the same rule is ingress from any IP (trivy AZU-0047)" }
+  ]
+}

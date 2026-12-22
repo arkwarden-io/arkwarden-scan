@@ -78,10 +78,11 @@ inputs:
       message with secrets redacted, the suppression) and the gate's verdict, never the Terraform
       itself. Only a push, schedule or workflow_dispatch run on the default branch reports, as a
       full snapshot of the repository's findings; a pull request, a merge group or any other event
-      reports nothing. The credential is the job's OIDC token (give the job
-      `permissions: id-token: write`, with the ArkWarden GitHub App installed on the repository),
-      or api-token. A report that cannot be sent is a warning and never changes the verdict or the
-      outputs.
+      reports nothing, and neither does a scan that did not cover everything (an inconclusive
+      verdict), so the Cloud keeps the findings it already holds. The credential is the job's OIDC
+      token (give the job `permissions: id-token: write`, with the ArkWarden GitHub App installed on
+      the repository), or api-token. A report that cannot be sent is a warning and never changes the
+      verdict or the outputs.
     required: false
     default: "false"
   api-token:

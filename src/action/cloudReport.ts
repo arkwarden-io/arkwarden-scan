@@ -50,7 +50,8 @@ const obj = (v: unknown): Record<string, unknown> | undefined =>
 
 /**
  * Why this run must not report, or undefined when it may. Only a run that scanned the default
- * branch on its own account reports: its findings replace the repository's in the Cloud.
+ * branch on its own account reports: its findings replace the repository's in the Cloud, so a scan
+ * that left something unchecked (an inconclusive verdict) does not.
  */
 export function cloudReportSkip(
   env: NodeJS.ProcessEnv,
@@ -71,6 +72,14 @@ export function cloudReportSkip(
   if (!run.scanned) return "there was no Terraform to scan";
   if (run.failed)
     return "the scan failed, and an empty report would clear the repository's findings";
+  // a scanner that did not run, or a module it could not read: the findings are a part of the
+  // repository's, and the report replaces all of them, so the Cloud keeps what it already holds.
+  // Only the count is said: a gap names files, modules and init errors, and the job log of a
+  // public repository is public, which is what the `details` setting keeps out.
+  if (run.gaps.length > 0) {
+    const n = run.gaps.length;
+    return `the scan did not cover everything (${n} coverage gap${n === 1 ? "" : "s"}), and a partial snapshot would replace the findings held in ${PRODUCT_NAME} Cloud`;
+  }
   return undefined;
 }
 

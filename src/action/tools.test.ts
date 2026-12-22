@@ -177,6 +177,50 @@ describe("installTools", () => {
     );
   });
 
+  // SCAN-17: whichever pinned download is wrong, the install stops, names the tool, and the
+  // runner is left without that tool and without anything unpacked from the bad bytes
+  it.each(["terraform", "tflint", "trivy", "uv", "betterleaks"])(
+    "SCAN-17: a %s archive that differs by one byte fails closed, naming it, with nothing unpacked",
+    async (tool) => {
+      const w = world();
+      const url = TOOL_PINS[tool as keyof typeof TOOL_PINS].assets.amd64.url;
+      const served = await w.deps.fetch(url);
+      const good = new Uint8Array(await served.arrayBuffer());
+      const bad = good.slice();
+      bad[0] = (bad[0] ?? 0) ^ 1;
+      const tampered = installTools(options(w, "full"), {
+        ...w.deps,
+        fetch: async (u) =>
+          u === url
+            ? { ok: true, status: 200, arrayBuffer: async () => bad.buffer as ArrayBuffer }
+            : w.deps.fetch(u),
+      });
+      await expect(tampered).rejects.toThrow(
+        new RegExp(`${tool} .*sha256 mismatch.*nothing was installed`),
+      );
+      expect(existsSync(join(root, "bin", tool))).toBe(false);
+      // no archive tool was asked to open the tampered download
+      expect(w.calls.some((c) => c.args.join(" ").includes(basename(url)))).toBe(false);
+    },
+  );
+
+  it.each(["terraform", "tflint", "trivy", "uv", "betterleaks"])(
+    "SCAN-17: a mirror that is down for %s fails the install naming it",
+    async (tool) => {
+      const w = world();
+      const url = TOOL_PINS[tool as keyof typeof TOOL_PINS].assets.amd64.url;
+      const down = installTools(options(w, "full"), {
+        ...w.deps,
+        fetch: async (u) =>
+          u === url
+            ? { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0) }
+            : w.deps.fetch(u),
+      });
+      await expect(down).rejects.toThrow(new RegExp(`${tool} .*download failed \\(HTTP 503\\)`));
+      expect(existsSync(join(root, "bin", tool))).toBe(false);
+    },
+  );
+
   it("fails on a download error", async () => {
     const w = world({ body: () => undefined as never });
     (w.deps as { fetch: InstallDeps["fetch"] }).fetch = async () => ({

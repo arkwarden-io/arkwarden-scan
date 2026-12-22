@@ -6,6 +6,7 @@
  * blocks — or passes — for the wrong reason.
  */
 import { describe, expect, it } from "vitest";
+import { CHECKOV_SEVERITIES } from "#src/mcp/terraform/checkovSeverities";
 import {
   parsePolicyIndex,
   rateChecks,
@@ -32,6 +33,18 @@ describe("rateChecks", () => {
         "aws-0107": "critical",
       }),
     ).toMatchObject({ severity: "critical", basis: "trivy AWS-0107" });
+  });
+
+  it("rates SSH open to the internet high on Google Cloud though trivy rates it medium", () => {
+    expect(
+      rate(
+        "CKV_GCP_2",
+        "Ensure Google compute firewall ingress does not allow unrestricted ssh access",
+        {
+          "gcp-0071": "medium",
+        } as never,
+      ),
+    ).toMatchObject({ severity: "high", basis: expect.stringMatching(/^reviewed: /) });
   });
 
   it("applies the title rules in order, so the narrow exception wins", () => {
@@ -69,6 +82,15 @@ describe("rateChecks", () => {
         "Ensure that RDS PostgreSQL instances use a non vulnerable version (https://aws.amazon.com/security)",
       ),
     ).toMatchObject({ basis: "known-weakness" });
+  });
+});
+
+describe("the shipped table", () => {
+  it("rates SSH open to the internet at least high on every cloud,", () => {
+    // AWS, Azure and Google Cloud have one exposure: tcp/22 from 0.0.0.0/0
+    for (const id of ["CKV_AWS_24", "CKV_AZURE_10", "CKV_GCP_2"]) {
+      expect(["high", "critical"], id).toContain(CHECKOV_SEVERITIES[id]);
+    }
   });
 });
 
