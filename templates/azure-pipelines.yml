@@ -48,7 +48,7 @@ variables:
   ARKWARDEN_SCAN_VERSION: "0.1.11" # x-release-please-version
   # The release PR carries the SHA-256 of that release's bundled command and Checkov requirements
   # (.github/workflows/release-pin.yml); the release fails if what it builds differs.
-  ARKWARDEN_SCAN_SHA256: "7467c5b60ee47c38664eb218d7b96b05faa4a9b9742e6cfd50c6d0144331b90b"
+  ARKWARDEN_SCAN_SHA256: "f626fd1afa12e43292998c37632a7efce861066ac03cf52279dfa581fc537db6"
   CHECKOV_REQUIREMENTS_SHA256: "719f18d7b92ea10c9bb70acdbebde36ae35000f5d798408d891cde4d0f2aba48"
   TERRAFORM_VERSION: "1.17.3"
   TERRAFORM_SHA256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
