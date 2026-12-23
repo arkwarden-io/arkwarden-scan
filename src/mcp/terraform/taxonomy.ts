@@ -419,9 +419,12 @@ export function dedupeCrossScanner(concerns: Concern[]): Concern[] {
     // costs a missed misconfiguration.
     if (tools.length >= 2 && !spansMultipleResources(bucket)) {
       const rep = maxSeverity(bucket);
+      // one issue, so whichever scanner explains it explains it for all of them
+      const description = rep.description ?? bucket.find((c) => c.description)?.description;
       merged.push({
         ...rep,
         evidence: CLASS_BY_ID.get(cls)?.title ?? rep.evidence,
+        ...(description ? { description } : {}),
         canonical_class: cls,
         flagged_by: tools,
       });

@@ -1633,6 +1633,7 @@ export function parseTrivyOutput(stdout: string, cwd = ""): Concern[] {
         category: "security",
         evidence: m.Message || m.Description || m.Title || rule,
         title: m.Title,
+        description: m.Description,
         code_snippet: trivyCodeSnippet(m.CauseMetadata?.Code?.Lines),
         remediation_hint: m.Resolution || m.References?.[0] || null,
         language,

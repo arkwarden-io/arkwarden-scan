@@ -889,6 +889,7 @@ export function mapExternalFindings(
       severity: normalizeExternalSeverity(finding.severity),
       category: "security",
       evidence,
+      description: neutralizeCappedOptional(finding.message),
       remediation_hint: neutralizeCappedOptional(finding.remediation, MAX_REMEDIATION_CHARS),
     });
     const acc = refAcc.get(concern.id) ?? {

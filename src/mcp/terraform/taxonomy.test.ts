@@ -128,6 +128,21 @@ describe("dedupeCrossScanner", () => {
     expect(out[0]?.evidence).toBe("S3 bucket not encrypted at rest");
   });
 
+  it("keeps the description of whichever tool gives one", () => {
+    const [merged] = dedupeCrossScanner([
+      concern({
+        id: "t",
+        source: "trivy",
+        rule_id: "trivy:AVD-AWS-0088",
+        severity: "high",
+        description: "Data at rest is readable by anyone with the disk.",
+      }),
+      concern({ id: "c", source: "checkov", rule_id: "checkov:CKV_AWS_19", severity: "critical" }),
+    ]);
+    expect(merged?.source).toBe("checkov");
+    expect(merged?.description).toBe("Data at rest is readable by anyone with the disk.");
+  });
+
   it("does NOT merge two distinct same-tool resources in one file", () => {
     const a = concern({ id: "a", source: "checkov", rule_id: "checkov:CKV_AWS_19" });
     const b = concern({

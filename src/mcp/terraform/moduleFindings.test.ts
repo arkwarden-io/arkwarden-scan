@@ -17,6 +17,7 @@ function trivyFinding(id: string, startLine: number, occurrences: object[]) {
     ID: id,
     Severity: "HIGH",
     Message: `${id} message`,
+    Description: `${id} description`,
     Status: "FAIL",
     CauseMetadata: { Resource: "module.uploads", StartLine: startLine, Occurrences: occurrences },
   };
@@ -47,6 +48,7 @@ describe("parseTrivyOutput — findings inside a fetched module", () => {
     expect(c?.evidence).toBe(
       "AWS-0086 message — inside the module: module.uploads.aws_s3_bucket_public_access_block.this[0] (main.tf:917)",
     );
+    expect(c?.description).toBe("AWS-0086 description");
     // the module's code is not where the reader is pointed
     expect(c?.code_snippet).toBeNull();
   });

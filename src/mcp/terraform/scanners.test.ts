@@ -525,6 +525,17 @@ describe("parseTrivyOutput", () => {
     });
   });
 
+  it("keeps the description beside the message, and not when it is the evidence already", () => {
+    expect(parseTrivyOutput(sample)[0]?.description).toBe(
+      "S3 encryption should be enabled for buckets at rest.",
+    );
+    const noMessage = JSON.parse(sample);
+    delete noMessage.Results[0].Misconfigurations[0].Message;
+    const [concern] = parseTrivyOutput(JSON.stringify(noMessage));
+    expect(concern?.evidence).toBe("S3 encryption should be enabled for buckets at rest.");
+    expect(concern).not.toHaveProperty("description");
+  });
+
   it("drops Status: PASS misconfigurations (defensive against --include-non-failures)", () => {
     const withPass = JSON.stringify({
       Results: [

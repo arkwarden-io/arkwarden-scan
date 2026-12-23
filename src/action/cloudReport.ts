@@ -87,6 +87,7 @@ export function cloudReportSkip(
 function findingOf(c: Concern) {
   const hint = c.remediation_hint?.trim();
   const doc = ruleDocUrl(c);
+  const description = c.description?.trim();
   return {
     concern_id: capWire(c.id, WIRE_LIMITS.concern_id),
     concern_key: concernKeyOf(c),
@@ -97,6 +98,9 @@ function findingOf(c: Concern) {
     // the scanners report what the code says; this scanner maps no control it cannot see
     assessability: "fail" as const,
     evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
+    ...(description
+      ? { description: clipField("finding", "description", redactSecrets(description)) }
+      : {}),
     file: clipField("finding", "file", c.location.file),
     ...(c.location.line ? { line: c.location.line } : {}),
     // a hint that is only a URL is the rule's page, which `doc_url` carries
