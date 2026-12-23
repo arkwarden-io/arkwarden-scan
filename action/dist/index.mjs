@@ -52245,7 +52245,7 @@ function scanAutoMergedProviderUpdates(input) {
 		...gap ? { gaps: [gap] } : {}
 	};
 }
-// node_modules/.pnpm/@arkwarden+nomenclature@0.1.7/node_modules/@arkwarden/nomenclature/dist/src/aws.js
+// node_modules/.pnpm/@arkwarden+nomenclature@0.1.8/node_modules/@arkwarden/nomenclature/dist/src/aws.js
 const aws = {
 	$schema: "../../schema/rules.schema.json",
 	cloud: "aws",
@@ -62524,7 +62524,7 @@ const aws = {
 function awsResource(terraformType) {
 	return Object.hasOwn(aws.resources, terraformType) ? aws.resources[terraformType] : void 0;
 }
-// node_modules/.pnpm/@arkwarden+nomenclature@0.1.7/node_modules/@arkwarden/nomenclature/dist/src/azure.js
+// node_modules/.pnpm/@arkwarden+nomenclature@0.1.8/node_modules/@arkwarden/nomenclature/dist/src/azure.js
 const azure = {
 	$schema: "../../schema/rules.schema.json",
 	cloud: "azure",
@@ -71211,7 +71211,7 @@ function abbreviationFor(entry, args = {}) {
 	for (const variant of entry.abbreviation_variants ?? []) if (conditionHolds(variant.when, args)) return variant.abbreviation;
 	return entry.abbreviation;
 }
-// node_modules/.pnpm/@arkwarden+nomenclature@0.1.7/node_modules/@arkwarden/nomenclature/dist/src/google.js
+// node_modules/.pnpm/@arkwarden+nomenclature@0.1.8/node_modules/@arkwarden/nomenclature/dist/src/google.js
 const google = {
 	$schema: "../../schema/rules.schema.json",
 	cloud: "google",
@@ -83548,7 +83548,7 @@ function egressIsolationOf(tool) {
 function noteScannerExposed(tool) {
 	exposed.add(tool);
 }
-// node_modules/.pnpm/@arkwarden+attest@0.3.1/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
+// node_modules/.pnpm/@arkwarden+attest@0.3.4/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
 /**
 * Compromised-toolchain gate.
 *
