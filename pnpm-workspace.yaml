@@ -26,3 +26,10 @@ minimumReleaseAgeExclude:
 # the runner is bumped past the fix.
 patchedDependencies:
   '@stryker-mutator/vitest-runner@10.0.0': patches/@stryker-mutator__vitest-runner@10.0.0.patch
+
+# Security overrides for transitive dev tooling whose parents pin a vulnerable version. The
+# `pkg@<patched` selector makes an entry inert once normal resolution reaches the patched line.
+# Delete an entry when `pnpm audit` is clean without it.
+overrides:
+  "qs@<6.16.1": "^6.16.1" # GHSA-q8mj-m7cp-5q26 and the later qs advisories (via @stryker-mutator/core>typed-rest-client)
+  "minimatch@<11.0.8": "^11.0.8" # escape() and globparts advisories (via @stryker-mutator/core)
