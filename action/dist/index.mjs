@@ -1989,7 +1989,7 @@ async function retry(fn, options = {}) {
 	}
 	throw lastError;
 }
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/limits.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.7/node_modules/@arkwarden/report-contract/dist/limits.js
 /**
 * The caps the engine truncates to and the Cloud rejects above.
 *
@@ -2025,6 +2025,8 @@ const WIRE_LIMITS = Object.freeze({
 	compliance_per_finding: 64,
 	rule_id: 256,
 	evidence: 2e3,
+	/** what the check looks for and why it matters, in the scanner's own words. `evidence` is what it saw. */
+	finding_description: 2e3,
 	file: 1024,
 	code_snippet: 2e3,
 	remediation_hint: 2e3,
@@ -2068,11 +2070,24 @@ const WIRE_LIMITS = Object.freeze({
 	run_trigger: 64,
 	/** the AI model the run resolved. */
 	run_model: 128,
+	/** `run.action_version`: the version of the Action that sent the report. */
+	run_action_version: 40,
+	/** `run.harness`: the agent harness that drove the run. */
+	run_harness: 40,
+	/** `run.model_provider`: who served the model (a provider name, never a key or an endpoint). */
+	run_model_provider: 40,
+	/** `run.runner_os`: the runner's operating system. */
+	run_runner_os: 20,
 	/** the engine crosswalk revision stamped on the run. */
 	crosswalk_version: 64,
 	/** `run.engine`: the name and the version of the program that produced the report. */
 	engine_name: 64,
 	engine_version: 64,
+	/** providers listed in `run.providers`; the rest are dropped. */
+	run_providers: 50,
+	/** a provider's registry address, e.g. `registry.terraform.io/hashicorp/aws`. */
+	provider_source: 200,
+	provider_version: 64,
 	/** `run.pr_number` is 1 to this. */
 	pr_number_max: 1e6,
 	/** a refactor run's third-party module source and version. */
@@ -2123,6 +2138,10 @@ const WIRE_FIELD_LIMITS = Object.freeze({
 		external_run_id: "run_external_id",
 		trigger: "run_trigger",
 		model: "run_model",
+		action_version: "run_action_version",
+		harness: "run_harness",
+		model_provider: "run_model_provider",
+		runner_os: "run_runner_os",
 		engine_crosswalk_version: "crosswalk_version"
 	},
 	finding: {
@@ -2133,6 +2152,7 @@ const WIRE_FIELD_LIMITS = Object.freeze({
 		source: "finding_source",
 		rule_id: "rule_id",
 		evidence: "evidence",
+		description: "finding_description",
 		file: "file",
 		code_snippet: "code_snippet",
 		remediation_hint: "remediation_hint",
@@ -2143,6 +2163,10 @@ const WIRE_FIELD_LIMITS = Object.freeze({
 	engine: {
 		name: "engine_name",
 		version: "engine_version"
+	},
+	provider: {
+		source: "provider_source",
+		version: "provider_version"
 	},
 	refactor: {
 		module_source: "module_source",
@@ -2239,7 +2263,7 @@ function capWire(text, max) {
 function isHighSurrogate(unit) {
 	return unit >= 55296 && unit <= 56319;
 }
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/enums.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.7/node_modules/@arkwarden/report-contract/dist/enums.js
 /**
 * How far a check actually got — the five-status honesty taxonomy.
 *
@@ -2262,7 +2286,7 @@ const ASSESSABILITIES = [
 	"inconclusive",
 	"not-code-verifiable"
 ];
-// node_modules/.pnpm/@arkwarden+report-contract@0.2.4/node_modules/@arkwarden/report-contract/dist/posture.js
+// node_modules/.pnpm/@arkwarden+report-contract@0.2.7/node_modules/@arkwarden/report-contract/dist/posture.js
 /**
 * The two derivations both ends of the wire run over the same findings.
 *
@@ -10087,6 +10111,7 @@ function concernId(source, ruleId, file, line) {
 */
 function buildConcern(input) {
 	const { source, rule, file, line, severity, category, evidence, remediation_hint } = input;
+	const description = input.description?.trim();
 	const base = {
 		id: concernId(source, rule, file, line),
 		source,
@@ -10095,6 +10120,7 @@ function buildConcern(input) {
 		category,
 		evidence,
 		...input.title ? { title: input.title } : {},
+		...description && description !== evidence.trim() ? { description } : {},
 		location: {
 			file,
 			line
@@ -10987,6 +11013,7 @@ function cloudReportSkip(env, payload, run) {
 function findingOf(c) {
 	const hint = c.remediation_hint?.trim();
 	const doc = ruleDocUrl(c);
+	const description = c.description?.trim();
 	return {
 		concern_id: capWire(c.id, WIRE_LIMITS.concern_id),
 		concern_key: concernKeyOf(c),
@@ -10996,6 +11023,7 @@ function findingOf(c) {
 		category: c.category,
 		assessability: "fail",
 		evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
+		...description ? { description: clipField("finding", "description", redactSecrets(description)) } : {},
 		file: clipField("finding", "file", c.location.file),
 		...c.location.line ? { line: c.location.line } : {},
 		...hint && !/^https?:\/\//i.test(hint) ? { remediation_hint: clipField("finding", "remediation_hint", redactSecrets(hint)) } : {},
@@ -51761,6 +51789,7 @@ function relocateToCalls(findings) {
 			severity: concern.severity,
 			category: concern.category,
 			evidence: concern.evidence,
+			description: concern.description,
 			remediation_hint: concern.remediation_hint,
 			code_snippet: null,
 			...concern.language ? { language: concern.language } : {}
@@ -84789,6 +84818,7 @@ function parseTrivyOutput(stdout, cwd = "") {
 				category: "security",
 				evidence: m.Message || m.Description || m.Title || rule,
 				title: m.Title,
+				description: m.Description,
 				code_snippet: trivyCodeSnippet(m.CauseMetadata?.Code?.Lines),
 				remediation_hint: m.Resolution || m.References?.[0] || null,
 				language
