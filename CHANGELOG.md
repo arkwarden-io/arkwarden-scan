@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.11](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.10...v0.1.11) (2026-12-23)
+
+
+### Features
+
+* report the scanner's description of each finding ([#49](https://github.com/arkwarden-io/arkwarden-scan/issues/49)) ([0b5906b](https://github.com/arkwarden-io/arkwarden-scan/commit/0b5906bf9c749b0ca74a14334aab480aa226b3ebf6bc890666d592b265510fea))
+
+
+### Build & Dependencies
+
+* **deps-dev:** move qs and minimatch past their published advisories ([#42](https://github.com/arkwarden-io/arkwarden-scan/issues/42)) ([db3f371](https://github.com/arkwarden-io/arkwarden-scan/commit/db3f371d43d306a24363af71bb94a8733d9ad95138d1cc02b6bf84a084dd53dc))
+* **deps:** update the npm dependencies and rebuild the Action bundle ([#45](https://github.com/arkwarden-io/arkwarden-scan/issues/45)) ([8558333](https://github.com/arkwarden-io/arkwarden-scan/commit/855833341c1e228eabebd830b4d076bcacbcdb17db5709e6edc7cbe82fb12cd7))
+
 ## [0.1.10](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.9...v0.1.10) (2026-12-22)
 
 
