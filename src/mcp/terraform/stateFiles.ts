@@ -53,8 +53,7 @@ const STATE_FILE_PATHSPECS = ["*.tfstate", "*.tfstate.backup", "*.tfstate.*.back
 export const MAX_STATE_FILE_FINDINGS = 25;
 
 export type StateFileScan =
-  | { ok: true; paths: string[]; capped: number }
-  | { ok: false; reason: string };
+  { ok: true; paths: string[]; capped: number } | { ok: false; reason: string };
 
 /**
  * List state files tracked by git under `cwd`.

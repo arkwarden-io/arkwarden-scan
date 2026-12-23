@@ -167,9 +167,7 @@ export function gateBaseRef(env: NodeJS.ProcessEnv = liveEnv()): string | undefi
  * treating "no base" as "not a PR" is the mistake it exists to prevent.
  */
 export type GateBase =
-  | { kind: "base"; ref: string }
-  | { kind: "none-trusted" }
-  | { kind: "not-a-pr" };
+  { kind: "base"; ref: string } | { kind: "none-trusted" } | { kind: "not-a-pr" };
 
 export function gateBase(env: NodeJS.ProcessEnv = liveEnv()): GateBase {
   const ref = gateBaseRef(env);
