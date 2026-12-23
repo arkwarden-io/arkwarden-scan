@@ -108,8 +108,7 @@ export interface IacInventory {
 }
 
 export type InventoryParse =
-  | { ok: true; inventory: IacInventory }
-  | { ok: false; code: InventoryRejectCode; reason: string };
+  { ok: true; inventory: IacInventory } | { ok: false; code: InventoryRejectCode; reason: string };
 
 export type InventoryRejectCode =
   | "iac_inventory_invalid"

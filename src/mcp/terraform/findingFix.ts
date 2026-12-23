@@ -34,10 +34,7 @@ import { compareText } from "#src/utils/compareText";
  */
 
 type FixOutcome =
-  | "fix_in_root"
-  | "fix_module_call_input"
-  | "fix_module_source"
-  | "module_input_or_report";
+  "fix_in_root" | "fix_module_call_input" | "fix_module_source" | "module_input_or_report";
 
 /** A `module` call, as the fix needs it. */
 export interface FixModuleCall {

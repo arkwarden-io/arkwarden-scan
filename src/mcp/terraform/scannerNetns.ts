@@ -52,9 +52,7 @@ import { isCiRun, runnerEnv } from "#src/utils/processEnv";
 export type EgressIsolation = "kernel" | "partial";
 
 export type Netns =
-  | { method: "none" }
-  | { method: "userns" }
-  | { method: "sudo"; uid: number; gid: number };
+  { method: "none" } | { method: "userns" } | { method: "sudo"; uid: number; gid: number };
 
 const NONE: Netns = { method: "none" };
 

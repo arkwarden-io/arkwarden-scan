@@ -45,9 +45,7 @@ export interface SourceFile {
  * bytes") is not the sentence for either walk bound.
  */
 export type TreeTruncation =
-  | NonNullable<WalkResult["truncated"]>
-  | { reason: "byte-budget"; budget: number }
-  | null;
+  NonNullable<WalkResult["truncated"]> | { reason: "byte-budget"; budget: number } | null;
 
 export interface SourceTree {
   files: SourceFile[];
