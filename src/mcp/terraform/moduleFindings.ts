@@ -81,6 +81,7 @@ export function relocateToCalls(findings: ModuleFinding[]): Concern[] {
       severity: concern.severity,
       category: concern.category,
       evidence: concern.evidence,
+      description: concern.description,
       remediation_hint: concern.remediation_hint,
       // the scanner's snippet is the module's code; the location is now the call
       code_snippet: null,

@@ -46,6 +46,10 @@ export interface Concern {
    *  betterleaks rule description), the same for every finding of the rule.
    *  Absent when the scanner gives none. NOT part of the content `id`. */
   title?: string;
+  /** what the check looks for and why it matters, in the scanner's own words (trivy
+   *  `Description`, an external feed's `message` beside its `title`). Absent when the
+   *  scanner gives none, or when `evidence` already is that text. NOT part of the `id`. */
+  description?: string;
   location: { file: string; line: number | null };
   /** the IaC language the flagged file is written in (from the scanner's own
    * classification — trivy `Type` / checkov `check_type`). Absent on the
@@ -159,8 +163,11 @@ export function buildConcern(input: {
   language?: IacLanguage | null;
   /** the scanner's title for the check; descriptive only, never hashed. */
   title?: string | null | undefined;
+  /** the scanner's description of the check; left out when `evidence` already says it. */
+  description?: string | null | undefined;
 }): Concern {
   const { source, rule, file, line, severity, category, evidence, remediation_hint } = input;
+  const description = input.description?.trim();
   const base = {
     id: concernId(source, rule, file, line),
     source,
@@ -169,6 +176,7 @@ export function buildConcern(input: {
     category,
     evidence,
     ...(input.title ? { title: input.title } : {}),
+    ...(description && description !== evidence.trim() ? { description } : {}),
     location: { file, line },
     ...(input.language ? { language: input.language } : {}),
   };

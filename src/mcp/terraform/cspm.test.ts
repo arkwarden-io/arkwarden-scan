@@ -337,6 +337,18 @@ describe("mapExternalFindings — third-party text is neutralised on entry (LLM0
     expect(out).toBe("real detail");
   });
 
+  it("keeps the message as the description when the title is the evidence", () => {
+    const { concerns } = mapExternalFindings(
+      alert({ title: "Bucket is public", message: "Anyone <b>can</b> read it" }) as Parameters<
+        typeof mapExternalFindings
+      >[0],
+      index(),
+    );
+    expect(concerns[0]?.evidence).toBe("Bucket is public");
+    expect(concerns[0]?.description).toMatch(/^Anyone .*read it$/);
+    expect(concerns[0]?.description).not.toContain("<b>");
+  });
+
   it("still passes ordinary prose through unchanged", () => {
     expect(evidenceFor({ title: "S3 bucket is publicly readable" })).toBe(
       "S3 bucket is publicly readable",

@@ -124,6 +124,7 @@ describe("buildReportBody", () => {
     const secret = `ghp_${"A".repeat(36)}`;
     const c = concern({
       evidence: `token ${secret} in the provider block`,
+      description: `Anyone can read the bucket. ${secret}`,
       code_snippet: 'password = "hunter2"',
       remediation_hint: "Set acl to private",
     });
@@ -141,6 +142,7 @@ describe("buildReportBody", () => {
       line: 2,
       remediation_hint: "Set acl to private",
     });
+    expect(body.findings[0]?.description).toMatch(/^Anyone can read the bucket\. /);
   });
 
   it("names each file from the repository root when a directory was scanned", () => {
@@ -153,6 +155,7 @@ describe("buildReportBody", () => {
     const url = "https://docs.example.com/CKV_AWS_20";
     const body = buildReportBody(gateRun({ concerns: [concern({ remediation_hint: url })] }), CTX);
     expect(body.findings[0]).not.toHaveProperty("remediation_hint");
+    expect(body.findings[0]).not.toHaveProperty("description");
     expect(body.findings[0]?.doc_url).toBe(url);
   });
 
