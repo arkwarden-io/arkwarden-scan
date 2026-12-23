@@ -24,11 +24,11 @@ footers
     changes in the subject; that belongs in the body.
 - **Blank line** between subject and body. Always.
 - **Body** — wrap at 72 columns. Required for anything beyond a trivial change.
-- **Footers** — `BREAKING CHANGE: <what breaks and what to do>`, `Closes #123`,
-  `Refs #123`.
+- **Footers** — `Closes #123`, `Refs #123`.
 
-Breaking changes take `!` before the colon (`feat(api)!: …`) **and** a
-`BREAKING CHANGE:` footer.
+Never mark a change as breaking, with `!` before the colon or a
+`BREAKING CHANGE:` footer: `pr-validation.yml` refuses a title with `!`. Say in
+the body what users must change, for the release and upgrade notes.
 
 ## Choosing the type
 
@@ -112,13 +112,13 @@ committed symlink cannot widen what a scan reads.
 ```
 
 ```
-feat(cli)!: exit 1 on findings at or above the threshold
+feat(cli): exit 1 on findings at or above the threshold
 
 The CLI exited 0 whatever it found, so a pipeline that forgot to parse
 the report passed every scan. It now exits 1 when a finding meets
 --fail-on, and 0 otherwise.
 
-BREAKING CHANGE: pipelines that relied on exit 0 with findings must
+To upgrade: pipelines that relied on exit 0 with findings must
 pass --fail-on none.
 ```
 
@@ -135,9 +135,8 @@ Bad — and why:
 ## This repository
 
 **The type cuts releases.** release-please derives the version from the commit
-type. Below 1.0, `feat` and `fix` bump the patch and a `BREAKING CHANGE` footer
-(or `!`) bumps the minor; workflows will pin the root Action's MINOR float tag
-(`@v0.1`) precisely because breaking changes land there. A mislabelled type does
+type: below 1.0, `feat` and `fix` bump the patch, and workflows pin the root
+Action's MINOR float tag (`@v0.1`). A mislabelled type does
 not just look wrong in the log; it cuts the wrong release.
 
 Never hand-edit `version` in `package.json`, `CHANGELOG.md` or
