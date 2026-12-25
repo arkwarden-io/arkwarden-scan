@@ -109,6 +109,7 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
   private readonly timeoutMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly changesCache = new Map<number, Promise<LatestChanges>>();
+  private viewer: Promise<string> | undefined;
 
   constructor(options: AzureDevOpsClientOptions) {
     this.options = options;
@@ -177,7 +178,10 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
     return files;
   }
 
-  /** Pull Request Threads - List. */
+  /**
+   * Pull Request Threads - List. Anyone who can comment can set a thread's properties, so they are
+   * honoured only on a thread whose first comment the token's own identity wrote.
+   */
   async listThreads(number: number): Promise<HostThread[]> {
     const body = await this.get(this.repoPath(`/pullRequests/${id(number)}/threads`));
     const threads: HostThread[] = [];
@@ -185,8 +189,11 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
       const thread = rec(raw);
       if (thread.isDeleted === true) continue;
       const comments: HostComment[] = [];
+      let firstAuthorId = "";
       for (const rawComment of arr(thread.comments)) {
         const comment = rec(rawComment);
+        // The first comment is number 1, deleted or not: a later one never stands in for it.
+        if (Number(comment.id) === 1) firstAuthorId = str(rec(comment.author).id);
         // System comments (a vote, a push) are not part of a conversation.
         if (comment.isDeleted === true || comment.commentType === "system") continue;
         comments.push({
@@ -196,12 +203,17 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
         });
       }
       if (comments.length === 0) continue;
+      const properties = unwrapProperties(rec(thread.properties));
+      const ours =
+        Object.keys(properties).length > 0 &&
+        firstAuthorId !== "" &&
+        firstAuthorId.toLowerCase() === (await this.currentUser());
       threads.push({
         id: Number(thread.id),
         state: openStatus(thread.status) ? "open" : "resolved",
         anchor: anchorOf(rec(thread.threadContext)),
         comments,
-        properties: unwrapProperties(rec(thread.properties)),
+        properties: ours ? properties : {},
       });
     }
     return threads;
@@ -403,6 +415,33 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
     return str(only.id);
   }
 
+  /**
+   * The id of the identity behind the token, lower-cased (`_apis/connectionData`, which the REST
+   * reference does not list and which has only a preview version). Not yet read from a live
+   * organisation.
+   */
+  private currentUser(): Promise<string> {
+    if (this.viewer === undefined) {
+      const pending = this.request(
+        "GET",
+        "/_apis/connectionData",
+        {},
+        undefined,
+        this.base,
+        `${API_VERSION}-preview`,
+      ).then((body) => {
+        const userId = str(rec(body.authenticatedUser).id);
+        if (userId === "") throw new Error("Azure DevOps did not say whose token this is");
+        return userId.toLowerCase();
+      });
+      this.viewer = pending;
+      pending.catch(() => {
+        this.viewer = undefined;
+      });
+    }
+    return this.viewer;
+  }
+
   fetchPullRequestRefspec(_number: number, _into?: string): string {
     throw new HostUnsupportedError(
       "azure-devops",
@@ -504,10 +543,11 @@ export class AzureDevOpsClient implements GitHostClient, GitHostWriter {
     query: Record<string, string>,
     payload?: Json | Json[],
     base: string = this.base,
+    apiVersion: string = API_VERSION,
   ): Promise<Json> {
     const url = new URL(`${base}${path}`);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
-    url.searchParams.set("api-version", API_VERSION);
+    url.searchParams.set("api-version", apiVersion);
     const headers: Record<string, string> = {
       Authorization: this.authorization,
       Accept: "application/json",
