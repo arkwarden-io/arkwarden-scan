@@ -188,6 +188,96 @@ and the GitLab and Azure Pipelines templates take the same switch from the envir
 `ARKWARDEN_REQUIRE_SANDBOX` (`true`, `false`, `1` or `0`; anything else ends the run with no
 verdict, exit code 2).
 
+### Findings on your architecture, with ArkWarden Blastmap
+
+[ArkWarden Blastmap](https://github.com/arkwarden-io/arkwarden-blastmap) draws what Scan found
+on your repository's architecture, in one comment on the pull request. It needs an architecture
+file in the repository (`blastmap.arch.json` below).
+
+The workflow has two jobs so that the scanners run where no token can write to the repository
+or upload to ArkWarden Cloud. The second job can comment, and runs no code from the pull
+request; it gets Scan's SARIF report as an artifact.
+
+```yaml
+# .github/workflows/arkwarden-scan.yml
+name: ArkWarden Scan
+on:
+  pull_request:
+  push:
+    branches: [main] # your default branch: its run saves the blast document pull requests compare with
+permissions: {}
+concurrency:
+  group: arkwarden-scan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a newer push supersedes a pull request's scan
+jobs:
+  scan:
+    name: ArkWarden Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      gate: ${{ steps.scan.outputs.findings-gate }}
+      sarif: ${{ steps.scan.outputs.findings-sarif-path != '' }}
+    steps:
+      - uses: actions/checkout@<sha> # pin a full commit SHA
+        with:
+          fetch-depth: 0 # full history, so the pull request's base can be read
+          persist-credentials: false
+      - id: scan
+        uses: arkwarden-io/arkwarden-scan@<sha> # pin a full commit SHA
+        with:
+          # A failed gate fails a pull request's check. A push run must succeed: Blastmap compares pull requests
+          # with the last successful push run of this workflow, so a failed one would leave them without a base.
+          fail-on: ${{ github.event_name == 'pull_request' && 'fail' || 'never' }}
+      - uses: actions/upload-artifact@<sha> # pin a full commit SHA
+        # Also after a failed gate, as long as Scan wrote its SARIF: the map shows what blocked the change.
+        if: ${{ !cancelled() && steps.scan.outputs.findings-sarif-path != '' }}
+        with:
+          name: arkwarden-scan-sarif
+          path: ${{ steps.scan.outputs.findings-sarif-path }}
+          retention-days: 1
+  map:
+    name: ArkWarden Blastmap
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.outputs.sarif == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # find and download the base branch's blast document
+      pull-requests: write # Blastmap's one comment on the pull request
+    steps:
+      - uses: actions/checkout@<sha> # pin a full commit SHA
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@<sha> # pin a full commit SHA
+        with:
+          name: arkwarden-scan-sarif
+          path: sarif
+      - uses: arkwarden-io/arkwarden-blastmap@<sha> # pin a full commit SHA
+        with:
+          architecture: blastmap.arch.json # your architecture file
+          sarif: sarif/*.sarif
+          gate: ${{ needs.scan.outputs.gate }}
+```
+
+The artifact holds every finding, the backlog included, and on a public repository anyone
+signed in to GitHub can download it until it expires (one day here).
+
+To also send the map to ArkWarden Cloud (this needs its GitHub App), add one permission to
+the `map` job and one input to the Blastmap step. The step then fails if the map is not kept.
+
+```yaml
+    permissions:
+      id-token: write # the OIDC token the map is sent with
+```
+
+```yaml
+        with:
+          cloud-upload: true
+```
+
 ### Reporting to ArkWarden Cloud
 
 The Action sends nothing anywhere unless the workflow sets `cloud: true`. Then a run on the
