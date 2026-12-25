@@ -15,8 +15,10 @@ run-name: "Release · ${{ github.ref_name }}"
 #   3. build           — install, build and pack with a read-only token; hands the
 #                        tarball to `publish` as an artifact whose checksum goes
 #                        through a job output.
-#   4. publish         — no install, no build, the only job with OIDC: checks the
-#                        checksum, attests provenance, publishes that exact
+#                        `rebuild` repeats it on a second runner and passes on
+#                        only the checksum.
+#   4. publish         — no install, no build, the only job with OIDC: checks that the
+#                        two builds agree and the checksum, attests provenance, publishes that exact
 #                        tarball to npm through OIDC trusted publishing (no
 #                        npm token), attaches the bundled command and its checksum
 #                        to the GitHub Release, and moves the vN / vN.M float tags.
@@ -215,12 +217,67 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # REBUILD. The same build again, on a second runner, keeping only the digest of its
+  # checksum file. `publish` and `image-build` use nothing unless the two digests match,
+  # so output that differs from one build to the next (tampering that depends on the runner,
+  # the job or something fetched while building) stops the release. It cannot see a change
+  # that both builds make alike, such as one from the locked compiler. Keep its steps the
+  # same as `build`'s; `test/releaseWorkflow.test.ts` compares them.
+  rebuild:
+    needs: [release-please, verify]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.pack.outputs.sums_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          # No dependency cache: a cache any pull-request run can populate must not
+          # feed the code that produces the published tarball.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # `--ignore-scripts`: pack must not run a lifecycle script of its own. The
+      # tarball is the exact artefact `publish` ships. The bundled command and the
+      # Checkov requirements file go beside it: they are the release assets the CI
+      # templates and the image install from (docs/RELEASING.md, "Release assets").
+      - name: Pack the tarball, bundle the command and checksum them
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir release-out
+          npm pack --ignore-scripts --pack-destination release-out
+          pnpm build:cli release-out
+          # The templates pin these two files' sha256 (release-pin.yml wrote the pins onto the
+          # release PR). A bundle that is not the pinned one stops the release here, before
+          # anything is published.
+          node scripts/pin-templates.mjs --check release-out
+          cd release-out
+          tarballs=(*.tgz)
+          [ "${#tarballs[@]}" = "1" ] || { echo "expected exactly one tarball"; exit 1; }
+          # one line per file handed over; `publish` and `image-build` reject any file not listed
+          sha256sum -- *.tgz arkwarden-scan.mjs checkov-requirements.txt THIRD_PARTY_LICENSES.txt > SHA256SUMS
+          cat SHA256SUMS
+          echo "sums_sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
   # PUBLISH. Holds the npm OIDC and attestation capability, so it runs NO
   # dependency install, NO build and NO repository code: it checks the checksums
   # of what `build` handed over, attests those exact bytes and publishes that
   # exact tarball. Keep it that way.
   publish:
-    needs: [release-please, verify, build]
+    needs: [release-please, verify, build, rebuild]
     if: >-
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||
@@ -246,10 +303,13 @@ jobs:
         id: files
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+          REBUILT_SUMS_SHA256: ${{ needs.rebuild.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           cd release-out
           [ -n "$EXPECTED_SUMS_SHA256" ] || { echo "build published no checksum"; exit 1; }
+          [ "$EXPECTED_SUMS_SHA256" = "$REBUILT_SUMS_SHA256" ] \
+            || { echo "the two builds differ: build $EXPECTED_SUMS_SHA256, rebuild ${REBUILT_SUMS_SHA256:-none}"; exit 1; }
           [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$EXPECTED_SUMS_SHA256" ] \
             || { echo "SHA256SUMS does not match the build job's checksum"; exit 1; }
           sha256sum --check --strict SHA256SUMS
@@ -399,7 +459,7 @@ jobs:
   # passed that assertion. The tarball's checksum and the image id go through
   # job OUTPUTS, which the artifact store does not control.
   image-build:
-    needs: [release-please, verify, build]
+    needs: [release-please, verify, build, rebuild]
     if: >-
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||
@@ -425,10 +485,13 @@ jobs:
       - name: Take the bundled command from the build job's checked files
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+          REBUILT_SUMS_SHA256: ${{ needs.rebuild.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           cd release-out
           [ -n "$EXPECTED_SUMS_SHA256" ] || { echo "build published no checksum"; exit 1; }
+          [ "$EXPECTED_SUMS_SHA256" = "$REBUILT_SUMS_SHA256" ] \
+            || { echo "the two builds differ: build $EXPECTED_SUMS_SHA256, rebuild ${REBUILT_SUMS_SHA256:-none}"; exit 1; }
           [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$EXPECTED_SUMS_SHA256" ] \
             || { echo "SHA256SUMS does not match the build job's checksum"; exit 1; }
           sha256sum --check --strict SHA256SUMS

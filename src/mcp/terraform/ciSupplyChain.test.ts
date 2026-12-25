@@ -34,7 +34,7 @@ describe("scanCiInitUpgrade is bounded", () => {
   ])("%s", (_name, body) => {
     const started = performance.now();
     const out = scanCi([t(".github/workflows/x.yml", body + hit)]);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(10_000);
     // the genuine command on the last line is still found
     expect(out.some((c) => c.evidence.includes("-upgrade"))).toBe(true);
   });

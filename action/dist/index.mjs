@@ -11068,6 +11068,7 @@ function gateBlock(run, sha, rebase) {
 function buildReportBody(run, ctx) {
 	const rebase = (c) => rebaseConcern(c, ctx.relDir);
 	const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
+	const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
 	const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
 	const engine = {
 		name: CLI_BIN,
@@ -11087,6 +11088,7 @@ function buildReportBody(run, ctx) {
 			...ctx.env.GITHUB_RUN_ID ? { external_run_id: clipField("run", "external_run_id", ctx.env.GITHUB_RUN_ID) } : {},
 			...ctx.env.GITHUB_EVENT_NAME ? { trigger: clipField("run", "trigger", ctx.env.GITHUB_EVENT_NAME) } : {},
 			status: "success",
+			...cut.length > 0 ? { incomplete_sources: cut } : {},
 			...engine.version.length > 0 && engine.version.length <= 64 ? { engine } : {},
 			...gate ? { review: gate } : {}
 		}
@@ -84356,8 +84358,9 @@ async function ensureTflintInit(cwd, extraEnv) {
 }
 /** shape a tflint result into an outcome. */
 /**
-* A scanner that exited non-zero with nothing on stdout produced no report — it
-* crashed, timed out or was killed. The JSON parsers read empty stdout as `{}`,
+* A scanner with nothing on stdout produced no report, whatever its exit status: it
+* crashed, timed out, was killed or was replaced by something that does nothing. Each
+* prints a report even when it finds nothing. The JSON parsers read empty stdout as `{}`,
 * so without this check the run would record a clean scan it never did.
 */
 /** Why a scanner's report could not be read. The scanner then counts as not
@@ -84366,7 +84369,7 @@ function unparsedReason(tool, error) {
 	return `could not parse ${tool} json output: ${errorMessage(error).slice(0, 200)}`;
 }
 function noReport(tool, r) {
-	if (r.status === 0 || r.stdout.trim() !== "") return null;
+	if (r.stdout.trim() !== "") return null;
 	const why = r.stderr.trim().split(/\r?\n/).at(-1)?.trim().slice(0, 200) || "no output";
 	return skipped(tool, `${tool} exited ${r.status} without a report: ${why}`);
 }

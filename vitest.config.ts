@@ -8,6 +8,9 @@ export default defineConfig({
   ssr: { resolve: { conditions: ["@arkwarden/source"] } },
   test: {
     environment: "node",
+    // many tests start real processes; five seconds is not enough for them on a busy machine
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ["src/**/*.test.ts", "test/**/*.test.ts", "scripts/**/*.test.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/.pnpm-store/**"],
     // clears the CI markers and a pull request's run context in every worker (see the file)

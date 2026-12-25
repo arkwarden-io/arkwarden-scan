@@ -64,6 +64,16 @@ describe("a scanner that exits without a report", () => {
     },
   );
 
+  it.each(["checkov", "trivy", "tflint"])(
+    "%s that exits 0 and writes nothing is skipped too, not clean",
+    async (tool) => {
+      scans.set(tool, { status: 0, stdout: "", stderr: "", missing: false });
+      const outcome = (await runScanners(CWD)).find((o) => o.source === tool);
+      expect(outcome?.ran).toBe(false);
+      expect(outcome?.skipped_reason).toBe(`${tool} exited 0 without a report: no output`);
+    },
+  );
+
   it("a timeout (status -1, nothing written) is not a clean scan either", async () => {
     scans.set("trivy", { status: -1, stdout: "", stderr: "trivy timed out", missing: false });
     const outcome = (await runScanners(CWD)).find((o) => o.source === "trivy");

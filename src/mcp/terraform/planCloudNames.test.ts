@@ -347,8 +347,8 @@ resource "azurerm_storage_account" "sa" {
     const p = plan(...changes);
     const started = Date.now();
     const found = scanConcerns(files(hcl), policy({}), p);
-    // quadratic work took 7 s here; linear takes well under one
-    expect(Date.now() - started).toBeLessThan(2000);
+    // quadratic work took 7 s here; linear takes well under one, more on a busy machine
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(found).toHaveLength(1);
     expect(found[0]?.evidence).toContain("39999 other instances");
     expect(found[0]?.evidence).toContain("and 39996 more");

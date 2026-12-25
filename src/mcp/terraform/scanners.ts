@@ -1025,8 +1025,9 @@ async function ensureTflintInit(cwd: string, extraEnv?: Record<string, string>):
 
 /** shape a tflint result into an outcome. */
 /**
- * A scanner that exited non-zero with nothing on stdout produced no report — it
- * crashed, timed out or was killed. The JSON parsers read empty stdout as `{}`,
+ * A scanner with nothing on stdout produced no report, whatever its exit status: it
+ * crashed, timed out, was killed or was replaced by something that does nothing. Each
+ * prints a report even when it finds nothing. The JSON parsers read empty stdout as `{}`,
  * so without this check the run would record a clean scan it never did.
  */
 /** Why a scanner's report could not be read. The scanner then counts as not
@@ -1037,7 +1038,7 @@ function unparsedReason(tool: "tflint" | "trivy" | "checkov", error: unknown): s
 }
 
 function noReport(tool: "tflint" | "trivy" | "checkov", r: RunResult): ScannerOutcome | null {
-  if (r.status === 0 || r.stdout.trim() !== "") return null;
+  if (r.stdout.trim() !== "") return null;
   const why = r.stderr.trim().split(/\r?\n/).at(-1)?.trim().slice(0, 200) || "no output";
   return skipped(tool, `${tool} exited ${r.status} without a report: ${why}`);
 }

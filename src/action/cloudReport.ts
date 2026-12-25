@@ -176,6 +176,8 @@ export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
   // the Cloud keys a finding by its path in the repository, not in the scanned directory
   const rebase = (c: Concern) => rebaseConcern(c, ctx.relDir);
   const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
+  // findings past the cap are not fixed: naming their scanners keeps the Cloud's stored ones
+  const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
   const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
   const engine: ReportEngine = { name: CLI_BIN, version: ctx.version };
   const gate = ctx.sha ? gateBlock(run, ctx.sha, rebase) : undefined;
@@ -198,6 +200,7 @@ export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
         ? { trigger: clipField("run", "trigger", ctx.env.GITHUB_EVENT_NAME) }
         : {}),
       status: "success" as const,
+      ...(cut.length > 0 ? { incomplete_sources: cut } : {}),
       // no mode and no model: the Cloud records a full repository run, told apart by `engine`
       ...(engine.version.length > 0 && engine.version.length <= 64 ? { engine } : {}),
       ...(gate ? { review: gate } : {}),
