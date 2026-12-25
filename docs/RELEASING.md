@@ -58,6 +58,10 @@ against, not whatever is newest in range that day:
   Checkov from.
 - `SHA256SUMS`: the sha256 of every release file, the npm tarball included.
 
+The release builds these twice, on two runners, and publishes nothing unless both
+give the same `SHA256SUMS`. This catches output that differs between builds, not a
+change both builds make alike (such as one from the locked compiler).
+
 The templates do not take a hash from the release they download: each carries
 `ARKWARDEN_SCAN_SHA256` and `CHECKOV_REQUIREMENTS_SHA256`, written by this repository
 before the release exists, so replacing the assets on the release does not replace
