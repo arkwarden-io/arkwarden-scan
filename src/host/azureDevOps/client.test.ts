@@ -333,6 +333,7 @@ describe("listChangedFiles", () => {
 describe("listThreads", () => {
   it("maps state, anchor, comments and string properties; skips deleted and system items", async () => {
     const { client: c } = client({
+      "GET /fabrikam/_apis/connectionData": { authenticatedUser: { id: "bot-id" } },
       [`GET ${PR}/threads`]: {
         count: 4,
         value: [
@@ -354,7 +355,7 @@ describe("listThreads", () => {
                 parentCommentId: 0,
                 content: "Should we add a comment?",
                 commentType: "text",
-                author: { uniqueName: "bot@x" },
+                author: { uniqueName: "bot@x", id: "bot-id" },
               },
               {
                 id: 2,
@@ -416,6 +417,27 @@ describe("listThreads", () => {
         properties: {},
       },
     ]);
+  });
+});
+
+describe("listThreads ownership", () => {
+  it("does not believe a thread whose first comment was deleted, though ours is the next", async () => {
+    const { client: c } = client({
+      "GET /fabrikam/_apis/connectionData": { authenticatedUser: { id: "bot-id" } },
+      [`GET ${PR}/threads`]: {
+        value: [
+          {
+            id: 150,
+            properties: { "arkwarden.findingsGate": { $type: "System.String", $value: "4" } },
+            comments: [
+              { id: 1, isDeleted: true, commentType: "text", author: { id: "someone-else" } },
+              { id: 2, parentCommentId: 1, content: "reply", author: { id: "bot-id" } },
+            ],
+          },
+        ],
+      },
+    });
+    expect((await c.listThreads(22))[0]?.properties).toEqual({});
   });
 });
 
@@ -940,6 +962,7 @@ describe("recorded from a live organisation", () => {
       isDeleted: false,
     });
     const { client: c } = client({
+      "GET /fabrikam/_apis/connectionData": { authenticatedUser: { id: BUILD_SERVICE.id } },
       [`GET ${PR}/threads`]: {
         value: [
           refUpdate(5, "5cb1a0bee71dd0fc49796e590b4411931e9cc09e"),

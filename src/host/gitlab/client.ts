@@ -317,7 +317,8 @@ export class GitLabClient implements GitHostClient, GitHostWriter {
 
   /**
    * Merge requests - Update a merge request. `closed` is `state_event: close`, `open` is `reopen`.
-   * A draft change rewrites the `Draft:` prefix, so without a new title the current one is read.
+   * GitLab keeps the draft state in the title's `Draft:` prefix, so a change of one without the
+   * other reads the merge request first and keeps the one not asked for.
    * The description is made {@link inert}: quick actions run on an update too.
    */
   async updatePullRequest(
@@ -325,12 +326,15 @@ export class GitLabClient implements GitHostClient, GitHostWriter {
     update: PullRequestUpdate,
   ): Promise<{ readonly number: number; readonly url: string }> {
     const payload: Json = {};
-    if (update.draft !== undefined) {
-      const title =
-        update.title ?? str(rec((await this.request("GET", this.mrPath(number, ""))).json).title);
-      payload.title = draftTitle(title, update.draft);
-    } else if (update.title !== undefined) {
-      payload.title = update.title;
+    if (update.title !== undefined || update.draft !== undefined) {
+      const current =
+        update.title !== undefined && update.draft !== undefined
+          ? undefined
+          : rec((await this.request("GET", this.mrPath(number, ""))).json);
+      payload.title = draftTitle(
+        update.title ?? str(current?.title),
+        update.draft ?? current?.draft === true,
+      );
     }
     if (update.body !== undefined) payload.description = cap(inert(update.body));
     if (update.state !== undefined) {
