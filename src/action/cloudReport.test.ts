@@ -214,13 +214,14 @@ describe("buildReportBody", () => {
     expect(buildReportBody(gateRun(), { ...CTX, version: "" }).run).not.toHaveProperty("engine");
   });
 
-  it("caps the findings at the Cloud's limit", () => {
+  it("caps the findings at the Cloud's limit, and names the scanners whose findings were cut", () => {
     const many = Array.from({ length: WIRE_LIMITS.findings + 5 }, (_, i) =>
       concern({ id: `c-${i}` }),
     );
-    expect(buildReportBody(gateRun({ concerns: many }), CTX).findings).toHaveLength(
-      WIRE_LIMITS.findings,
-    );
+    const body = buildReportBody(gateRun({ concerns: many }), CTX);
+    expect(body.findings).toHaveLength(WIRE_LIMITS.findings);
+    expect(body.run.incomplete_sources).toEqual([many[0]?.source]);
+    expect(buildReportBody(gateRun(), CTX).run).not.toHaveProperty("incomplete_sources");
   });
 
   it("sends only the fields the report contract carries", () => {
