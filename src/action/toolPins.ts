@@ -30,7 +30,7 @@ const TERRAFORM = "1.17.3";
 const TFLINT = "0.66.0";
 const TRIVY = "0.76.2";
 const UV = "0.13.14";
-const BETTERLEAKS = "2.0.0-rc.1";
+const BETTERLEAKS = "2.0.3";
 
 export const TOOL_PINS = {
   terraform: {
@@ -90,11 +90,11 @@ export const TOOL_PINS = {
     assets: {
       amd64: {
         url: `https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS}/betterleaks_${BETTERLEAKS}_linux_x64.tar.gz`,
-        sha256: "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404",
+        sha256: "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac",
       },
       arm64: {
         url: `https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS}/betterleaks_${BETTERLEAKS}_linux_arm64.tar.gz`,
-        sha256: "88e96e09b0c44dd45c2991173340e035850a700040f8fa894cb53f745b4cb56b",
+        sha256: "8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927",
       },
     },
   },

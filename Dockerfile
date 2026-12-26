@@ -89,9 +89,9 @@ ARG TRIVY_SHA256_AMD64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54
 ARG TRIVY_SHA256_ARM64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
 # Betterleaks (MIT) is the secret scanner of `--flavor full`; src/action/toolPins.ts pins the
 # same release and hashes (test/dockerfileToolPins.test.ts keeps them equal).
-ARG BETTERLEAKS_VERSION=2.0.0-rc.1
-ARG BETTERLEAKS_SHA256_AMD64=ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404
-ARG BETTERLEAKS_SHA256_ARM64=88e96e09b0c44dd45c2991173340e035850a700040f8fa894cb53f745b4cb56b
+ARG BETTERLEAKS_VERSION=2.0.3
+ARG BETTERLEAKS_SHA256_AMD64=08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac
+ARG BETTERLEAKS_SHA256_ARM64=8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927
 ARG CHECKOV_VERSION=3.3.22
 
 # The CI templates download this same uv release to install Checkov from the same requirements

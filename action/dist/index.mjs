@@ -33998,7 +33998,7 @@ const TERRAFORM = "1.17.3";
 const TFLINT = "0.66.0";
 const TRIVY = "0.76.2";
 const UV = "0.13.14";
-const BETTERLEAKS = "2.0.0-rc.1";
+const BETTERLEAKS = "2.0.3";
 const TOOL_PINS = {
 	terraform: {
 		version: TERRAFORM,
@@ -34057,11 +34057,11 @@ const TOOL_PINS = {
 		assets: {
 			amd64: {
 				url: `https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS}/betterleaks_${BETTERLEAKS}_linux_x64.tar.gz`,
-				sha256: "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404"
+				sha256: "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac"
 			},
 			arm64: {
 				url: `https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS}/betterleaks_${BETTERLEAKS}_linux_arm64.tar.gz`,
-				sha256: "88e96e09b0c44dd45c2991173340e035850a700040f8fa894cb53f745b4cb56b"
+				sha256: "8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927"
 			}
 		}
 	}
@@ -86219,8 +86219,9 @@ function failedToRun(outcome) {
 * switched off explicitly (flags and environment both), and the report is
 * written redacted, so the secret is never in a file, a log or a comment.
 *
-* v2 ONLY. v2 changed the command line and the report format. A v1 binary is
-* reported as not run rather than parsed wrongly.
+* 2.0.3 OR LATER. v2 changed the command line and the report format, and its
+* final releases replaced the pre-releases' `--log-opts` with `--revision`. An
+* older binary is reported as not run rather than parsed wrongly.
 */
 /** `name = "…"` or `"name": '…',` and nothing else, not even a comment */
 const ONE_ASSIGNMENT = /^\s*(?:"[\w.-]+"|'[\w.-]+'|[\w.-]+)\s*[=:]\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*,?\s*$/;
@@ -86296,7 +86297,8 @@ async function scanAddedSecrets(cwd, mergeBase, tmp) {
 		const r = await runAsync("betterleaks", [
 			"git",
 			top,
-			`--log-opts=${mergeBase}..HEAD`,
+			`--revision=${mergeBase}..HEAD`,
+			"--allow-external-objects",
 			"--validate=false",
 			"--analyze=false",
 			"--redact",
@@ -86329,7 +86331,7 @@ async function scanAddedSecrets(cwd, mergeBase, tmp) {
 		} catch (error) {
 			return {
 				ran: false,
-				reason: r.status !== 0 ? `betterleaks exited ${r.status}: ${why}` : `${error}`,
+				reason: /unknown flag/.test(why) ? `betterleaks 2.0.3 or later is required (${why})` : r.status !== 0 ? `betterleaks exited ${r.status}: ${why}` : `${error}`,
 				concerns: []
 			};
 		}

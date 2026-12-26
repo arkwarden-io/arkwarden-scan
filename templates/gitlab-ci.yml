@@ -72,9 +72,9 @@ arkwarden-scan:
       echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum --check --strict
       tar -xzf trivy.tar.gz -C /usr/local/bin trivy
       # Optional: secret detection with Betterleaks v2 (MIT). Uncomment to install it.
-      # v=2.0.0-rc.1
+      # v=2.0.3
       # curl -sSfLo betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${v}/betterleaks_${v}_linux_x64.tar.gz"
-      # echo "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404  betterleaks.tar.gz" | sha256sum --check --strict
+      # echo "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac  betterleaks.tar.gz" | sha256sum --check --strict
       # tar -xzf betterleaks.tar.gz -C /usr/local/bin betterleaks
       # ArkWarden Scan is the one bundled file of its release, every dependency inside it, so what
       # runs is the tree that release was tested with and not whatever is newest in range today.

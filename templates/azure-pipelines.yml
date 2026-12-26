@@ -147,10 +147,10 @@ stages:
           # Optional: secret detection with Betterleaks v2 (MIT). Uncomment to install it.
           # - script: |
           #     set -euo pipefail
-          #     v=2.0.0-rc.1
+          #     v=2.0.3
           #     cd "$(Agent.TempDirectory)"
           #     curl -sSfLo betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${v}/betterleaks_${v}_linux_x64.tar.gz"
-          #     echo "ccbbf68d0a403af44ed5d118c495d20c06bbf39d09129d2ae733d69aa9242404  betterleaks.tar.gz" | sha256sum --check --strict
+          #     echo "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac  betterleaks.tar.gz" | sha256sum --check --strict
           #     tar -xzf betterleaks.tar.gz -C "$(Agent.TempDirectory)/bin" betterleaks
           #   displayName: Install Betterleaks
 
