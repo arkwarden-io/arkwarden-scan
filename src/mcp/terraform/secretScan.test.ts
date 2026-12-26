@@ -11,7 +11,7 @@ const report = (findings: unknown[]) =>
   JSON.stringify({
     schema_version: "1",
     findings,
-    scan: { state: "complete", betterleaks_version: "v2.0.0-rc.1", num_findings: findings.length },
+    scan: { state: "complete", betterleaks_version: "v2.0.3", num_findings: findings.length },
   });
 
 describe("parseBetterleaksReport", () => {
@@ -144,5 +144,39 @@ describe("scanAddedSecrets", () => {
     expect(scan.concerns).toHaveLength(4);
     const shows = vi.mocked(run).mock.calls.filter(([, args]) => args[0] === "show");
     expect(shows.map(([, args]) => args[1])).toEqual(["abc1234:a.tf", "abc1234:b.tf"]);
+  });
+
+  it("scans only the pull request's commits, redacted, and never contacts a provider", async () => {
+    vi.mocked(run).mockReturnValue({ status: 0, stdout: "/repo\n", stderr: "", missing: false });
+    vi.mocked(runAsync).mockClear();
+    await scanAddedSecrets("/repo", "base", tmpdir());
+    const [cmd, args, , env] = vi.mocked(runAsync).mock.calls[0] ?? [];
+    expect(cmd).toBe("betterleaks");
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--revision=base..HEAD",
+        "--allow-external-objects",
+        "--validate=false",
+        "--analyze=false",
+        "--redact",
+      ]),
+    );
+    // in v2 `-v` no longer means verbose: it sends found credentials to their providers
+    expect(args).not.toContain("-v");
+    expect(args).not.toContain("-a");
+    expect(env).toEqual({ BETTERLEAKS_VALIDATE: "false", BETTERLEAKS_ANALYZE: "false" });
+  });
+
+  it("names the version it needs when the installed one is a pre-release", async () => {
+    vi.mocked(run).mockReturnValue({ status: 0, stdout: "/repo\n", stderr: "", missing: false });
+    vi.mocked(runAsync).mockResolvedValue({
+      status: 126,
+      stdout: "",
+      stderr: "Usage: betterleaks git\n\nbetterleaks: error: unknown flag --revision\n",
+      missing: false,
+    });
+    const scan = await scanAddedSecrets("/repo", "base", tmpdir());
+    expect(scan).toMatchObject({ ran: false, concerns: [] });
+    expect(scan.reason).toMatch(/^betterleaks 2\.0\.3 or later is required/);
   });
 });

@@ -13,8 +13,9 @@
  * switched off explicitly (flags and environment both), and the report is
  * written redacted, so the secret is never in a file, a log or a comment.
  *
- * v2 ONLY. v2 changed the command line and the report format. A v1 binary is
- * reported as not run rather than parsed wrongly.
+ * 2.0.3 OR LATER. v2 changed the command line and the report format, and its
+ * final releases replaced the pre-releases' `--log-opts` with `--revision`. An
+ * older binary is reported as not run rather than parsed wrongly.
  */
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -136,7 +137,10 @@ export async function scanAddedSecrets(
       [
         "git",
         top,
-        `--log-opts=${mergeBase}..HEAD`,
+        `--revision=${mergeBase}..HEAD`,
+        // a worktree or a clone made with --shared keeps its objects outside the
+        // checkout, and betterleaks reads no commit of it without this
+        "--allow-external-objects",
         "--validate=false",
         "--analyze=false",
         "--redact",
@@ -170,7 +174,11 @@ export async function scanAddedSecrets(
         (sha, path, line) => linesOf(sha, path)?.[line - 1] ?? null,
       );
     } catch (error) {
-      const reason = r.status !== 0 ? `betterleaks exited ${r.status}: ${why}` : `${error}`;
+      const reason = /unknown flag/.test(why)
+        ? `betterleaks 2.0.3 or later is required (${why})`
+        : r.status !== 0
+          ? `betterleaks exited ${r.status}: ${why}`
+          : `${error}`;
       return { ran: false, reason, concerns: [] };
     }
     if (!parsed.complete || r.status !== 0) {
