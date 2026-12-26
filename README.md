@@ -227,9 +227,10 @@ jobs:
       - id: scan
         uses: arkwarden-io/arkwarden-scan@<sha> # pin a full commit SHA
         with:
-          # A failed gate fails a pull request's check. A push run must succeed: Blastmap compares pull requests
-          # with the last successful push run of this workflow, so a failed one would leave them without a base.
-          fail-on: ${{ github.event_name == 'pull_request' && 'fail' || 'never' }}
+          # A failed or inconclusive gate fails a pull request's check. A push run must succeed: Blastmap compares
+          # pull requests with the last successful push run of this workflow, so a failed one would leave them
+          # without a base.
+          fail-on: ${{ github.event_name == 'pull_request' && 'inconclusive' || 'never' }}
       - uses: actions/upload-artifact@<sha> # pin a full commit SHA
         # Also after a failed gate, as long as Scan wrote its SARIF: the map shows what blocked the change.
         if: ${{ !cancelled() && steps.scan.outputs.findings-sarif-path != '' }}
