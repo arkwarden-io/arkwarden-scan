@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.12](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.11...v0.1.12) (2026-12-26)
+
+
+### Bug Fixes
+
+* **host:** keep a merge request's draft state, and trust only the tool's own Azure DevOps threads ([#50](https://github.com/arkwarden-io/arkwarden-scan/issues/50)) ([546a49d](https://github.com/arkwarden-io/arkwarden-scan/commit/546a49dd846fe846fe87b1cf019700a6ad1ceeffadac00c2e1e7b5142b7ab5ca))
+* **scanners:** scan for secrets with Betterleaks 2.0.3, whose final release dropped the flag Scan used ([#55](https://github.com/arkwarden-io/arkwarden-scan/issues/55)) ([68a84ef](https://github.com/arkwarden-io/arkwarden-scan/commit/68a84ef00f4eacf4791e8ed8c9c3f4cc6ded489e26b0cf757c07df55b38ac765))
+* **scan:** never let a scan with an empty scanner report or cut findings read as complete ([#52](https://github.com/arkwarden-io/arkwarden-scan/issues/52)) ([097e9af](https://github.com/arkwarden-io/arkwarden-scan/commit/097e9af9ea6ae290b4fab230076daeec0b559e660339072ba2ea2f18205dce2c))
+
+
+### Documentation
+
+* fail a pull request in the Blastmap workflow when Scan could not cover everything ([#54](https://github.com/arkwarden-io/arkwarden-scan/issues/54)) ([62238db](https://github.com/arkwarden-io/arkwarden-scan/commit/62238db638bb4077351cf3d208fefb7667b70ad1712be6f69f3715e8e0926305))
+* show the two-job workflow that maps findings with Blastmap ([#53](https://github.com/arkwarden-io/arkwarden-scan/issues/53)) ([e072a64](https://github.com/arkwarden-io/arkwarden-scan/commit/e072a648417e71a07d9796c84fc9807e4ee2b4924c86dfabf673588198429084))
+
 ## [0.1.11](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.10...v0.1.11) (2026-12-23)
 
 
