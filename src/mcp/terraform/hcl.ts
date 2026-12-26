@@ -64,10 +64,9 @@ export function skipNonCode(s: string, i: number): { end: number; endsLine: bool
   // (writeOnly, governance, tfquery, the provider-schema cross-check) closed the
   // block early, at the wrong line. `endsLine` is false because a block comment
   // can end mid-statement (`foo = /* why */ "x"`); one that ends at a line
-  // boundary is handled by the caller's own newline branch. The cost is that a
-  // block comment OPENING a line hides the argument after it on that same line
-  // (`/* note */ foo = 1`) — a missed finding, never a wrong one, which is the
-  // direction this module degrades in everywhere else.
+  // boundary is handled by the caller's own newline branch. A caller that tracks
+  // where a statement starts keeps that across a block comment: `/* note */ foo = 1`
+  // still opens with `foo` (see [[topLevelEntries]]).
   if (ch === "/" && s[i + 1] === "*") {
     const close = s.indexOf("*/", i + 2);
     // unterminated: the rest of the file is comment, which is what HCL does too.
@@ -635,6 +634,8 @@ export interface HclEntry {
  * heredoc whose body is arbitrary text.
  */
 function valueEnd(body: string, from: number): { end: number; complete: boolean } {
+  // where the value stops when only block comments follow it on its line
+  let trailing = -1;
   let depth = 0;
   for (let i = from; i < body.length; i++) {
     const span = skipNonCode(body, i);
@@ -644,16 +645,34 @@ function valueEnd(body: string, from: number): { end: number; complete: boolean 
       // value, however many lines it runs to. `skipNonCode` reports both as
       // `endsLine`, so they are told apart here by what actually opened.
       const isComment = body[i] === "#" || (body[i] === "/" && body[i + 1] === "/");
-      if (isComment && depth === 0) return { end: i - 1, complete: true };
+      if (isComment && depth === 0) {
+        return { end: trailing === -1 ? i - 1 : trailing, complete: true };
+      }
+      if (!isBlockComment(body, i)) trailing = -1;
+      else if (depth === 0 && trailing === -1) trailing = i - 1;
       i = span.end;
       continue;
     }
     const ch = body[i];
+    if (ch === "\n" && depth <= 0) {
+      return { end: trailing === -1 ? i - 1 : trailing, complete: depth === 0 };
+    }
+    if (ch !== undefined && !/\s/.test(ch)) trailing = -1;
     if (ch === "{" || ch === "[" || ch === "(") depth++;
     else if (ch === "}" || ch === "]" || ch === ")") depth--;
-    else if (ch === "\n" && depth <= 0) return { end: i - 1, complete: depth === 0 };
   }
-  return { end: body.length - 1, complete: depth === 0 };
+  return { end: trailing === -1 ? body.length - 1 : trailing, complete: depth === 0 };
+}
+
+const isBlockComment = (s: string, i: number) => s[i] === "/" && s[i + 1] === "*";
+
+/** The first index from `i` that is neither a blank on this line nor part of a block comment. */
+function skipBlanks(s: string, i: number): number {
+  for (;;) {
+    if (s[i] === " " || s[i] === "\t") i++;
+    else if (isBlockComment(s, i)) i = (skipNonCode(s, i)?.end ?? i) + 1;
+    else return i;
+  }
 }
 
 /**
@@ -673,8 +692,9 @@ export function topLevelEntries(body: string): HclEntry[] {
   for (let i = 0; i < body.length; i++) {
     const span = skipNonCode(body, i);
     if (span) {
+      // a block comment neither starts nor ends a statement
+      if (!isBlockComment(body, i)) atStmtStart = span.endsLine;
       i = span.end;
-      atStmtStart = span.endsLine;
       continue;
     }
     const ch = body[i] as string;
@@ -697,16 +717,16 @@ export function topLevelEntries(body: string): HclEntry[] {
       let j = i;
       while (j < body.length && /[A-Za-z0-9_-]/.test(body[j] as string)) j++;
       const name = body.slice(i, j);
-      let k = j;
-      while (k < body.length && (body[k] === " " || body[k] === "\t")) k++;
+      const k = skipBlanks(body, j);
       const bodyLine = lineOf(body, i);
       // `=` but not `==` — an equality inside a bare expression is not an assignment.
       if (body[k] === "=" && body[k + 1] !== "=") {
-        const span2 = valueEnd(body, k + 1);
+        const from = skipBlanks(body, k + 1);
+        const span2 = valueEnd(body, from);
         out.push({
           name,
           kind: "attr",
-          value: body.slice(k + 1, span2.end + 1).trim(),
+          value: body.slice(from, span2.end + 1).trim(),
           bodyLine,
           complete: span2.complete,
         });

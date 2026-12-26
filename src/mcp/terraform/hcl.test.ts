@@ -211,6 +211,50 @@ describe("topLevelEntries", () => {
     expect(entry).toMatchObject({ name: "tags", complete: false });
   });
 
+  it("reads a setting, block or dynamic label that follows a block comment on its line", () => {
+    const body = `
+  /* off */ prevent_destroy = false
+  /* a */ /* b */ count = 0
+  /* over
+     two lines */ name = "x"
+  /* why */ versioning {
+    status = "Enabled"
+  }
+  /* c */ dynamic "ingress" {
+    for_each = []
+  }
+`;
+    expect(topLevelEntries(body).map((e) => [e.name, e.kind, e.bodyLine])).toEqual([
+      ["prevent_destroy", "attr", 2],
+      ["count", "attr", 3],
+      ["name", "attr", 5],
+      ["versioning", "block", 6],
+      ["ingress", "dynamic", 9],
+    ]);
+  });
+
+  it("reads a setting whose name and sign, or keyword and brace, have a block comment between", () => {
+    const body = `\n  count /* c */ = /* none */ 0\n  versioning /* c */ {\n    a = 1\n  }\n`;
+    expect(topLevelEntries(body).map((e) => [e.name, e.kind, e.value])).toEqual([
+      ["count", "attr", "0"],
+      ["versioning", "block", "\n    a = 1\n  "],
+    ]);
+  });
+
+  it("leaves a block comment at the end of a value out of it, and one inside it in", () => {
+    const value = (v: string) => topLevelEntries(`\n  a = ${v}\n  b = 2\n`)[0]?.value;
+    expect(value("true /* keep */")).toBe("true");
+    expect(value("true /* keep */ # why")).toBe("true");
+    expect(value("true /* over\n two */")).toBe("true");
+    expect(value("1 /* and */ + 2")).toBe("1 /* and */ + 2");
+    expect(value('"/* text */"')).toBe('"/* text */"');
+    expect(value("[1 /* one */]")).toBe("[1 /* one */]");
+  });
+
+  it("does not read a word after a value and a block comment as a setting", () => {
+    expect(topLevelEntries(`\n  a = x /* c */ y = 1\n`).map((e) => e.name)).toEqual(["a"]);
+  });
+
   it("resumes cleanly after a nested block, without counting its way back out", () => {
     const body = `\n  a = 1\n  nested {\n    inner = 2\n    deeper {\n      x = 3\n    }\n  }\n  b = 4\n`;
     expect(topLevelEntries(body).map((e) => e.name)).toEqual(["a", "nested", "b"]);
