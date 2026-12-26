@@ -36,6 +36,8 @@ It ships as:
   `ghcr.io/arkwarden-io/arkwarden-scan` with the version tag and the `v0` / `v0.N` floats
   once image publishing is switched on for the repository ([`docs/RELEASING.md`](docs/RELEASING.md)).
 
+Guides, the rules and how a verdict is reached are in the [ArkWarden Scan docs](https://arkwarden.io/docs/scan?utm_source=github-readme&utm_campaign=scan).
+
 ## The command line
 
 `arkwarden-scan` scans a directory, judges the findings and exits on the verdict.
