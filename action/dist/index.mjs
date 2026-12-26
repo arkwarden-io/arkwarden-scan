@@ -45025,29 +45025,40 @@ function parseBlocksUncached(hcl, alternation) {
 * heredoc whose body is arbitrary text.
 */
 function valueEnd(body, from) {
+	let trailing = -1;
 	let depth = 0;
 	for (let i = from; i < body.length; i++) {
 		const span = skipNonCode(body, i);
 		if (span) {
 			if ((body[i] === "#" || body[i] === "/" && body[i + 1] === "/") && depth === 0) return {
-				end: i - 1,
+				end: trailing === -1 ? i - 1 : trailing,
 				complete: true
 			};
+			if (!isBlockComment(body, i)) trailing = -1;
+			else if (depth === 0 && trailing === -1) trailing = i - 1;
 			i = span.end;
 			continue;
 		}
 		const ch = body[i];
-		if (ch === "{" || ch === "[" || ch === "(") depth++;
-		else if (ch === "}" || ch === "]" || ch === ")") depth--;
-		else if (ch === "\n" && depth <= 0) return {
-			end: i - 1,
+		if (ch === "\n" && depth <= 0) return {
+			end: trailing === -1 ? i - 1 : trailing,
 			complete: depth === 0
 		};
+		if (ch !== void 0 && !/\s/.test(ch)) trailing = -1;
+		if (ch === "{" || ch === "[" || ch === "(") depth++;
+		else if (ch === "}" || ch === "]" || ch === ")") depth--;
 	}
 	return {
-		end: body.length - 1,
+		end: trailing === -1 ? body.length - 1 : trailing,
 		complete: depth === 0
 	};
+}
+const isBlockComment = (s, i) => s[i] === "/" && s[i + 1] === "*";
+/** The first index from `i` that is neither a blank on this line nor part of a block comment. */
+function skipBlanks(s, i) {
+	for (;;) if (s[i] === " " || s[i] === "	") i++;
+	else if (isBlockComment(s, i)) i = (skipNonCode(s, i)?.end ?? i) + 1;
+	else return i;
 }
 /**
 * Every top-level entry of a block body, string/comment/heredoc-aware and
@@ -45066,8 +45077,8 @@ function topLevelEntries(body) {
 	for (let i = 0; i < body.length; i++) {
 		const span = skipNonCode(body, i);
 		if (span) {
+			if (!isBlockComment(body, i)) atStmtStart = span.endsLine;
 			i = span.end;
-			atStmtStart = span.endsLine;
 			continue;
 		}
 		const ch = body[i];
@@ -45090,15 +45101,15 @@ function topLevelEntries(body) {
 			let j = i;
 			while (j < body.length && /[A-Za-z0-9_-]/.test(body[j])) j++;
 			const name = body.slice(i, j);
-			let k = j;
-			while (k < body.length && (body[k] === " " || body[k] === "	")) k++;
+			const k = skipBlanks(body, j);
 			const bodyLine = lineOf$1(body, i);
 			if (body[k] === "=" && body[k + 1] !== "=") {
-				const span2 = valueEnd(body, k + 1);
+				const from = skipBlanks(body, k + 1);
+				const span2 = valueEnd(body, from);
 				out.push({
 					name,
 					kind: "attr",
-					value: body.slice(k + 1, span2.end + 1).trim(),
+					value: body.slice(from, span2.end + 1).trim(),
 					bodyLine,
 					complete: span2.complete
 				});

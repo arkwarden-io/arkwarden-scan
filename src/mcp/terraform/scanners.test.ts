@@ -1006,7 +1006,7 @@ describe("parseResourceArguments", () => {
       resource "aws_instance" "i" {
         ami           = "\${data.aws_ami.x.id}"
         # bogus = "commented out"
-        instance_type = "t3.micro"
+        /* the size */ instance_type = "t3.micro"
       }`;
     const r = parseResourceArguments(hcl)[0]!;
     expect([...r.args].sort()).toEqual(["ami", "instance_type"]);

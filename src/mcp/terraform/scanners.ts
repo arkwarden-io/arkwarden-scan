@@ -31,7 +31,7 @@ import {
   maskNonCode,
   matchBraceBody,
   RESOURCE_HEADER,
-  skipNonCode,
+  topLevelEntries,
   unquoteLabel,
 } from "#src/mcp/terraform/hcl";
 import { checkovTypeToLanguage, trivyTypeToLanguage } from "#src/mcp/terraform/iacLanguages";
@@ -808,67 +808,12 @@ export function parseResourceArguments(hcl: string): ResourceArguments[] {
   return out;
 }
 
-/** extract the depth-0 argument names from a resource block body (string-,
- * comment-, and heredoc-aware), excluding meta-arguments. */
+/** The depth-0 argument and nested-block names of a resource block body, excluding meta-arguments. */
 function topLevelArgNames(body: string): string[] {
-  const names = new Set<string>();
-  let depth = 0;
-  let atStmtStart = true;
-  for (let i = 0; i < body.length; i++) {
-    const span = skipNonCode(body, i);
-    if (span) {
-      i = span.end;
-      // a comment/heredoc ends a line (next token is a fresh statement); a
-      // string ends mid-line (still inside the current statement).
-      atStmtStart = span.endsLine;
-      continue;
-    }
-    const ch = body[i]!;
-    if (ch === "{") {
-      depth++;
-      atStmtStart = false;
-      continue;
-    }
-    if (ch === "}") {
-      depth--;
-      atStmtStart = false;
-      continue;
-    }
-    if (ch === "\n") {
-      atStmtStart = true;
-      continue;
-    }
-    if (ch === " " || ch === "\t" || ch === "\r") continue;
-    // a non-space char that starts a statement at depth 0 → read an identifier.
-    if (depth === 0 && atStmtStart && /[A-Za-z_]/.test(ch)) {
-      let j = i;
-      while (j < body.length && /[A-Za-z0-9_-]/.test(body[j]!)) j++;
-      const ident = body.slice(i, j);
-      // skip whitespace after the identifier to classify it.
-      let k = j;
-      while (k < body.length && (body[k] === " " || body[k] === "\t")) k++;
-      const next = body[k];
-      if (next === "=" && body[k + 1] !== "=") {
-        // attribute assignment: `name = …`
-        if (!RESOURCE_META_ARGUMENTS.has(ident)) names.add(ident);
-      } else if (next === "{") {
-        // nested block: `name { … }`
-        if (!RESOURCE_META_ARGUMENTS.has(ident)) names.add(ident);
-      } else if (next === '"') {
-        // labeled block: `dynamic "x" {` → the generated block is `x`;
-        // other labeled blocks (`provisioner "remote-exec"`) are meta.
-        if (ident === "dynamic") {
-          const labelEnd = body.indexOf('"', k + 1);
-          if (labelEnd !== -1) names.add(body.slice(k + 1, labelEnd));
-        }
-      }
-      i = j - 1;
-      atStmtStart = false;
-      continue;
-    }
-    atStmtStart = false;
-  }
-  return [...names];
+  const names = topLevelEntries(body)
+    .filter((e) => e.kind === "dynamic" || !RESOURCE_META_ARGUMENTS.has(e.name))
+    .map((e) => e.name);
+  return [...new Set(names)];
 }
 
 export interface UnknownArgument {
