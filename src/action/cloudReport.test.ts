@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { reportWireContract } from "@arkwarden/report-contract/contract";
 import { WIRE_LIMITS } from "@arkwarden/report-contract/limits";
@@ -287,7 +290,14 @@ const OIDC_ENV = {
 };
 
 async function report(
-  over: { env?: NodeJS.ProcessEnv; apiToken?: string; run?: FindingsGateRun; payload?: unknown },
+  over: {
+    env?: NodeJS.ProcessEnv;
+    apiToken?: string;
+    run?: FindingsGateRun;
+    payload?: unknown;
+    workspace?: string;
+    cwd?: string;
+  },
   fetchFn: Fetch,
 ) {
   const out: string[] = [];
@@ -297,8 +307,8 @@ async function report(
       env: over.env ?? OIDC_ENV,
       payload: (over.payload ?? PAYLOAD) as Record<string, unknown>,
       apiToken: over.apiToken ?? "",
-      workspace: "/ws",
-      cwd: "/ws",
+      workspace: over.workspace ?? "/ws",
+      cwd: over.cwd ?? "/ws",
       sha: SHA,
       version: "0.2.0",
       fetch: fetchFn,
@@ -341,6 +351,33 @@ describe("reportToCloud", () => {
     expect(headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     const sent = JSON.parse(gunzipSync(post.init.body as Uint8Array).toString("utf8"));
     expect(sent.findings[0].rule_id).toBe("checkov:CKV_AWS_20");
+  });
+
+  it("names the folder it scanned and the modules it read outside it, so only those are replaced", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "cloud-report-"));
+    try {
+      mkdirSync(join(workspace, "envs/prod"), { recursive: true });
+      mkdirSync(join(workspace, "modules/db"), { recursive: true });
+      writeFileSync(
+        join(workspace, "envs/prod/main.tf"),
+        `terraform {\n  backend "s3" {}\n}\nmodule "db" {\n  source = "../../modules/db"\n}\n`,
+      );
+      writeFileSync(join(workspace, "modules/db/main.tf"), `variable "a" {}\n`);
+      const { calls, fetchFn } = cloud([200, 200]);
+      const sent = async (cwd: string) => {
+        await report({ apiToken: "akw_example", workspace, cwd }, fetchFn);
+        return JSON.parse(gunzipSync(calls.at(-1)?.init.body as Uint8Array).toString("utf8")).run;
+      };
+
+      const folder = await sent(join(workspace, "envs/prod"));
+      expect(folder.scanned_dir).toBe("envs/prod");
+      expect(folder.scanned_module_dirs).toEqual(["modules/db"]);
+      const whole = await sent(workspace);
+      expect(whole).not.toHaveProperty("scanned_dir");
+      expect(whole).not.toHaveProperty("scanned_module_dirs");
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 
   it("uses api-token instead of minting an OIDC token", async () => {
