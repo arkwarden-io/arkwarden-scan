@@ -10,8 +10,9 @@
  *   pnpm eval:scan -- --pr owner/repo#123           # fetch a real PR's head and scan it
  *   pnpm eval:scan -- --write-baseline              # capture/refresh the baseline
  *
- * Exit codes: 0 = no drift, 1 = drift (missing or unexpected findings),
- * 2 = configuration error (bad target, no baseline). Reports are written to
+ * Exit codes: 0 = no drift, 1 = a detection was lost (or this script crashed: node exits 1
+ * too, so CI must fail on it), 2 = configuration error (bad target, no baseline), 3 = only
+ * new findings, which a new rule or scanner release brings. Reports are written to
  * test/eval/results/<target>.json (gitignored); baselines live in
  * test/eval/baselines/ and are committed — they ARE the ground truth.
  *
@@ -26,12 +27,28 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { installScanSandbox, parseRequireSandbox, REQUIRE_SANDBOX_ENV } from "#src/mcp/sandboxHost";
 import { log } from "#src/utils/cli";
+import { installScanLogger } from "#src/utils/log";
+import { liveEnv } from "#src/utils/processEnv";
 import { formatRate, type GroundTruth, scoreAccuracy } from "./accuracy.ts";
-import { captureFindings, diffFindings, type EvalBaseline, type EvalFinding } from "./harness.ts";
+import {
+  captureFindings,
+  diffFindings,
+  type EvalBaseline,
+  type EvalFinding,
+  evalExitCode,
+} from "./harness.ts";
 import { fetchPrHead, parsePrRef } from "./prFetch.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// what the command binds at start-up: without a logger nothing below is printed, and without a
+// sandbox host the first sandboxed scanner throws, which only happens on a CI runner
+installScanLogger();
+installScanSandbox({
+  requireSandbox: parseRequireSandbox(liveEnv()[REQUIRE_SANDBOX_ENV], REQUIRE_SANDBOX_ENV),
+});
 
 const { values } = parseArgs({
   // pnpm 11 forwards the `--` in `pnpm eval:scan -- --target x` to node, and
@@ -89,9 +106,13 @@ for (const s of capture.skipped) {
 // states what is actually wrong, which is the only thing precision/recall can
 // be computed against. Absent for a target => nothing printed, no failure.
 const truthPath = join(targetAbs, "expected.json");
+let lost = 0;
 if (existsSync(truthPath)) {
   const truth = JSON.parse(readFileSync(truthPath, "utf-8")) as GroundTruth;
   const accuracy = scoreAccuracy(truth, capture);
+  lost =
+    accuracy.outcomes.filter((x) => x.status === "missed").length +
+    accuracy.dedup_violations.length;
   const accuracyPath = join(repoRoot, values.out, `${basename(targetRel)}.accuracy.json`);
   mkdirSync(dirname(accuracyPath), { recursive: true });
   writeFileSync(
@@ -154,7 +175,7 @@ if (!existsSync(baselinePath)) {
       `» no drift baseline at ${baselinePath} — accuracy reported above; capture one with ` +
         "--write-baseline on a FULL-toolchain host to add drift protection.",
     );
-    process.exit(0);
+    process.exit(evalExitCode({ lost, unexpected: 0 }));
   }
   log.error(
     `no baseline at ${baselinePath} — run with --write-baseline first to capture ground truth.`,
@@ -192,7 +213,9 @@ if (report.missing.length > 0 || report.unexpected.length > 0) {
     `drift: ${report.missing.length} missing, ${report.unexpected.length} unexpected — ` +
       `if intentional (e.g. a new rule now fires), refresh with --write-baseline and commit.`,
   );
-  process.exit(1);
+} else {
+  log.success("no drift — detection surface matches the baseline.");
 }
-log.success("no drift — detection surface matches the baseline.");
-process.exit(0);
+process.exit(
+  evalExitCode({ lost: lost + report.missing.length, unexpected: report.unexpected.length }),
+);

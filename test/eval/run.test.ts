@@ -26,8 +26,10 @@ describe("eval run", () => {
         "--out",
         out,
       ],
-      { cwd: repoRoot, encoding: "utf8", timeout: 120_000 },
+      // CI=true as on a runner, where the scanners go through the sandbox
+      { cwd: repoRoot, encoding: "utf8", timeout: 120_000, env: { ...process.env, CI: "true" } },
     );
+    expect(`${run.stdout}${run.stderr}`).toContain("accuracy: recall");
     expect(run.stderr).not.toContain("ENOENT");
     expect(run.status).toBe(0);
     expect(existsSync(join(repoRoot, out, "terraform-dedup.accuracy.json"))).toBe(true);

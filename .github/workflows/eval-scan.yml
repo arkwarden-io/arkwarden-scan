@@ -55,11 +55,10 @@ jobs:
           then relevant=false; fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
 
-  # Drift is reported, not gated: exit 1 from the harness is a warning. A
-  # baseline is what the scanners said when it was captured, so a scanner
-  # version bump can move it through no fault of the pull request in front of
-  # it. Exit 2 means the harness itself is broken (missing target or baseline)
-  # and fails the step, so an eval that stopped measuring never reads as a pass.
+  # A lost detection fails the job; new findings alone (exit 3) are a warning,
+  # because a scanner version bump brings them through no fault of the pull
+  # request in front of it. Any other exit fails too: a crash exits 1, and while
+  # 1 meant "drift, warn" this job stayed green without measuring.
   #
   # The full toolchain runs here, at the same pins as the Docker image, which
   # is what makes this the host to re-capture a baseline on: a host missing a
@@ -138,11 +137,13 @@ jobs:
           curl -fsSL --retry 3 -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
           echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
           tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
-          UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python" ./uv venv --quiet --no-cache --managed-python \
-            --python "$CHECKOV_PYTHON" "$RUNNER_TEMP/checkov"
+          # not under $RUNNER_TEMP: a CI run refuses a scanner that is only there or in the checkout
+          sudo install -d -o "$USER" /opt/checkov
+          UV_PYTHON_INSTALL_DIR="/opt/checkov/python" ./uv venv --quiet --no-cache --managed-python \
+            --python "$CHECKOV_PYTHON" "/opt/checkov/venv"
           ./uv pip install --quiet --no-cache --require-hashes --no-deps \
-            --python "$RUNNER_TEMP/checkov/bin/python" -r "$GITHUB_WORKSPACE/docker/checkov-requirements.txt"
-          sudo ln -sf "$RUNNER_TEMP/checkov/bin/checkov" /usr/local/bin/checkov
+            --python "/opt/checkov/venv/bin/python" -r "$GITHUB_WORKSPACE/docker/checkov-requirements.txt"
+          sudo ln -sf "/opt/checkov/venv/bin/checkov" /usr/local/bin/checkov
       - run: |
           checkov_version="$(checkov --version)"
           [[ "$checkov_version" == *"3.3.22"* ]] || {
@@ -155,24 +156,19 @@ jobs:
         run: |
           status=0
           pnpm eval:scan || status=$?
-          if [ "$status" -eq 1 ]; then echo "::warning::detection drift vs the committed baseline; see the eval-scan-report artifact"
+          if [ "$status" -eq 3 ]; then echo "::warning::new findings that the committed baseline does not have; see the eval-scan-report artifact"
           elif [ "$status" -ne 0 ]; then exit "$status"; fi
 
-      # These two trees carry an expected.json (what is really wrong in them)
+      # These trees carry an expected.json (what is really wrong in them)
       # and no drift baseline: accuracy needs the first, not the second.
-      - name: Detection accuracy vs declared ground truth (multi-provider)
-        run: |
-          status=0
-          pnpm eval:scan --target fixtures/terraform-critical-multicloud || status=$?
-          if [ "$status" -eq 1 ]; then echo "::warning::multi-provider accuracy drift; see the eval-scan-report artifact"
-          elif [ "$status" -ne 0 ]; then exit "$status"; fi
+      - name: Detection accuracy vs declared ground truth (AWS and Azure)
+        run: pnpm eval:scan --target fixtures/terraform-critical-multicloud
+
+      - name: Detection accuracy vs declared ground truth (Google and Azure)
+        run: pnpm eval:scan --target fixtures/terraform-critical-gcp-azure
 
       - name: Cross-scanner dedup vs declared ground truth
-        run: |
-          status=0
-          pnpm eval:scan --target fixtures/terraform-dedup || status=$?
-          if [ "$status" -eq 1 ]; then echo "::warning::cross-scanner dedup drift; see the eval-scan-report artifact"
-          elif [ "$status" -ne 0 ]; then exit "$status"; fi
+        run: pnpm eval:scan --target fixtures/terraform-dedup
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
