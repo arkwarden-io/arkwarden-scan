@@ -85222,14 +85222,14 @@ function changedTerraformFiles(cwd) {
 	const diff = run("git", [
 		"diff",
 		"--name-only",
+		"-z",
 		mergeBase.status === 0 && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : base,
 		"HEAD"
 	], cwd);
 	if (diff.status !== 0) return null;
 	const prefix = scanPrefix(cwd);
 	const files = [];
-	for (const raw of diff.stdout.split("\n")) {
-		const path = raw.trim();
+	for (const path of diff.stdout.split("\0")) {
 		if (!path) continue;
 		const f = relativeToScanDir(path, prefix);
 		if (isTerraformFile(f)) files.push(f);
@@ -87207,12 +87207,13 @@ function changedSince(cwd, mergeBase) {
 		"diff",
 		"--name-only",
 		"--no-renames",
+		"-z",
 		mergeBase,
 		"HEAD"
 	], cwd);
 	if (diff.status !== 0) return null;
 	const prefix = scanPrefix(cwd);
-	return diff.stdout.split("\n").map((f) => f.trim()).filter((f) => f !== "").map((f) => relativeToScanDir(f, prefix));
+	return diff.stdout.split("\0").filter((f) => f !== "").map((f) => relativeToScanDir(f, prefix));
 }
 /**
 * The local modules of `layout` outside the scanned directory that cannot be placed in this

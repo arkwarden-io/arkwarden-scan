@@ -2202,7 +2202,8 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
   if (!base) return null;
   const mergeBase = run("git", ["merge-base", base, "HEAD"], cwd);
   const from = mergeBase.status === 0 && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : base;
-  const diff = run("git", ["diff", "--name-only", from, "HEAD"], cwd);
+  // `-z`: without it git quotes a non-ASCII name, which then matches no finding
+  const diff = run("git", ["diff", "--name-only", "-z", from, "HEAD"], cwd);
   if (diff.status !== 0) return null;
   // `git diff` reports paths relative to the repo ROOT, but a concern's
   // `location.file` is relative to the scan `cwd` (toRepoRelative). When `cwd`
@@ -2215,8 +2216,7 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
   // part of what a diff-scoped scan judges.
   const prefix = scanPrefix(cwd);
   const files: string[] = [];
-  for (const raw of diff.stdout.split("\n")) {
-    const path = raw.trim();
+  for (const path of diff.stdout.split("\0")) {
     if (!path) continue;
     const f = relativeToScanDir(path, prefix);
     // `isTerraformFile`, not a fourth private copy of the extension list. This
