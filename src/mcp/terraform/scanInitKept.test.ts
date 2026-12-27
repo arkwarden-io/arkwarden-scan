@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // terraform is stubbed; what is observed is how often a root is initialised
 // across tools that each take their init output back out of the checkout.
-const state = vi.hoisted(() => ({ inits: [] as string[], failing: new Set<string>() }));
+const state = vi.hoisted(() => ({
+  inits: [] as string[],
+  failing: new Set<string>(),
+  bare: new Set<string>(),
+}));
 
 vi.mock("#src/mcp/terraform/subprocess", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#src/mcp/terraform/subprocess")>();
@@ -16,6 +20,7 @@ vi.mock("#src/mcp/terraform/subprocess", async (importOriginal) => {
     runTfAsync: async (args: string[], cwd: string) => {
       if (args[0] !== "init") return { status: 0, stdout: "{}", stderr: "", missing: false };
       state.inits.push(cwd);
+      if (state.bare.has(cwd)) return { status: 0, stdout: "", stderr: "", missing: false };
       mkdirSync(join(cwd, ".terraform/modules"), { recursive: true });
       writeFileSync(join(cwd, ".terraform/modules/modules.json"), '{"Modules":[]}');
       writeFileSync(join(cwd, ".terraform.lock.hcl"), "# written by init\n");
@@ -65,6 +70,7 @@ beforeEach(() => {
   root = join(dir, "env/a");
   state.inits.length = 0;
   state.failing.clear();
+  state.bare.clear();
   resetTerraformInitCache();
   git("init", "-q");
   // two roots, so the repository is not one root at its top
@@ -129,6 +135,24 @@ describe("init state kept between tools", () => {
 
     expect(initsOfA()).toHaveLength(1);
     expect(initFailures(dir).map((f) => f.root)).toEqual(["env/a"]);
+  });
+
+  it("inits again when .terraform was removed and nothing was set aside", async () => {
+    await scanValidate(dir);
+    // what an agent's `git clean -fdx` does between two scans
+    rmSync(join(root, ".terraform"), { recursive: true });
+    await scanValidate(dir);
+
+    expect(initsOfA()).toHaveLength(2);
+    expect(existsSync(join(root, ".terraform"))).toBe(true);
+  });
+
+  it("does not init again when the init never left a .terraform", async () => {
+    state.bare.add(root);
+    await scanValidate(dir);
+    await scanValidate(dir);
+
+    expect(initsOfA()).toHaveLength(1);
   });
 
   it("inits every root again after a reset", async () => {

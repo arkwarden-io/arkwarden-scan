@@ -106,8 +106,9 @@ import { ARKWARDEN_DATA_DIR } from "#src/utils/setup/stateGuard";
 
 // dirs already `terraform init`-ed this process, each with the module calls and
 // provider requirements it was initialised for, so repeated scans don't re-init
-// an unchanged root but one an edit gave a new module call is.
-const initedDirs = new Map<string, string>();
+// an unchanged root but one an edit gave a new module call is. `leftDir` says
+// whether that init left a `.terraform`: a root that needs nothing gets none.
+const initedDirs = new Map<string, { fingerprint: string; leftDir: boolean }>();
 
 /**
  * What `terraform init` installs for a root: every module call and provider
@@ -231,7 +232,7 @@ function recordInit(dir: string, fingerprint: string, r: RunResult): void {
   // mark done even on non-zero: a failed init won't succeed on retry until the
   // module calls or provider requirements change, and we don't want to re-run
   // it for every scanner call.
-  initedDirs.set(dir, fingerprint);
+  initedDirs.set(dir, { fingerprint, leftDir: existsSync(join(dir, ".terraform")) });
   // even a failed init may have installed some modules before it stopped
   noteModulesFetched(dir);
   if (r.status !== 0 && !r.missing) {
@@ -311,12 +312,19 @@ async function initRoots(
   for (const root of roots) {
     // an init that kept the lock is not one that upgraded: the two never stand in for each other
     const fingerprint = (upgrade ? "upgrade\n" : "") + initFingerprint(root.absDir, snap);
-    if (initedDirs.get(root.absDir) === fingerprint) {
+    const done = initedDirs.get(root.absDir);
+    if (done?.fingerprint === fingerprint) {
       // a tool took this root's init output out of the checkout: it goes back in
       // place of an init, unless the lock file was edited since
-      if (!hasStashedInit(root.absDir) || restoreStashedInit(root.absDir)) continue;
+      if (hasStashedInit(root.absDir)) {
+        if (restoreStashedInit(root.absDir)) continue;
+      } else if (!done.leftDir || existsSync(join(root.absDir, ".terraform"))) {
+        continue;
+      }
+      // nothing was set aside and `.terraform` is gone: something else removed it (an
+      // agent's `git clean -fdx`), and validate without it reports every provider missing
     }
-    // the root was never initialised, or its configuration changed: init it, and
+    // never initialised, its configuration changed, or its init output is gone: init it, and
     // what a tool set aside for the old configuration is stale
     dropStashedInit(root.absDir);
     const lock = readTextCapped(join(root.absDir, ".terraform.lock.hcl")) ?? "";
