@@ -27,9 +27,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { installScanSandbox } from "#src/mcp/sandboxHost";
+import { installScanSandbox, parseRequireSandbox, REQUIRE_SANDBOX_ENV } from "#src/mcp/sandboxHost";
 import { log } from "#src/utils/cli";
 import { installScanLogger } from "#src/utils/log";
+import { liveEnv } from "#src/utils/processEnv";
 import { formatRate, type GroundTruth, scoreAccuracy } from "./accuracy.ts";
 import {
   captureFindings,
@@ -45,7 +46,9 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // what the command binds at start-up: without a logger nothing below is printed, and without a
 // sandbox host the first sandboxed scanner throws, which only happens on a CI runner
 installScanLogger();
-installScanSandbox();
+installScanSandbox({
+  requireSandbox: parseRequireSandbox(liveEnv()[REQUIRE_SANDBOX_ENV], REQUIRE_SANDBOX_ENV),
+});
 
 const { values } = parseArgs({
   // pnpm 11 forwards the `--` in `pnpm eval:scan -- --target x` to node, and

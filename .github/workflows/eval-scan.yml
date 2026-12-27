@@ -137,11 +137,13 @@ jobs:
           curl -fsSL --retry 3 -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
           echo "${UV_SHA256}  uv.tar.gz" | sha256sum --check --strict
           tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
-          UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python" ./uv venv --quiet --no-cache --managed-python \
-            --python "$CHECKOV_PYTHON" "$RUNNER_TEMP/checkov"
+          # not under $RUNNER_TEMP: a CI run refuses a scanner that is only there or in the checkout
+          sudo install -d -o "$USER" /opt/checkov
+          UV_PYTHON_INSTALL_DIR="/opt/checkov/python" ./uv venv --quiet --no-cache --managed-python \
+            --python "$CHECKOV_PYTHON" "/opt/checkov/venv"
           ./uv pip install --quiet --no-cache --require-hashes --no-deps \
-            --python "$RUNNER_TEMP/checkov/bin/python" -r "$GITHUB_WORKSPACE/docker/checkov-requirements.txt"
-          sudo ln -sf "$RUNNER_TEMP/checkov/bin/checkov" /usr/local/bin/checkov
+            --python "/opt/checkov/venv/bin/python" -r "$GITHUB_WORKSPACE/docker/checkov-requirements.txt"
+          sudo ln -sf "/opt/checkov/venv/bin/checkov" /usr/local/bin/checkov
       - run: |
           checkov_version="$(checkov --version)"
           [[ "$checkov_version" == *"3.3.22"* ]] || {
