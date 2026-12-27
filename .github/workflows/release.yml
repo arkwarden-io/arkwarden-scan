@@ -11,7 +11,8 @@ run-name: "Release · ${{ github.ref_name }}"
 #                        cuts the tag and the GitHub Release, and reports
 #                        release_created=true.
 #   2. verify          — only on a real release. Asserts the tag matches
-#                        package.json; the tests run on the PRs and on main (ci.yml).
+#                        package.json. Then `tests` runs the whole of ci.yml on that
+#                        commit; both publish jobs wait for it.
 #   3. build           — install, build and pack with a read-only token; hands the
 #                        tarball to `publish` as an artifact whose checksum goes
 #                        through a job output.
@@ -102,8 +103,7 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # RELEASE STATE CHECK. The test suite is NOT re-run here: every change reached
-  # main through ci.yml, and the merge of the release PR runs it again on main.
+  # RELEASE STATE CHECK.
   verify:
     needs: release-please
     if: >-
@@ -154,6 +154,22 @@ jobs:
       - name: Pin the verified commit
         id: pin
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # TESTS. The run ci.yml makes for the merge of the release PR starts beside this
+  # workflow and nothing here waited for it, so a red main could still publish. The
+  # same checks run here on the verified commit instead.
+  tests:
+    needs: [release-please, verify]
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        needs.release-please.outputs.release_created == 'true' ||
+        github.event_name == 'workflow_dispatch'
+      )
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
 
   # BUILD. Everything that runs third-party code (dependency install scripts, the
   # build) lives HERE, in a job with read-only token scopes and no `npm`
@@ -277,7 +293,7 @@ jobs:
   # of what `build` handed over, attests those exact bytes and publishes that
   # exact tarball. Keep it that way.
   publish:
-    needs: [release-please, verify, build, rebuild]
+    needs: [release-please, verify, tests, build, rebuild]
     if: >-
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||
@@ -459,7 +475,7 @@ jobs:
   # passed that assertion. The tarball's checksum and the image id go through
   # job OUTPUTS, which the artifact store does not control.
   image-build:
-    needs: [release-please, verify, build, rebuild]
+    needs: [release-please, verify, tests, build, rebuild]
     if: >-
       github.ref == 'refs/heads/main' && (
         needs.release-please.outputs.release_created == 'true' ||

@@ -2,8 +2,8 @@ name: CI
 
 # Pull requests, and every push to main. Two pull requests that are each green
 # can still combine into a broken main, and merging the release PR is a push to
-# main, so this run is the gate set on the released SHA (release.yml does not
-# repeat it).
+# main. release.yml calls this workflow on the commit it releases and publishes
+# nothing until it passes.
 #
 # A pull request from a fork runs the same gate as any other pull request. Every
 # dependency installs from public npm with no registry auth, so nothing here
@@ -15,6 +15,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to check; the event's own when empty
+        type: string
+        default: ""
 
 # Least-privilege default token: the job only reads the checkout. Set at the top
 # level so the read-only scope applies even if the repo default is read and write.
@@ -22,7 +28,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # In a called run github.workflow is the caller's name and github.ref is main,
+  # so the commit keeps a release's run apart from the push to main it came from.
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
   # a superseded PR run is obsolete; a run on main is the record for that commit
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -37,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           # don't leave the runner token in .git/config for the rest of the job
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
