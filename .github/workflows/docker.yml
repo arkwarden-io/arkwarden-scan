@@ -14,6 +14,7 @@ on:
       - docker/**
       - scripts/build-cli.mjs
       - .github/workflows/docker.yml
+      - .github/scripts/check-image-scan.sh
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:
       - docker/**
       - scripts/build-cli.mjs
       - .github/workflows/docker.yml
+      - .github/scripts/check-image-scan.sh
   workflow_dispatch:
 
 permissions:
@@ -60,3 +62,6 @@ jobs:
             ! grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d || { echo "the image has a NOPASSWD rule"; exit 1; }
             [ "$(stat -c "%U %a" /var/lib/arkwarden)" = "arkwarden 700" ] || { echo "/var/lib/arkwarden is not the user'"'"'s 0700 dir"; exit 1; }
           '
+      # The command starts and finds what it should, not only its version.
+      - name: Scan the bad fixture with the image
+        run: .github/scripts/check-image-scan.sh arkwarden-scan:check

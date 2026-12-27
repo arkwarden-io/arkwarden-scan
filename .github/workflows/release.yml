@@ -521,7 +521,7 @@ jobs:
           done
           mkdir ../dist-cli
           cp arkwarden-scan.mjs THIRD_PARTY_LICENSES.txt ../dist-cli/
-      - name: Build the image and save it
+      - name: Build the image, scan the bad fixture with it, and save it
         id: image
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
@@ -533,6 +533,7 @@ jobs:
             --label "org.opencontainers.image.version=${TAG_NAME#v}" \
             --label "org.opencontainers.image.revision=${REVISION}" \
             --tag arkwarden-scan:release .
+          .github/scripts/check-image-scan.sh arkwarden-scan:release
           mkdir image-out
           docker save --output image-out/image.tar arkwarden-scan:release
           echo "image_id=$(docker image inspect --format '{{.Id}}' arkwarden-scan:release)" >> "$GITHUB_OUTPUT"
