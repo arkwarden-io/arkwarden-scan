@@ -83968,7 +83968,10 @@ function initErrorOf(r) {
 	return [lines[at], detail].filter(Boolean).join(" — ").slice(0, 400);
 }
 function recordInit(dir, fingerprint, r) {
-	initedDirs.set(dir, fingerprint);
+	initedDirs.set(dir, {
+		fingerprint,
+		leftDir: existsSync(join(dir, ".terraform"))
+	});
 	noteModulesFetched(dir);
 	if (r.status !== 0 && !r.missing) {
 		initFailedDirs.set(dir, initErrorOf(r));
@@ -84023,8 +84026,11 @@ async function initRoots(roots, extraEnv, snap, upgrade) {
 	const pending = [];
 	for (const root of roots) {
 		const fingerprint = (upgrade ? "upgrade\n" : "") + initFingerprint(root.absDir, snap);
-		if (initedDirs.get(root.absDir) === fingerprint) {
-			if (!hasStashedInit(root.absDir) || restoreStashedInit(root.absDir)) continue;
+		const done = initedDirs.get(root.absDir);
+		if (done?.fingerprint === fingerprint) {
+			if (hasStashedInit(root.absDir)) {
+				if (restoreStashedInit(root.absDir)) continue;
+			} else if (!done.leftDir || existsSync(join(root.absDir, ".terraform"))) continue;
 		}
 		dropStashedInit(root.absDir);
 		const lock = readTextCapped(join(root.absDir, ".terraform.lock.hcl")) ?? "";
