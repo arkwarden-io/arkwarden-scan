@@ -39,11 +39,23 @@ describe("release.yml publishes only a reproduced build", () => {
     "%s compares the two builds before using the files",
     (name) => {
       const text = job(name);
-      expect(text).toMatch(/^ {4}needs: \[release-please, verify, build, rebuild\]$/m);
+      expect(text).toMatch(/^ {4}needs: \[release-please, verify, tests, build, rebuild\]$/m);
       expect(text).toContain(`REBUILT_SUMS_SHA256: \${{ needs.rebuild.outputs.sums_sha256 }}`);
       const compare = text.indexOf('[ "$EXPECTED_SUMS_SHA256" = "$REBUILT_SUMS_SHA256" ]');
       expect(compare).toBeGreaterThan(text.indexOf("actions/download-artifact@"));
       expect(compare).toBeLessThan(text.indexOf("sha256sum --check"));
     },
   );
+
+  it("runs ci.yml on the verified commit, and both publish jobs wait for it", () => {
+    const tests = job("tests");
+    expect(tests).toContain("uses: ./.github/workflows/ci.yml");
+    expect(tests).toContain(`ref: \${{ needs.verify.outputs.sha }}`);
+    // a job skipped by `always()` or `!cancelled()` would publish over a failed test
+    for (const name of ["publish", "image-build"]) {
+      expect(job(name)).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/);
+    }
+    const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    expect(ci).toContain(`ref: \${{ inputs.ref }}`);
+  });
 });
