@@ -45,6 +45,13 @@ describe("eval-scan.yml", () => {
   });
 });
 
+describe("eval-scan.yml, the verdict", () => {
+  it("warns only on exit 3 (new findings): a lost detection or a crash, exit 1, fails the job", () => {
+    expect(evalScan.match(/"\$status" -eq (\d+)/g)).toEqual(['"$status" -eq 3']);
+    expect(evalScan).toContain('elif [ "$status" -ne 0 ]; then exit "$status"');
+  });
+});
+
 describe("supply-chain.yml", () => {
   it("scans with the Action's Trivy", () => {
     expect(value(supplyChain, "TRIVY_VERSION")).toBe(`v${TOOL_PINS.trivy.version}`);
