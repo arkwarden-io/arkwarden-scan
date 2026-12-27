@@ -334,12 +334,12 @@ async function checkOutBase(
  * part of what the review judges.
  */
 function changedSince(cwd: string, mergeBase: string): string[] | null {
-  const diff = run("git", ["diff", "--name-only", "--no-renames", mergeBase, "HEAD"], cwd);
+  // `-z`: without it git quotes a non-ASCII name, which then matches no directory
+  const diff = run("git", ["diff", "--name-only", "--no-renames", "-z", mergeBase, "HEAD"], cwd);
   if (diff.status !== 0) return null;
   const prefix = scanPrefix(cwd);
   return diff.stdout
-    .split("\n")
-    .map((f) => f.trim())
+    .split("\0")
     .filter((f) => f !== "")
     .map((f) => relativeToScanDir(f, prefix));
 }

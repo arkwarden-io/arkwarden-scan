@@ -5,7 +5,7 @@
  * What is sent is the scan's findings and the gate's verdict, never the Terraform itself: each
  * finding's rule, severity, file and line, the scanner's message (secrets redacted) and its
  * suppression, but no source lines. The report is a full snapshot of the repository's default
- * branch, so only a `push`, `schedule` or `workflow_dispatch` run on that branch reports; a pull
+ * branch (of `working-directory`, when one is set), so only a `push`, `schedule` or `workflow_dispatch` run on that branch reports; a pull
  * request, a merge group or any other event reports nothing, and so a fork can never send one.
  *
  * The credential is the workflow's GitHub Actions OIDC token (`permissions: id-token: write`,
@@ -27,6 +27,7 @@ import type { Workflow } from "#src/action/workflow";
 import { CLI_BIN, CLOUD_URL, OIDC_AUDIENCE, PRODUCT_NAME } from "#src/brand";
 import type { FindingsGateRun } from "#src/gate/findingsGate";
 import { ruleDocUrl } from "#src/mcp/terraform/decisions";
+import { isOutsideScanDir, treeLayout } from "#src/mcp/terraform/treeLayout";
 import { type Concern, concernKeyOf, rebaseConcern } from "#src/mcp/terraform/types";
 import { redactSecrets, registerSecret } from "#src/utils/redact";
 
@@ -165,13 +166,29 @@ export interface ReportContext {
   env: NodeJS.ProcessEnv;
   /** the scanned directory relative to the repository root, `""` for the root itself */
   relDir: string;
+  /** the local modules outside it that the scan read, from the repository root */
+  moduleDirs?: readonly string[];
   /** the commit that was scanned */
   sha: string | undefined;
   /** this program's version */
   version: string;
 }
 
-/** The `/report` body: a full snapshot of the repository's findings, and the gate. Pure. */
+/** The local modules `cwd` calls from outside itself, as paths from the repository root. */
+function outsideModuleDirs(cwd: string, relDir: string): string[] {
+  const outside = treeLayout(cwd)
+    .roots.flatMap((root) => root.closure)
+    .filter(isOutsideScanDir)
+    .map((dir) => posix.join(relDir, dir))
+    .filter((dir) => !isOutsideScanDir(dir))
+    .map((dir) => (dir === "." ? "" : dir));
+  return [...new Set(outside)].sort();
+}
+
+/**
+ * The `/report` body: a full snapshot of the findings in the scanned directory and the modules it
+ * calls, and the gate. Pure.
+ */
 export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
   // the Cloud keys a finding by its path in the repository, not in the scanned directory
   const rebase = (c: Concern) => rebaseConcern(c, ctx.relDir);
@@ -200,6 +217,10 @@ export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
         ? { trigger: clipField("run", "trigger", ctx.env.GITHUB_EVENT_NAME) }
         : {}),
       status: "success" as const,
+      // one directory of the repository was scanned: the Cloud keeps the findings outside it
+      ...(ctx.relDir
+        ? { scanned_dir: ctx.relDir, scanned_module_dirs: ctx.moduleDirs?.slice(0, 1000) ?? [] }
+        : {}),
       ...(cut.length > 0 ? { incomplete_sources: cut } : {}),
       // no mode and no model: the Cloud records a full repository run, told apart by `engine`
       ...(engine.version.length > 0 && engine.version.length <= 64 ? { engine } : {}),
@@ -304,6 +325,7 @@ export async function reportToCloud(input: CloudReportInput, wf: Workflow): Prom
     const body = buildReportBody(input.run, {
       env: input.env,
       relDir,
+      moduleDirs: relDir ? outsideModuleDirs(input.cwd, relDir) : [],
       sha: input.sha,
       version: input.version,
     });

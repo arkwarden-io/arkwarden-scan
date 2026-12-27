@@ -289,9 +289,12 @@ result to ArkWarden Cloud, where it becomes the repository's current findings an
 pull request, a merge group or any other event reports nothing, so a fork never can, and a scan
 that found no Terraform or failed reports nothing rather than clear the repository's findings.
 
+With a `working-directory`, a report replaces only the findings in that directory and in the local
+modules it calls, so a matrix can report one directory per job. A run without one replaces them all.
+
 What is sent: each finding's rule, severity, category, file and line, the scanner's message with
 secrets redacted, its rule page and its suppression, plus the gate's verdict, the commit, the run's
-number and id, and this Action's name and version. Never the Terraform itself: no file contents
+number and id, this Action's name and version, and the directory and module paths that were scanned. Never the Terraform itself: no file contents
 and no source lines. A private repository's report counts against your ArkWarden plan's
 private-repository limit; a public repository is free.
 

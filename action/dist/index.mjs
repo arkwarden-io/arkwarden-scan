@@ -10283,998 +10283,689 @@ function ruleDocUrl(concern) {
 	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
 	return null;
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/secrets.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/pathMatch.js
 /**
-* Secret detection and env filtering utilities
+* The path handling that sits around the glob compiler, written once.
 *
-* subprocess env filtering: default-deny allowlist model.
-* only vars in the safe set or user allowlist are passed to child processes.
+* `globToRegex` has one definition and is embedded in the standalone write gate. Around it
+* three things were written more than once, and each finding against the gate (a difference
+* between the copies, or a mistake they shared) had to be fixed in every copy:
 *
-* log redaction: SENSITIVE_PATTERNS are used to identify secret values
-* for redaction in logs and GHA masking (independent of subprocess filtering).
+* - normalising a path before it meets a glob ({@link normalizeRelativePath}),
+* - matching a deny list in both cases ({@link denyMatchesGlob}),
+* - resolving the deepest ancestor that exists through symlinks ({@link realpathDeepest}).
+*
+* `glob.ts` and `pathSafety.ts` import these. `writeGateSource.ts` embeds them with
+* `Function.prototype.toString`, exactly as it embeds `globToRegex`.
+*
+* EMBEDDED, SO SELF-CONTAINED. Each function is a named declaration that reads nothing from
+* the module around it. What it needs is a parameter instead of an import (the glob compiler
+* as `toRegex`, the file system as `ops`), because a bundler is free to rename an imported
+* binding and the embedded text would then name something the gate does not define.
 */
-const SENSITIVE_PATTERNS = [
-	/_KEY$/i,
-	/_SECRET$/i,
-	/_TOKEN$/i,
-	/_PASSWORD$/i,
-	/_CREDENTIAL$/i,
-	/_CREDENTIALS$/i,
-	/_PASSWD$/i,
-	/_PWD$/i,
-	/_APIKEY$/i,
-	/_PAT$/i,
-	/_AUTH_JSON$/i,
-	/_AUTH$/i,
-	/_CONNECTION_STRING$/i,
-	/^DATABASE_URL$/i,
-	/_DSN$/i,
-	/_PASS$/i,
-	/_PASSPHRASE$/i,
-	/_WEBHOOK$/i,
-	/_WEBHOOK_URL$/i,
-	/_AUTH_CONFIG$/i,
-	/_SAS$/i,
-	/_COOKIE$/i,
-	/_SESSION$/i,
-	/_TOKENS$/i,
-	/_KEYS$/i,
-	/_SECRETS$/i,
-	/_PASSWORDS$/i,
-	/(?:ACCESS|AUTH|API)TOKEN$/i
-];
-const SENSITIVE_ENV_PREFIXES = [
-	"ACTIONS_ID_TOKEN_REQUEST_",
-	"TF_TOKEN_",
-	"GIT_CONFIG_VALUE_",
-	"AWS_BEARER_TOKEN_"
-];
-const SENSITIVE_ENV_NAMES = /* @__PURE__ */ new Set([
-	"PGPASSWORD",
-	"PGPASSFILE",
-	"MYSQL_PWD",
-	"NPM_CONFIG__AUTH",
-	"NPM_CONFIG__AUTHTOKEN",
-	"PASSWORD",
-	"PASSWD",
-	"SECRET",
-	"SECRETS",
-	"SECRET_KEY_BASE",
-	"TOKEN",
-	"TOKENS",
-	"APIKEY",
-	"CREDENTIALS",
-	"SSH_AUTH_SOCK",
-	"KUBECONFIG",
-	"NETRC"
-]);
-const AUTHORITY_WITH_PASSWORD = /(?:^|[^A-Za-z0-9])\/\/[^\s:@/]{0,256}:[^\s@/]{1,4096}@/;
-const BARE_USERINFO = /^[^\s:@/]{1,256}:[^\s@/]{1,4096}@[^\s@/]+/;
-const CREDENTIAL_QUERY_PARAM = /[?&;](?:password|passwd|pwd|secret|token|access[_-]?token|api[_-]?key|access[_-]?key|client[_-]?secret|sig)=[^&\s;]{1,4096}/i;
-const USERINFO_TOKEN = /^[A-Za-z0-9_-]{20,}$/;
-/** Whether the VALUE is a URL with a password in its userinfo, whatever the variable is called. */
-function hasCredentialInValue(value) {
-	const trimmed = value.trim();
-	if (CREDENTIAL_QUERY_PARAM.test(trimmed)) return true;
-	if (!trimmed.includes("@")) return false;
-	try {
-		const url = new URL(trimmed);
-		if (url.password !== "") return true;
-		if (USERINFO_TOKEN.test(url.username) && /\d/.test(url.username)) return true;
-	} catch {}
-	return AUTHORITY_WITH_PASSWORD.test(trimmed) || BARE_USERINFO.test(trimmed);
-}
-/** Whether an environment entry is secret-bearing by its name OR by what its value holds. */
-function isSensitiveEnvEntry(key, value) {
-	return isSensitiveEnvName(key) || hasCredentialInValue(value);
-}
-function isSensitiveEnvName(key) {
-	const name = key.replace(/-/g, "_");
-	const upper = name.toUpperCase();
-	if (SENSITIVE_ENV_NAMES.has(upper)) return true;
-	if (SENSITIVE_ENV_PREFIXES.some((p) => upper.startsWith(p))) return true;
-	return SENSITIVE_PATTERNS.some((p) => p.test(name));
-}
-const CREDENTIAL_POINTER_PATTERNS = [
-	/_TOKEN_FILE(?:_PATH)?$/i,
-	/_KEY_?FILE(?:_JSON)?$/i,
-	/_KEY_PATH$/i,
-	/_CREDENTIALS?_(?:FILE|PATH)$/i,
-	/_CREDS_(?:FILE|PATH)$/i,
-	/_CREDENTIAL_FILE_OVERRIDE$/i,
-	/_AUTH_FILE$/i,
-	/_CERTIFICATE_PATH$/i,
-	/_CLIENT_CERTIFICATE$/i,
-	/_KEY_JSON$/i,
-	/_SECRET_ID$/i,
-	/_JWT(?:_V\d+)?$/i
-];
-const CREDENTIAL_POINTER_PREFIXES = ["AWS_CONTAINER_"];
-const CREDENTIAL_POINTER_NAMES = /* @__PURE__ */ new Set([
-	"AWS_ROLE_ARN",
-	"AWS_CONFIG_FILE",
-	"SYSTEM_OIDCREQUESTURI",
-	"DOCKER_CONFIG",
-	"HELM_REGISTRY_CONFIG",
-	"NPM_CONFIG_USERCONFIG",
-	"KUBE_CONFIG_PATH",
-	"AZURE_CONFIG_DIR",
-	"CLOUDSDK_CONFIG"
-]);
-/** Whether the variable's NAME points at a credential or an ambient cloud identity. */
-function isCredentialPointerName(key) {
-	const upper = key.replace(/-/g, "_").toUpperCase();
-	if (CREDENTIAL_POINTER_NAMES.has(upper)) return true;
-	if (CREDENTIAL_POINTER_PREFIXES.some((p) => upper.startsWith(p))) return true;
-	return CREDENTIAL_POINTER_PATTERNS.some((p) => p.test(upper));
-}
-const SAFE_ENV_PREFIXES = [
-	"RUNNER_",
-	"JAVA_HOME_",
-	"GOROOT_"
-];
-const SAFE_GITHUB_ENV_NAMES = /* @__PURE__ */ new Set([
-	"GITHUB_ACTION",
-	"GITHUB_ACTION_PATH",
-	"GITHUB_ACTION_REPOSITORY",
-	"GITHUB_ACTIONS",
-	"GITHUB_ACTOR",
-	"GITHUB_ACTOR_ID",
-	"GITHUB_API_URL",
-	"GITHUB_BASE_REF",
-	"GITHUB_EVENT_NAME",
-	"GITHUB_EVENT_PATH",
-	"GITHUB_GRAPHQL_URL",
-	"GITHUB_HEAD_REF",
-	"GITHUB_JOB",
-	"GITHUB_REF",
-	"GITHUB_REF_NAME",
-	"GITHUB_REF_PROTECTED",
-	"GITHUB_REF_TYPE",
-	"GITHUB_REPOSITORY",
-	"GITHUB_REPOSITORY_ID",
-	"GITHUB_REPOSITORY_OWNER",
-	"GITHUB_REPOSITORY_OWNER_ID",
-	"GITHUB_RETENTION_DAYS",
-	"GITHUB_RUN_ATTEMPT",
-	"GITHUB_RUN_ID",
-	"GITHUB_RUN_NUMBER",
-	"GITHUB_SERVER_URL",
-	"GITHUB_SHA",
-	"GITHUB_TRIGGERING_ACTOR",
-	"GITHUB_WORKFLOW",
-	"GITHUB_WORKFLOW_REF",
-	"GITHUB_WORKFLOW_SHA",
-	"GITHUB_WORKSPACE"
-]);
-const SAFE_AZURE_DEVOPS_ENV_NAMES = /* @__PURE__ */ new Set([
-	"TF_BUILD",
-	"AGENT_TEMPDIRECTORY",
-	"BUILD_BUILDID",
-	"BUILD_BUILDNUMBER",
-	"BUILD_REASON",
-	"BUILD_REPOSITORY_ID",
-	"BUILD_REPOSITORY_NAME",
-	"BUILD_REPOSITORY_PROVIDER",
-	"BUILD_REQUESTEDFOR",
-	"BUILD_SOURCEBRANCH",
-	"BUILD_SOURCESDIRECTORY",
-	"BUILD_SOURCEVERSION",
-	"SYSTEM_COLLECTIONURI",
-	"SYSTEM_JOBATTEMPT",
-	"SYSTEM_PULLREQUEST_ISFORK",
-	"SYSTEM_PULLREQUEST_PULLREQUESTID",
-	"SYSTEM_PULLREQUEST_SOURCEBRANCH",
-	"SYSTEM_PULLREQUEST_SOURCECOMMITID",
-	"SYSTEM_PULLREQUEST_TARGETBRANCH",
-	"SYSTEM_TEAMPROJECT",
-	"SYSTEM_TEAMPROJECTID"
-]);
-const SAFE_GITLAB_ENV_NAMES = /* @__PURE__ */ new Set([
-	"GITLAB_CI",
-	"GITLAB_USER_LOGIN",
-	"CI_API_V4_URL",
-	"CI_COMMIT_REF_NAME",
-	"CI_COMMIT_SHA",
-	"CI_COMMIT_TAG",
-	"CI_EXTERNAL_PULL_REQUEST_IID",
-	"CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME",
-	"CI_JOB_ID",
-	"CI_JOB_URL",
-	"CI_MERGE_REQUEST_EVENT_TYPE",
-	"CI_MERGE_REQUEST_IID",
-	"CI_MERGE_REQUEST_PROJECT_ID",
-	"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
-	"CI_MERGE_REQUEST_SOURCE_BRANCH_SHA",
-	"CI_MERGE_REQUEST_SOURCE_PROJECT_ID",
-	"CI_MERGE_REQUEST_TARGET_BRANCH_NAME",
-	"CI_PIPELINE_ID",
-	"CI_PIPELINE_IID",
-	"CI_PIPELINE_SOURCE",
-	"CI_PROJECT_DIR",
-	"CI_PROJECT_ID",
-	"CI_PROJECT_PATH",
-	"CI_SERVER",
-	"CI_SERVER_URL"
-]);
-const SAFE_ENV_NAMES = /* @__PURE__ */ new Set([
-	"CI",
-	"HOME",
-	"LANG",
-	"LOGNAME",
-	"PATH",
-	"SHELL",
-	"SHLVL",
-	"TERM",
-	"TMPDIR",
-	"TZ",
-	"USER",
-	"XDG_CONFIG_HOME",
-	"XDG_RUNTIME_DIR",
-	"DEBIAN_FRONTEND",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-	"ACCEPT_EULA",
-	"AGENT_TOOLSDIRECTORY",
-	"ANDROID_HOME",
-	"ANDROID_NDK",
-	"ANDROID_NDK_HOME",
-	"ANDROID_NDK_LATEST_HOME",
-	"ANDROID_NDK_ROOT",
-	"ANDROID_SDK_ROOT",
-	"ANT_HOME",
-	"AZURE_EXTENSION_DIR",
-	"BOOTSTRAP_HASKELL_NONINTERACTIVE",
-	"CHROME_BIN",
-	"CHROMEWEBDRIVER",
-	"CONDA",
-	"DOTNET_MULTILEVEL_LOOKUP",
-	"DOTNET_NOLOGO",
-	"DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
-	"EDGEWEBDRIVER",
-	"GECKOWEBDRIVER",
-	"GHCUP_INSTALL_BASE_PREFIX",
-	"GRADLE_HOME",
-	"JAVA_HOME",
-	"HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS",
-	"HOMEBREW_NO_AUTO_UPDATE",
-	"ImageOS",
-	"ImageVersion",
-	"NVM_DIR",
-	"PIPX_BIN_DIR",
-	"PIPX_HOME",
-	"PSModulePath",
-	"SELENIUM_JAR_PATH",
-	"SGX_AESM_ADDR",
-	"SWIFT_PATH",
-	"VCPKG_INSTALLATION_ROOT"
-]);
 /**
-* The runner's command files: each names a file the runner reads after the step. A child
-* that appends to GITHUB_ENV or GITHUB_PATH sets variables and PATH entries for every later
-* step, and GITHUB_OUTPUT, GITHUB_STATE and GITHUB_STEP_SUMMARY write step outputs, saved
-* state and the job summary. Denied in every mode unless the host allowlists one by name.
-*/
-const RUNNER_COMMAND_FILES = /* @__PURE__ */ new Set([
-	"GITHUB_ENV",
-	"GITHUB_PATH",
-	"GITHUB_OUTPUT",
-	"GITHUB_STATE",
-	"GITHUB_STEP_SUMMARY"
-]);
-function isSafeEnvVar(key) {
-	if (SAFE_ENV_NAMES.has(key)) return true;
-	if (SAFE_GITHUB_ENV_NAMES.has(key)) return true;
-	if (SAFE_AZURE_DEVOPS_ENV_NAMES.has(key)) return true;
-	if (SAFE_GITLAB_ENV_NAMES.has(key)) return true;
-	return SAFE_ENV_PREFIXES.some((p) => key.startsWith(p));
-}
-/** filter env vars using default-deny allowlist: safe set + user allowlist */
-function filterEnv() {
-	const filtered = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (value === void 0) continue;
-		const userAllowed = false;
-		if ((isSensitiveEnvEntry(key, value) || isCredentialPointerName(key)) && true) continue;
-		if (RUNNER_COMMAND_FILES.has(key) && true) continue;
-		if (isSafeEnvVar(key) || userAllowed) filtered[key] = value;
-	}
-	return filtered;
-}
-/**
-* env for "inherit" mode: everything in process.env EXCEPT secret-bearing names.
+* Windows separators to `/`, then empty and `.` segments dropped and `..` folded
+* (`modules/../prod/main.tf` and `modules//../prod/main.tf` are both `prod/main.tf`), so
+* a path cannot dodge a deny glob by spelling its directory the long way round.
 *
-* inherit exists to widen the *command* surface (arbitrary toolchain vars the
-* restricted allowlist can't enumerate), not to hand the agent credentials — so
-* this is a denylist over the full env rather than the restricted allowlist. A
-* specific var can still be opted back in explicitly via the user allowlist.
-*
-* Without this, `shell: "enabled"` would let the agent read INPUT_*_TOKEN, a BYO
-* model key, or the OIDC minting creds straight out of `env`.
+* Returns null when a `..` has nothing left to climb out of (`../x`, `a/../../x`, and
+* `/../x` at the root of an absolute path): the path escapes its root, so it names
+* nothing a repo-relative glob could describe and matches no glob at all. A `..` never
+* pops the root or an empty segment, which would turn an escape into an in-tree path.
+* An absolute path keeps its leading `/`, so it never matches a relative glob either.
 */
-function inheritEnv() {
-	const inherited = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (value === void 0) continue;
-		if ((isSensitiveEnvEntry(key, value) || isCredentialPointerName(key)) && true) continue;
-		if (RUNNER_COMMAND_FILES.has(key) && true) continue;
-		inherited[key] = value;
-	}
-	return inherited;
-}
-/**
-* resolve env mode to actual env object
-* - "restricted" (default): filterEnv() — only safe set + user allowlist
-* - "inherit": full process.env minus secret-bearing names
-* - object: custom env merged with restricted base
-*/
-function resolveEnv(mode) {
-	if (mode === "inherit") return inheritEnv();
-	if (mode === "restricted" || mode === void 0) return filterEnv();
-	return {
-		...filterEnv(),
-		...mode
-	};
-}
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/redact.js
-/**
-* Sink-independent secret redaction for log output.
-*
-* GitHub Actions' `core.setSecret()` only masks on the `actions` log sink. Every
-* stdio MCP server logs to stderr (stdout is the JSON-RPC channel there) and
-* local dev prints to the console — neither is masked. So a stray `log.debug(env)`,
-* an error that stringifies a request, or any line that merely contains a bearer would
-* print it in cleartext on those sinks. This scrubs secret-shaped substrings from an
-* already-formatted log line BEFORE it reaches any sink, so redaction no longer depends
-* on which sink is active (it complements `core.setSecret`, it doesn't replace it).
-*
-* Two layers, applied in order:
-*  1. Registered literals — exact values handed to {@link registerSecret} (e.g. a
-*     minted service token). Caught even when their shape is unusual.
-*  2. Shape patterns — known token formats (`tmpx_`-prefixed service tokens, the GitHub
-*     `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` family + fine-grained PATs, Anthropic
-*     keys, AWS access-key ids, `Bearer …` headers) plus any JSON property whose NAME
-*     names a credential — the sensitive-env patterns (so an `{"GITHUB_TOKEN":"…"}`
-*     env dump is masked by key even if the value shape is novel) unioned with the
-*     JSON-native spellings the env patterns structurally cannot match (`"token"`,
-*     `"apiKey"`, `"refresh"`). See {@link SENSITIVE_JSON_KEYS}.
-*
-* PRODUCT-SPECIFIC TOKEN PREFIXES ARE A PARAMETER, not a constant here: a host
-* whose API mints `xyz_`-prefixed tokens calls {@link registerTokenPrefix} once at
-* startup. The built-in list covers well-known provider shapes plus the `tmpx_` prefix.
-*/
-const REDACTED$1 = "***";
-/**
-* The most literals `registerSecret` keeps, so a host that registers per run cannot grow the
-* registry, or the per-line scan over it, without bound. Past it `registerSecret` THROWS and
-* registers nothing: dropping the oldest instead would silently stop masking the values
-* registered first, which are the process-lifetime ones (a signing key, the run token). A
-* one-shot process registers a handful; a host that needs more should scope them with
-* `withSecrets`, which has no cap because its values leave when the scope ends.
-*/
-const MAX_REGISTERED_SECRETS = 1024;
-const registeredSecrets = /* @__PURE__ */ new Set();
-new AsyncLocalStorage();
-const scopedSecrets = /* @__PURE__ */ new Map();
-let orderedSecrets = null;
-/** The strings to scrub for one secret value: the value itself, and each line of a multi-line one. */
-function literalsOf(value) {
+function normalizeRelativePath(path) {
+	const slashed = path.replace(/\\/g, "/");
 	const out = [];
-	if (value.length >= 8) out.push(value);
-	if (value.includes("\n")) for (const line of value.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (trimmed.length >= 8) out.push(trimmed);
+	for (const part of slashed.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") {
+			if (out.length === 0) return null;
+			out.pop();
+		} else out.push(part);
 	}
-	return out;
+	const joined = out.join("/");
+	const trailing = joined !== "" && slashed.endsWith("/") ? "/" : "";
+	return (slashed.startsWith("/") ? "/" : "") + joined + trailing;
 }
 /**
-* Register a literal secret value for sink-independent log redaction. Safe to call with
-* any string; values under 8 chars are ignored so we never scrub a common substring.
-* Complements `core.setSecret` (call both) — this one also masks on stderr/local sinks.
+* Whether `path` matches any of `globs`, exactly. `toRegex` is the glob compiler
+* (`globToRegex`), passed in so that this function stays self-contained.
+*/
+function matchesAnyGlob(path, globs, toRegex) {
+	if (!Array.isArray(globs)) return false;
+	return globs.some((g) => toRegex(g).test(path));
+}
+realpathSync.native;
+constants.O_NOFOLLOW;
+constants.O_NONBLOCK;
+// src/mcp/terraform/hcl.ts
+/**
+* Shared, tolerant HCL block scanning.
 *
-* The registration lasts for the life of the process and cannot be withdrawn. At most
-* {@link MAX_REGISTERED_SECRETS} distinct literals are kept: a registration that would pass
-* it throws a `RangeError` and registers none of the value's literals (a multi-line value
-* adds one per line), so masking never fails without the caller hearing of it. A value
-* already registered adds nothing and never throws. A long-lived host that mints a
-* credential per run or per tenant should use `withSecrets` instead, so the registry does
-* not grow with every run and a later run does not consult an earlier one's secrets.
-*/
-function registerSecret(value) {
-	if (typeof value !== "string") return;
-	const fresh = new Set(literalsOf(value).filter((literal) => !registeredSecrets.has(literal)));
-	if (registeredSecrets.size + fresh.size > 1024) throw new RangeError(`registerSecret: more than ${MAX_REGISTERED_SECRETS} secret literals are registered, so this value could not be masked. Register per-run values with withSecrets instead.`);
-	for (const literal of fresh) registeredSecrets.add(literal);
-	orderedSecrets = null;
-}
-const BUILTIN_TOKEN_SCHEMES = "tmpx_|gh[pousr]_|github_pat_|sk-ant-|sk-proj-|sk-svcacct-|sk-admin-|AIza|xox[abeprs]-|glpat-|ya29\\.|[sr]k_live_|[sr]k_test_";
-const registeredPrefixes = /* @__PURE__ */ new Set();
-let tokenShapes = null;
-function escapeRegExp$2(value) {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-/**
-* Register a product's own token prefix (e.g. `"akw_"`) so tokens it mints are
-* masked by shape as well as by literal value. Idempotent; call once at startup.
-* The prefix is escaped, so it is treated as a literal string, never a pattern.
-*/
-function registerTokenPrefix(prefix) {
-	if (!prefix) return;
-	if (registeredPrefixes.has(prefix)) return;
-	registeredPrefixes.add(prefix);
-	tokenShapes = null;
-}
-function tokenShapesPattern() {
-	if (!tokenShapes) {
-		const schemes = [...[...registeredPrefixes].map(escapeRegExp$2), BUILTIN_TOKEN_SCHEMES].join("|");
-		tokenShapes = new RegExp(`\\b(${schemes})[A-Za-z0-9._-]{12,}`, "g");
-	}
-	tokenShapes.lastIndex = 0;
-	return tokenShapes;
-}
-const AWS_ACCESS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const BEARER = /\b(bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi;
-const BASIC_AUTH = /(\bauthorization\s*[:=]\s*["']?(?:basic|token|apikey|api-key|digest|negotiate)\s+)[A-Za-z0-9+/_.~-]{8,}=*/gi;
-const URL_USERINFO = /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/'"]{1,256}:)[^\s/'"]+(@)/gi;
-const URL_USERINFO_TOKEN = /(\b[a-z][a-z0-9+.-]{0,31}:\/\/)([A-Za-z0-9_-]{20,})(@)/gi;
-const NPM_TOKEN = /\bnpm_[A-Za-z0-9]{36}\b/g;
-const SLACK_WEBHOOK = /(\bhooks\.slack\.com\/(?:services|workflows|triggers)\/)[A-Za-z0-9/_-]{8,}/gi;
-const KEY_START = /(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|(?<=[?&;])sig)(?:\\*["'`])?\s{0,8}[=:]\s{0,8}/gi;
-const ALREADY_MASKED = /^(?:[\w.-]{0,31}[_-]|AIza)?\*\*\*(?:@|$)/;
-const BARE_STOP = /[\s"'`&]/;
-/**
-* Mask the value after every credential word. Three shapes of value:
-*  - quoted (`'x y'`, `"x"`, `\`x\``, or the same behind escaping backslashes, as in JSON that
-*    was itself stringified): runs to the closing quote, and to the end of the line when
-*    there is none, so a cut-off line fails closed. A doubled quote inside the value
-*    (`'it''s'`, SQL's escape) belongs to it;
-*  - unquoted: runs to whitespace, a quote or `&`; a `,` or `;` ends it only when what
-*    follows is a delimiter too, so `password=ab,cdefghij` is one value;
-*  - anything else (nothing after the separator) has no value to mask.
-* A match always consumes its value, so each character is read once and the pass is linear.
-*/
-function maskKeyValues(text) {
-	let out = "";
-	let pos = 0;
-	KEY_START.lastIndex = 0;
-	for (let m = KEY_START.exec(text); m; m = KEY_START.exec(text)) {
-		const start = m.index + m[0].length;
-		let q = start;
-		while (text[q] === "\\") q++;
-		const quote = text[q];
-		let replacement = null;
-		let end;
-		if (quote === "\"" || quote === "'" || quote === "`") {
-			const k = q - start;
-			const bodyStart = q + 1;
-			let i = bodyStart;
-			let bodyEnd = -1;
-			let run = 0;
-			while (i < text.length) {
-				const c = text[i];
-				if (c === "\n" || c === "\r") break;
-				if (k > 0) {
-					if (c === "\\") run++;
-					else {
-						if (c === quote && run >= k) {
-							bodyEnd = i - k;
-							break;
-						}
-						run = 0;
-					}
-					i++;
-				} else if (c === quote) {
-					if (i > bodyStart && text[i + 1] === quote) {
-						i += 2;
-						continue;
-					}
-					bodyEnd = i;
-					break;
-				} else i += c === "\\" && i + 1 < text.length && text[i + 1] !== "\n" ? 2 : 1;
-			}
-			const closed = bodyEnd >= 0;
-			if (!closed) bodyEnd = i;
-			const inner = text.slice(bodyStart, bodyEnd);
-			end = closed ? i + 1 : i;
-			if (inner.length > 0 && !ALREADY_MASKED.test(inner)) replacement = text.slice(start, bodyStart) + REDACTED$1 + (closed ? text.slice(bodyEnd, end) : "");
-		} else {
-			let i = start;
-			while (i < text.length) {
-				const c = text[i];
-				if (BARE_STOP.test(c)) break;
-				if (c === "," || c === ";") {
-					const next = text[i + 1];
-					if (next === void 0 || next === "," || next === ";" || BARE_STOP.test(next)) break;
-				}
-				i++;
-			}
-			end = i;
-			if (end - start >= 3 && !ALREADY_MASKED.test(text.slice(start, end))) replacement = REDACTED$1;
-		}
-		if (replacement !== null) {
-			out += text.slice(pos, start) + replacement;
-			pos = end;
-		}
-		KEY_START.lastIndex = Math.max(end, start);
-	}
-	return pos === 0 ? text : out + text.slice(pos);
-}
-const BASE64URL = /[A-Za-z0-9_-]/;
-/** End index of the run of base64url characters that starts at `from`. */
-function skipBase64Url(text, from) {
-	let i = from;
-	while (i < text.length && BASE64URL.test(text[i])) i++;
-	return i;
-}
-/**
-* Mask bare JWTs: `eyJ` + header, `.`, payload, `.`, signature, each base64url, header and
-* payload at least 8 characters. Scanned by hand rather than with one regex because the
-* runs are unbounded (a token of any length is masked whole, signature included) and a
-* regex would rescan a long run from every `eyJ` inside it. When a candidate fails, the
-* scan resumes at the end of the run it failed on: a later start inside that run ends at the
-* same character and fails the same way, so the whole pass is linear.
-*/
-function maskJwts(text) {
-	if (!text.includes("eyJ")) return text;
-	let out = "";
-	let pos = 0;
-	let from = 0;
-	for (;;) {
-		const i = text.indexOf("eyJ", from);
-		if (i < 0) break;
-		if (i > 0 && /[A-Za-z0-9]/.test(text[i - 1])) {
-			from = i + 1;
-			continue;
-		}
-		const headerEnd = skipBase64Url(text, i + 3);
-		if (headerEnd - (i + 3) < 8 || text[headerEnd] !== ".") {
-			from = headerEnd;
-			continue;
-		}
-		const payloadEnd = skipBase64Url(text, headerEnd + 1);
-		if (payloadEnd - (headerEnd + 1) < 8 || text[payloadEnd] !== ".") {
-			from = payloadEnd;
-			continue;
-		}
-		const end = skipBase64Url(text, payloadEnd + 1);
-		out += text.slice(pos, i) + REDACTED$1;
-		pos = end;
-		from = end;
-	}
-	return out + text.slice(pos);
-}
-const PEM_BEGIN = "BEGIN ";
-const PEM_END = "END ";
-const PEM_HEADER = /BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?(?: ?-{4,5})/y;
-const PEM_FOOTER = /END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?(?: ?-{4,5})/y;
-/** Index of the first dash of the `-----` (or `---- `) run that opens the marker at `at`. */
-function markerStart(text, at) {
-	let i = at;
-	if (text[i - 1] === " ") i--;
-	while (text[i - 1] === "-" && at - i < 6) i--;
-	return i;
-}
-/**
-* Mask PEM private key blocks, however long: from the BEGIN line to the matching END line, or
-* to the end of the text when no END ever arrives (a line cut off by the sink), which fails
-* closed. Found with `indexOf`, so there is no size cap to fall under and no pattern to
-* rescan the body, and a block with no END is masked in one step, so many BEGIN markers
-* cannot each scan to the end.
-*/
-function maskPrivateKeys(text) {
-	if (!text.includes(PEM_BEGIN)) return text;
-	let out = "";
-	let pos = 0;
-	let from = 0;
-	for (;;) {
-		const begin = text.indexOf(PEM_BEGIN, from);
-		if (begin < 0) break;
-		PEM_HEADER.lastIndex = begin;
-		if (!PEM_HEADER.test(text)) {
-			from = begin + 6;
-			continue;
-		}
-		let end = -1;
-		for (let at = PEM_HEADER.lastIndex;;) {
-			const footer = text.indexOf(PEM_END, at);
-			if (footer < 0) break;
-			PEM_FOOTER.lastIndex = footer;
-			if (PEM_FOOTER.test(text)) {
-				end = PEM_FOOTER.lastIndex;
-				break;
-			}
-			at = footer + 4;
-		}
-		out += text.slice(pos, markerStart(text, begin)) + REDACTED$1;
-		if (end < 0) return out;
-		pos = end;
-		from = end;
-	}
-	return out + text.slice(pos);
-}
-const JSON_STRING_PROP = /"([A-Za-z_][A-Za-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"/g;
-const SENSITIVE_JSON_KEYS = /* @__PURE__ */ new Set([
-	"access",
-	"accesskey",
-	"accesskeyid",
-	"accesstoken",
-	"apikey",
-	"auth",
-	"authorization",
-	"clientsecret",
-	"cookie",
-	"credential",
-	"credentials",
-	"idtoken",
-	"key",
-	"passphrase",
-	"passwd",
-	"password",
-	"privatekey",
-	"proxyauthorization",
-	"pwd",
-	"refresh",
-	"refreshtoken",
-	"secret",
-	"secretkey",
-	"sessiontoken",
-	"signature",
-	"token"
-]);
-/** Whether a JSON property name names a credential. Unions the env-var patterns
-*  (so `{"GITHUB_TOKEN":"…"}` still masks by key) with the JSON-native
-*  spellings above. */
-function isSensitiveJsonKey(key) {
-	if (isSensitiveEnvName(key) || isSensitiveEnvName(key.replace(/-/g, "_"))) return true;
-	return SENSITIVE_JSON_KEYS.has(key.replace(/[_-]/g, "").toLowerCase());
-}
-/** Every shape pattern, in order. Each is linear in the text, so the whole is too. */
-function maskShapes(text) {
-	let out = text;
-	out = out.replace(JSON_STRING_PROP, (full, key) => isSensitiveJsonKey(key) ? `"${key}":"${REDACTED$1}"` : full);
-	out = out.replace(BEARER, (_m, scheme) => `${scheme}${REDACTED$1}`);
-	out = out.replace(tokenShapesPattern(), (_m, scheme) => `${scheme}${REDACTED$1}`);
-	out = out.replace(AWS_ACCESS_KEY, REDACTED$1);
-	out = out.replace(NPM_TOKEN, "npm_***");
-	out = out.replace(BASIC_AUTH, (_m, head) => `${head}${REDACTED$1}`);
-	out = out.replace(URL_USERINFO, (_m, head, at) => `${head}${REDACTED$1}${at}`);
-	out = out.replace(URL_USERINFO_TOKEN, (m, head, user, at) => /\d/.test(user) ? `${head}${REDACTED$1}${at}` : m);
-	out = out.replace(SLACK_WEBHOOK, (_m, head) => `${head}${REDACTED$1}`);
-	out = maskJwts(out);
-	out = maskKeyValues(out);
-	return out;
-}
-/**
-* Redact secret-shaped substrings from an already-formatted log line. Idempotent,
-* allocation-light on the common (no-secret) path, and never throws.
-*/
-function redactSecrets(text) {
-	if (!text) return text;
-	let out = text;
-	orderedSecrets ??= [.../* @__PURE__ */ new Set([...registeredSecrets, ...scopedSecrets.keys()])].sort((a, b) => b.length - a.length);
-	for (const secret of orderedSecrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED$1);
-	out = maskPrivateKeys(out);
-	return maskShapes(out);
-}
-// src/utils/redact.ts
-/**
-* Secret redaction for every log sink.
+* Every native rule in this engine ([[writeOnly]], [[governance]], [[tfquery]],
+* and the provider-schema cross-check in [[scanners]]) needs the same primitive:
+* walk a file's `<keyword> "label" "label" { … }` blocks and read their top-level
+* arguments, without being fooled by a `}` inside a string, a commented-out brace,
+* or a heredoc body. Getting that wrong doesn't produce a parse error — it
+* produces a WRONG FINDING at a wrong line, which is the failure mode this
+* product can least afford. So there is exactly one implementation of it.
 *
-* Registering ArkWarden's own minted-token prefix is an import-time side effect
-* on purpose: this module is imported by `#src/utils/log`, which every sink call
-* goes through, so the prefix is always registered before the first line is
-* redacted. Do NOT add `"sideEffects": false` to package.json — esbuild would drop
-* this call and `akw_` tokens would print in cleartext on stderr and local sinks.
-*/
-registerTokenPrefix(TOKEN_PREFIX);
-// src/action/cloudReport.ts
-/**
-* The Action's report to ArkWarden Cloud, sent only when the workflow sets `cloud: true`.
+* Deliberately NOT a real HCL parser. We never evaluate expressions, resolve
+* variables, or validate syntax — `terraform validate` (the customer's own
+* binary) owns that. This reads structure only, and every consumer is written to
+* degrade to "no finding" rather than guess when the structure is unclear.
 *
-* What is sent is the scan's findings and the gate's verdict, never the Terraform itself: each
-* finding's rule, severity, file and line, the scanner's message (secrets redacted) and its
-* suppression, but no source lines. The report is a full snapshot of the repository's default
-* branch, so only a `push`, `schedule` or `workflow_dispatch` run on that branch reports; a pull
-* request, a merge group or any other event reports nothing, and so a fork can never send one.
-*
-* The credential is the workflow's GitHub Actions OIDC token (`permissions: id-token: write`,
-* with the ArkWarden GitHub App installed on the repository), or an ArkWarden organisation token
-* given as `api-token`. A report that cannot be sent is a warning, never a failed step: the
-* verdict and the outputs are the scan's, whatever the Cloud says.
+* Pure: string in, structure out. No filesystem, no subprocess.
 */
-/** The events whose run is a scan of the branch it ran on, rather than of someone's change. */
-const REPORTED_EVENTS = [
-	"push",
-	"schedule",
-	"workflow_dispatch"
-];
-/** The Cloud takes at most this many bytes as sent (gzipped), and this many once decompressed. */
-const MAX_REPORT_BYTES = 4e6;
-const MAX_REPORT_JSON_BYTES = 16e6;
-const obj$4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 /**
-* Why this run must not report, or undefined when it may. Only a run that scanned the default
-* branch on its own account reports: its findings replace the repository's in the Cloud, so a scan
-* that left something unchecked (an inconclusive verdict) does not.
+* A non-code span in HCL — a `"…"` string, a `#`/`//` line comment, a slash-star
+* block comment, or a
+* `<<EOF` heredoc — that the brace/argument scanners must skip wholesale (an
+* interpolation's `${…}`, a commented `}`, or a heredoc's `key = value` lines
+* would otherwise corrupt brace depth or fabricate an argument). Returned for a
+* span starting at `i`: `end` is the index of its LAST char (caller resumes at
+* `end + 1`), and `endsLine` is true when the span finished at a line boundary
+* (comment / heredoc — the next token begins a fresh statement). null when `i`
+* isn't the start of a non-code span.
 */
-function cloudReportSkip(env, payload, run) {
-	const event = env.GITHUB_EVENT_NAME ?? "";
-	if (!REPORTED_EVENTS.includes(event)) return `only push, schedule and workflow_dispatch runs are reported, and this is ${event ? `a ${event} run` : "not a workflow run"}`;
-	if (!/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY ?? "")) return "the repository is unknown (GITHUB_REPOSITORY)";
-	const defaultBranch = obj$4(payload?.repository)?.default_branch;
-	if (typeof defaultBranch === "string" && env.GITHUB_REF !== `refs/heads/${defaultBranch}`) return `only the default branch (${defaultBranch}) is reported`;
-	if (!run.scanned) return "there was no Terraform to scan";
-	if (run.failed) return "the scan failed, and an empty report would clear the repository's findings";
-	if (run.gaps.length > 0) {
-		const n = run.gaps.length;
-		return `the scan did not cover everything (${n} coverage gap${n === 1 ? "" : "s"}), and a partial snapshot would replace the findings held in ${PRODUCT_NAME} Cloud`;
+function skipNonCode(s, i) {
+	const ch = s[i];
+	if (ch === "\"") {
+		let j = i + 1;
+		while (j < s.length && s[j] !== "\"") {
+			if (s[j] === "\\") j++;
+			j++;
+		}
+		return {
+			end: j,
+			endsLine: false
+		};
 	}
-}
-/** One finding as the report carries it: no source lines, the message with secrets redacted. */
-function findingOf(c) {
-	const hint = c.remediation_hint?.trim();
-	const doc = ruleDocUrl(c);
-	const description = c.description?.trim();
-	return {
-		concern_id: capWire(c.id, WIRE_LIMITS.concern_id),
-		concern_key: concernKeyOf(c),
-		source: clipField("finding", "source", c.source),
-		rule_id: clipField("finding", "rule_id", c.rule_id),
-		severity: c.severity,
-		category: c.category,
-		assessability: "fail",
-		evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
-		...description ? { description: clipField("finding", "description", redactSecrets(description)) } : {},
-		file: clipField("finding", "file", c.location.file),
-		...c.location.line ? { line: c.location.line } : {},
-		...hint && !/^https?:\/\//i.test(hint) ? { remediation_hint: clipField("finding", "remediation_hint", redactSecrets(hint)) } : {},
-		...doc && doc.length <= WIRE_LIMITS.doc_url ? { doc_url: doc } : {},
-		...c.suppression ? {
-			suppressed: true,
-			suppression_reason: clipField("finding", "suppression_reason", redactSecrets(c.suppression.reason)),
-			suppression_source: c.suppression.source,
-			...c.suppression.expires ? { suppression_expires: clipField("finding", "suppression_expires", c.suppression.expires) } : {}
-		} : {}
-	};
-}
-/**
-* The gate's verdict as a `run.review` block of a run that belongs to no pull request: there is
-* no base, so `base_sha` repeats the head, the new findings are those not in the baseline, and
-* nothing was posted.
-*/
-function gateBlock(run, sha, rebase) {
-	if (!run.verdict) return void 0;
-	return {
-		base_sha: capWire(sha, WIRE_LIMITS.review_sha),
-		head_sha: capWire(sha, WIRE_LIMITS.review_sha),
-		introduced: run.newConcerns.length,
-		resolved: 0,
-		unchanged: Math.max(0, run.judged.length - run.newConcerns.length),
-		gate: run.verdict,
-		comments_posted: 0,
-		comments_withheld: 0,
-		suggestions_proven: 0,
-		suggestions_unproven: 0,
-		introduced_findings: run.newConcerns.slice(0, WIRE_LIMITS.review_findings).map((raw) => {
-			const c = rebase(raw);
-			return {
-				rule_id: clipField("review_finding", "rule_id", c.rule_id),
-				severity: c.severity,
-				file: clipField("review_finding", "file", c.location.file)
+	if (ch === "<" && s[i + 1] === "<") {
+		const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
+		if (m) {
+			const delim = m[1];
+			const openNl = s.indexOf("\n", i);
+			if (openNl === -1) return {
+				end: s.length - 1,
+				endsLine: true
 			};
-		})
-	};
-}
-/** The `/report` body: a full snapshot of the repository's findings, and the gate. Pure. */
-function buildReportBody(run, ctx) {
-	const rebase = (c) => rebaseConcern(c, ctx.relDir);
-	const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
-	const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
-	const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
-	const engine = {
-		name: CLI_BIN,
-		version: ctx.version
-	};
-	const gate = ctx.sha ? gateBlock(run, ctx.sha, rebase) : void 0;
-	return {
-		...ctx.sha ? { commit_sha: capWire(ctx.sha, WIRE_LIMITS.commit_sha) } : {},
-		posture: derivePosture(run.concerns.map((c) => ({
-			severity: c.severity,
-			assessability: "fail",
-			suppressed: c.suppression !== void 0
-		}))),
-		findings: concerns.map(findingOf),
-		run: {
-			...Number.isInteger(runNumber) && runNumber >= 0 ? { run_number: runNumber } : {},
-			...ctx.env.GITHUB_RUN_ID ? { external_run_id: clipField("run", "external_run_id", ctx.env.GITHUB_RUN_ID) } : {},
-			...ctx.env.GITHUB_EVENT_NAME ? { trigger: clipField("run", "trigger", ctx.env.GITHUB_EVENT_NAME) } : {},
-			status: "success",
-			...cut.length > 0 ? { incomplete_sources: cut } : {},
-			...engine.version.length > 0 && engine.version.length <= 64 ? { engine } : {},
-			...gate ? { review: gate } : {}
+			const cm = new RegExp(`\\n[ \\t]*${delim}[ \\t]*(?=\\n|$)`).exec(s.slice(openNl));
+			return {
+				end: cm ? openNl + cm.index + cm[0].length - 1 : s.length - 1,
+				endsLine: true
+			};
 		}
-	};
-}
-/** The body as sent: gzipped JSON, or an error naming the size the Cloud would refuse. */
-function encodeReportBody(body) {
-	const json = JSON.stringify(body);
-	const jsonBytes = Buffer.byteLength(json);
-	if (jsonBytes > MAX_REPORT_JSON_BYTES) throw new Error(`the report is ${jsonBytes} bytes of JSON, over the ${MAX_REPORT_JSON_BYTES} the Cloud takes`);
-	const gzipped = gzipSync(json);
-	if (gzipped.length > MAX_REPORT_BYTES) throw new Error(`the report is ${gzipped.length} bytes gzipped, over the ${MAX_REPORT_BYTES} the Cloud takes`);
-	return gzipped;
+	}
+	if (ch === "#" || ch === "/" && s[i + 1] === "/") {
+		const nl = s.indexOf("\n", i);
+		return {
+			end: nl === -1 ? s.length - 1 : nl,
+			endsLine: true
+		};
+	}
+	if (ch === "/" && s[i + 1] === "*") {
+		const close = s.indexOf("*/", i + 2);
+		return {
+			end: close === -1 ? s.length - 1 : close + 1,
+			endsLine: false
+		};
+	}
+	return null;
 }
 /**
-* The job's GitHub Actions OIDC token for the Cloud's audience, or undefined when the job may
-* not mint one (no `permissions: id-token: write`).
+* Where a comment or heredoc starting at `i` ends — for the rules that must SKIP
+* comments and heredocs while still INSPECTING strings.
+*
+* [[skipNonCode]] cannot serve them: it swallows `"…"` strings too, and a string
+* is the very thing [[findRedundantInterpolations]] and [[hoistableLiterals]]
+* are looking at. That difference is load-bearing, but the comment/heredoc half
+* is not — it was copied verbatim into both rules, so a heredoc-delimiter fix
+* had to be made in three places and silently wasn't.
+*
+* Returns the index a `for (let i = …; i++)` loop should assign to `i`, so the
+* increment lands on the first character after the span; `s.length` therefore
+* ends the scan, which is what an unterminated comment or heredoc means. null
+* when `i` does not start one.
 */
-async function mintOidcToken(env, fetchFn) {
-	const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
-	const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-	if (!url || !requestToken) return void 0;
-	const target = new URL(url);
-	target.searchParams.set("audience", OIDC_AUDIENCE);
-	const response = await fetchFn(target.toString(), {
-		headers: {
-			authorization: `Bearer ${requestToken}`,
-			accept: "application/json"
-		},
-		signal: AbortSignal.timeout(3e4)
-	});
-	if (!response.ok) throw new Error(`the OIDC token request answered ${response.status}`);
-	const value = obj$4(await response.json())?.value;
-	if (typeof value !== "string" || value === "") throw new Error("the OIDC token response held no token");
-	return value;
-}
-/** A Cloud answer worth asking again: the server's trouble, not its verdict. */
-var RetryableStatus = class extends Error {
-	status;
-	constructor(status) {
-		super(`${PRODUCT_NAME} Cloud answered ${status}`);
-		this.status = status;
+function commentOrHeredocEnd(s, i) {
+	const ch = s[i];
+	if (ch === "#" || ch === "/" && s[i + 1] === "/") {
+		const nl = s.indexOf("\n", i);
+		return nl === -1 ? s.length : nl;
 	}
+	if (ch === "/" && s[i + 1] === "*") {
+		const close = s.indexOf("*/", i + 2);
+		return close === -1 ? s.length : close + 1;
+	}
+	if (ch === "<" && s[i + 1] === "<") {
+		const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
+		if (m) {
+			const openNl = s.indexOf("\n", i);
+			if (openNl === -1) return s.length;
+			const cm = new RegExp(`\\n[ \\t]*${m[1]}[ \\t]*(?=\\n|$)`).exec(s.slice(openNl));
+			return cm ? openNl + cm.index + cm[0].length - 1 : s.length;
+		}
+	}
+	return null;
+}
+/**
+* `hcl` with every comment and heredoc body blanked to spaces, newlines kept, so
+* each offset and line number is unchanged. Strings are left as they are (a block
+* header's labels are strings). A reader that finds block HEADERS with a line-start
+* regex runs it over this, so a `resource` written inside a comment or a heredoc is
+* not a declaration, and `/* note *\/ resource "x" "y" {}` on one line is one.
+*/
+function maskNonCode(hcl) {
+	if (!/[#/<]/.test(hcl)) return hcl;
+	let out = "";
+	let last = 0;
+	for (let i = 0; i < hcl.length; i++) {
+		if (hcl[i] === "\"") {
+			i = stringEnd(hcl, i);
+			continue;
+		}
+		const end = commentOrHeredocEnd(hcl, i);
+		if (end === null) continue;
+		const stop = Math.min(end, hcl.length - 1);
+		out += hcl.slice(last, i) + hcl.slice(i, stop + 1).replace(/[^\n]/g, " ");
+		last = stop + 1;
+		i = stop;
+	}
+	return out + hcl.slice(last);
+}
+/**
+* Brace-match from an opening `{` at `open`; returns the inner text + end index
+* (the matching `}`), string/comment/heredoc-aware so interpolation braces, a
+* commented `}`, or a heredoc body don't fool it. null when the block never
+* closes (a truncated or malformed file) — callers stop rather than guess.
+*/
+function matchBraceBody(hcl, open) {
+	if (open < 0) return null;
+	let depth = 0;
+	for (let i = open; i < hcl.length; i++) {
+		const span = skipNonCode(hcl, i);
+		if (span) {
+			i = span.end;
+			continue;
+		}
+		const ch = hcl[i];
+		if (ch === "{") depth++;
+		else if (ch === "}") {
+			depth--;
+			if (depth === 0) {
+				parseStats.bracesWalked += i - open + 1;
+				return {
+					text: hcl.slice(open + 1, i),
+					end: i
+				};
+			}
+		}
+	}
+	parseStats.bracesWalked += hcl.length - open;
+	return null;
+}
+/** 1-based line number of `index` in `hcl`. */
+function lineOf$1(hcl, index) {
+	let line = 1;
+	for (let i = 0; i < index && i < hcl.length; i++) if (hcl[i] === "\n") line++;
+	return line;
+}
+function createLineMap(hcl) {
+	const starts = [0];
+	for (let i = 0; i < hcl.length; i++) if (hcl[i] === "\n") starts.push(i + 1);
+	return { lineAt(index) {
+		const target = Math.min(Math.max(index, 0), hcl.length);
+		let lo = 0;
+		let hi = starts.length - 1;
+		while (lo < hi) {
+			const mid = lo + hi + 1 >> 1;
+			if (starts[mid] <= target) lo = mid;
+			else hi = mid - 1;
+		}
+		return lo + 1;
+	} };
+}
+/**
+* The last non-whitespace character before `index`, or "" at the start of the
+* file.
+*
+* Shared because two rules decide what a `{` or a `"` MEANS by looking at what
+* precedes it — a brace after `=` opens an object literal, one after a block
+* header opens a body; a string after `=`/`(`/`,`/`[` is a value, anywhere else
+* it is a name. Two copies of that test would be two places for the answer to
+* drift.
+*/
+function precedingChar(hcl, index) {
+	for (let i = index - 1; i >= 0; i--) {
+		const ch = hcl[i];
+		if (ch !== " " && ch !== "	" && ch !== "\n" && ch !== "\r") return ch;
+	}
+	return "";
+}
+/**
+* The index of the closing quote of the string literal opening at `openQuote`,
+* escape-aware. Interpolations are NOT descended into — a caller that cares
+* rejects an interpolated literal wholesale, so there is nothing to gain from
+* parsing its inside. Falls back to the last index when the string never closes
+* (a truncated file), which keeps the caller's scan advancing rather than
+* looping.
+*/
+function stringEnd(hcl, openQuote) {
+	for (let i = openQuote + 1; i < hcl.length; i++) {
+		const ch = hcl[i];
+		if (ch === "\\") {
+			i++;
+			continue;
+		}
+		if (ch === "\"") return i;
+	}
+	return hcl.length - 1;
+}
+/**
+* Every TOP-LEVEL block in `hcl` whose keyword is in `keywords`.
+*
+* Anchored to a line start so a `resource` mentioned inside a string or a nested
+* body can't be mistaken for a declaration, and each match resumes past the
+* block's closing brace so nested blocks of the same keyword are never
+* double-reported. A block that doesn't close terminates the scan (see
+* `matchBraceBody`) — an unparseable tail yields fewer findings, never wrong ones.
+*
+* Line numbers are counted forward as the scan advances rather than by rescanning
+* from the start of the file for each one. Matches arrive in increasing index
+* order, so this is exact — and it keeps a file with many blocks linear instead of
+* quadratic, which matters on the monorepos this walks 2000 files of.
+*/
+/**
+* Memo for [[parseBlocks]], keyed on the TEXT and the keyword set.
+*
+* WHY. The native pack runs nine scanners over one tree, and they ask the same
+* questions of the same text: `resource` blocks are parsed five times per file
+* (dialect, both governance rules, write-only, s3-split), `terraform` twice,
+* `action` twice, and the `lifecycle` body inside every resource three times.
+* That is not a redundancy any one scanner can see — each is written against a
+* file's text and is right to be — so it is removed here, at the only place
+* that can observe it, rather than by rewriting nine call shapes into one.
+*
+* WHY IT IS SAFE. `parseBlocks` is pure: the same text and the same keywords
+* always yield the same blocks, and strings are immutable, so a cache keyed on
+* content cannot go stale. An edited file is a DIFFERENT string, which misses —
+* the same self-invalidation the scanner cache relies on one layer up. Callers
+* never mutate the result (every one iterates or maps), so the array is handed
+* back as-is rather than copied; copying would give back the allocation this
+* exists to avoid.
+*
+* THE CASCADE is the point. A hit returns the same `body` string INSTANCES, so
+* the nested `parseBlocks(resource.body, ["lifecycle"])` that follows hits too.
+* One memo at the top collapses the whole tree of repeated sub-parses.
+*
+* BOUNDED, AND DEGRADING TO THE STATUS QUO. The budget is a character count,
+* charged per distinct text, evicted least-recently-used. Above it the scan
+* loops over a working set larger than the cache and simply stops hitting —
+* which is exactly today's behaviour, at a memory ceiling today does not have.
+* So the worst case is no slower than no cache at all, and the ceiling holds
+* however long the agent works.
+*/
+const PARSE_CACHE_MAX_CHARS = 25165824;
+/**
+* What one cached block is charged against the budget, in char-equivalents.
+*
+* A block's `body` is a slice, which V8 keeps as a VIEW on the text already
+* charged — so charging its length would double-count the one thing that is
+* actually shared. What is not shared is the block object itself and its label
+* array: roughly a hundred bytes of header, nine fields and a small array,
+* which at two bytes per char-equivalent is the constant below. It is an
+* estimate and does not need to be exact; it needs to be non-zero, because a
+* budget that counts only text under-reports a resource-dense tree by an order
+* of magnitude and turns the ceiling into a number that does not hold.
+*/
+const BLOCK_CHARS = 64;
+const parseCache = /* @__PURE__ */ new Map();
+let parseCacheChars = 0;
+/**
+* EVICTION IS INSERTION-ORDER, NOT LEAST-RECENTLY-USED, AND THAT IS THE FASTER
+* CHOICE HERE.
+*
+* LRU wants a hit to move its key to the end of the map, which costs a `delete`
+* plus a `set` on top of the `get` — three hashes of the key instead of one. The
+* key is a whole file (or a whole block body), so those are not cheap hashes: at
+* an 81% hit rate this reordering measured as the single largest cost in the
+* native scan, above every rule in the pack and an order of magnitude above the
+* brace matcher it exists to spare.
+*
+* And it was buying almost nothing. The budget only binds on an estate larger
+* than the cache, and there the access pattern is a scanner looping over every
+* file in turn — the worst case for LRU, which evicts precisely the entries about
+* to be wanted again. Insertion order is no worse on that pattern and free on
+* every other, so the ordering work is not done at all.
+*/
+function cacheGet(hcl, alternation) {
+	return parseCache.get(hcl)?.byKeyword.get(alternation);
+}
+function cacheSet(hcl, alternation, blocks) {
+	let entry = parseCache.get(hcl);
+	if (!entry) {
+		entry = {
+			byKeyword: /* @__PURE__ */ new Map(),
+			chars: hcl.length
+		};
+		parseCacheChars += hcl.length;
+		parseCache.set(hcl, entry);
+	}
+	entry.byKeyword.set(alternation, blocks);
+	const added = blocks.length * BLOCK_CHARS;
+	entry.chars += added;
+	parseCacheChars += added;
+	evictToBudget(hcl);
+}
+/** Evict oldest-first until the ceiling holds. `keep` is never the victim: it is
+*  the text the caller is about to read, and evicting it would make an oversize
+*  file cost a parse AND an eviction sweep on every call. */
+function evictToBudget(keep) {
+	while (parseCacheChars > PARSE_CACHE_MAX_CHARS) {
+		const oldest = parseCache.entries().next();
+		if (oldest.done || oldest.value[0] === keep) break;
+		parseCache.delete(oldest.value[0]);
+		parseCacheChars -= oldest.value[1].chars;
+	}
+}
+/**
+* The line index for `hcl`, built once per text and shared.
+*
+* Same answers as `createLineMap`, which it calls; the difference is that seven
+* consumers of one file no longer each pay the O(n) newline pass. A scan asks
+* for line numbers from five block passes plus the two normalisation rules, and
+* before this they were seven independent walks of the same characters — about a
+* seventh of the native scan spent counting the same newlines over and over.
+*
+* Keyed and evicted with the block memo, on the same budget, because it is the
+* same fact about the same text: an edited file is a different string and gets a
+* different index.
+*/
+function lineMapFor(hcl) {
+	let entry = parseCache.get(hcl);
+	if (!entry) {
+		entry = {
+			byKeyword: /* @__PURE__ */ new Map(),
+			chars: hcl.length
+		};
+		parseCacheChars += hcl.length;
+		parseCache.set(hcl, entry);
+	}
+	if (!entry.lineMap) {
+		entry.lineMap = createLineMap(hcl);
+		const added = Math.ceil(hcl.length / 8);
+		entry.chars += added;
+		parseCacheChars += added;
+		evictToBudget(hcl);
+	}
+	return entry.lineMap;
+}
+const parseStats = {
+	hits: 0,
+	misses: 0,
+	charsParsed: 0,
+	bracesWalked: 0
 };
-/** Report the run to ArkWarden Cloud. Never throws: every failure is a warning in the log. */
-async function reportToCloud(input, wf) {
-	const skip = cloudReportSkip(input.env, input.payload, input.run);
-	if (skip) {
-		wf.info(`not reported to ${PRODUCT_NAME} Cloud: ${skip}`);
-		return;
-	}
-	const fetchFn = input.fetch ?? ((url, init) => fetch(url, init));
-	const warn = (message) => wf.annotate({
-		level: "warning",
-		message: `${PRODUCT_NAME} Cloud report: ${message}`
-	});
-	try {
-		let credential = input.apiToken;
-		if (credential) registerSecret(credential);
-		else {
-			credential = await mintOidcToken(input.env, fetchFn) ?? "";
-			if (!credential) {
-				warn("not sent: no credential. Grant the job the id-token write permission (with the ArkWarden GitHub App installed), or set api-token");
-				return;
-			}
-			registerSecret(credential);
-		}
-		const relDir = relative(input.workspace, input.cwd).split(sep).join(posix.sep);
-		const body = buildReportBody(input.run, {
-			env: input.env,
-			relDir,
-			sha: input.sha,
-			version: input.version
-		});
-		const payload = encodeReportBody(body);
-		const reportKey = randomUUID();
-		const repository = input.env.GITHUB_REPOSITORY;
-		const url = `${CLOUD_URL}/api/repo/${repository}/report`;
-		const response = await retry(async () => {
-			const r = await fetchFn(url, {
-				method: "POST",
-				headers: {
-					authorization: `Bearer ${credential}`,
-					"idempotency-key": reportKey,
-					"content-type": "application/json",
-					"content-encoding": "gzip"
-				},
-				body: new Uint8Array(payload),
-				redirect: "error",
-				signal: AbortSignal.timeout(3e4)
-			});
-			if (r.status >= 500 || r.status === 429) {
-				await r.body?.cancel();
-				throw new RetryableStatus(r.status);
-			}
-			return r;
-		}, {
-			delaysMs: input.delaysMs ?? [2e3, 4e3],
-			label: "cloud report",
-			shouldRetry: (error) => error instanceof RetryableStatus || error instanceof TypeError
-		});
-		if (!response.ok) {
-			const detail = (await response.text().catch(() => "")).slice(0, 500);
-			warn(`not accepted (${response.status})${detail ? `: ${detail}` : ""}`);
-			return;
-		}
-		wf.info(`reported ${body.findings.length} finding(s) to ${PRODUCT_NAME} Cloud`);
-	} catch (error) {
-		warn(`not sent: ${errorMessage(error)}`);
-	}
-}
-// src/action/event.ts
 /**
-* What the Action reads from the workflow event: the repository's visibility, the pull
-* request a run belongs to, and whether the checked-out tree may be executed.
+* The address a `resource`, `data` or `module` block declares: `type.name`,
+* `data.type.name` or `module.name`; null for another block, or one missing a
+* label. The one spelling every caller compares, so a finding's site and a
+* file's declared addresses cannot drift apart.
 */
-const obj$3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
-const str$3 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
-function readPayload(path) {
-	if (!path) return null;
-	try {
-		return obj$3(JSON.parse(readFileSync(path, "utf8"))) ?? null;
-	} catch {
-		return null;
+function blockAddress(block) {
+	const [first, second] = block.labels;
+	if (block.keyword === "module") return first ? `module.${first}` : null;
+	if (block.keyword !== "resource" && block.keyword !== "data") return null;
+	if (!first || !second) return null;
+	return block.keyword === "data" ? `data.${first}.${second}` : `${first}.${second}`;
+}
+function parseBlocks(hcl, keywords) {
+	if (keywords.length === 0) return [];
+	const alternation = keywords.join("|");
+	const cached = cacheGet(hcl, alternation);
+	if (cached) {
+		parseStats.hits++;
+		return cached;
 	}
+	parseStats.misses++;
+	parseStats.charsParsed += hcl.length;
+	const out = parseBlocksUncached(hcl, alternation);
+	cacheSet(hcl, alternation, out);
+	return out;
 }
 /**
-* The repository's visibility as the event states it. One it does not state is `public`:
-* treating an unknown repository as private would publish a public one's weak spots.
+* One block label: a quoted string or, as the HCL grammar also allows, a bare
+* identifier — `resource aws_vpc main {` is the same block as
+* `resource "aws_vpc" "main" {`, and pre-0.12 code is full of it. A reader that
+* knew only the quoted form saw none of those resources, so a proof read a
+* `terraform fmt` that quoted them as resources being ADDED.
 */
-function visibilityOf(payload) {
-	const repository = obj$3(payload?.repository);
-	const visibility = repository?.visibility;
-	if (visibility === "public" || visibility === "private" || visibility === "internal") return visibility;
-	if (repository?.private === true) return "private";
-	return "public";
+const BLOCK_LABEL = String.raw`(?:"[^"\n]*"|[A-Za-z_][A-Za-z0-9_-]*)`;
+/** a label as written, without its quotes. */
+function unquoteLabel(label) {
+	return label.startsWith("\"") ? label.slice(1, -1) : label;
 }
-/** The pull request of a `pull_request` run, or null on any other event. */
-function pullRequestOf(eventName, payload) {
-	if (eventName !== "pull_request") return null;
-	const pr = obj$3(payload?.pull_request);
-	const base = obj$3(pr?.base);
-	const head = obj$3(pr?.head);
-	const number = pr?.number;
-	const baseRef = str$3(base?.ref);
-	const baseSha = str$3(base?.sha);
-	if (typeof number !== "number" || !baseRef || !baseSha) return null;
-	const baseRepo = str$3(obj$3(base?.repo)?.full_name);
-	const headRepo = str$3(obj$3(head?.repo)?.full_name);
+String.raw`(?:^|\n)\s*resource\s+(${BLOCK_LABEL})\s+(${BLOCK_LABEL})\s*\{`;
+/** a `module <name> {` header in either label style; group 1 is the label as written. */
+const MODULE_HEADER = String.raw`(?:^|\n)\s*module\s+(${BLOCK_LABEL})\s*\{`;
+function parseBlocksUncached(hcl, alternation) {
+	const out = [];
+	const re = new RegExp(`(?:^|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`, "g");
+	const labelRe = new RegExp(BLOCK_LABEL, "g");
+	const { lineAt } = lineMapFor(hcl);
+	const code = maskNonCode(hcl);
+	let m;
+	while ((m = re.exec(code)) !== null) {
+		const keyword = m[1] ?? "";
+		const labels = [...(m[2] ?? "").matchAll(labelRe)].map((l) => unquoteLabel(l[0]));
+		const bodyStart = m.index + m[0].length - 1;
+		const body = matchBraceBody(hcl, bodyStart);
+		if (!body) break;
+		const start = m.index + (hcl[m.index] === "\n" ? 1 : 0);
+		out.push({
+			keyword,
+			labels,
+			body: body.text,
+			line: lineAt(start),
+			bodyLine: lineAt(bodyStart),
+			endLine: lineAt(body.end),
+			start,
+			bodyStart,
+			end: body.end
+		});
+		re.lastIndex = body.end + 1;
+	}
+	return out;
+}
+/**
+* The end of a value starting at `from`, and whether it closed cleanly.
+*
+* ONE RULE, applied uniformly: track `{`/`[`/`(` depth, skip strings, comments
+* and heredocs wholesale, and stop at the first newline seen at depth 0. That
+* single rule covers every shape without a case per shape — a bare
+* `"literal"`, a multi-line `{ … }` object, a `[ … ]` list, a
+* `merge(\n …\n)` call whose parenthesis is what spans the lines, and a
+* heredoc whose body is arbitrary text.
+*/
+function valueEnd(body, from) {
+	let trailing = -1;
+	let depth = 0;
+	for (let i = from; i < body.length; i++) {
+		const span = skipNonCode(body, i);
+		if (span) {
+			if ((body[i] === "#" || body[i] === "/" && body[i + 1] === "/") && depth === 0) return {
+				end: trailing === -1 ? i - 1 : trailing,
+				complete: true
+			};
+			if (!isBlockComment(body, i)) trailing = -1;
+			else if (depth === 0 && trailing === -1) trailing = i - 1;
+			i = span.end;
+			continue;
+		}
+		const ch = body[i];
+		if (ch === "\n" && depth <= 0) return {
+			end: trailing === -1 ? i - 1 : trailing,
+			complete: depth === 0
+		};
+		if (ch !== void 0 && !/\s/.test(ch)) trailing = -1;
+		if (ch === "{" || ch === "[" || ch === "(") depth++;
+		else if (ch === "}" || ch === "]" || ch === ")") depth--;
+	}
 	return {
-		number,
-		baseRef,
-		baseSha,
-		headSha: str$3(head?.sha),
-		fromFork: !baseRepo || !headRepo || baseRepo !== headRepo
+		end: trailing === -1 ? body.length - 1 : trailing,
+		complete: depth === 0
 	};
 }
-/**
-* Events that carry no text or code an outsider controls, started by someone the workflow
-* chose. An allow-list: an event GitHub adds later is untrusted until someone decides.
-*/
-const OWN_CODE_EVENTS = /* @__PURE__ */ new Set([
-	"push",
-	"schedule",
-	"workflow_dispatch",
-	"repository_dispatch",
-	"merge_group"
-]);
-/**
-* Why the checked-out tree must not be executed (terraform init and validate start the
-* providers it names), or undefined when it may be. `auto` trusts a run on the repository's
-* own code: the events above, and a pull request from a branch of the same repository.
-*/
-function untrustedReason$1(trustTree, eventName, payload) {
-	if (trustTree === "true") return void 0;
-	if (trustTree === "false") return "the trust-tree input is false";
-	const pr = pullRequestOf(eventName, payload);
-	if (pr) return pr.fromFork ? `pull request #${pr.number} comes from a fork` : void 0;
-	if (eventName && OWN_CODE_EVENTS.has(eventName)) return void 0;
-	return `the ${eventName ?? "unknown"} event may check out code the repository did not review`;
+const isBlockComment = (s, i) => s[i] === "/" && s[i + 1] === "*";
+/** The first index from `i` that is neither a blank on this line nor part of a block comment. */
+function skipBlanks(s, i) {
+	for (;;) if (s[i] === " " || s[i] === "	") i++;
+	else if (isBlockComment(s, i)) i = (skipNonCode(s, i)?.end ?? i) + 1;
+	else return i;
 }
-// src/action/privacy.ts
-function findingDetail(visibility, details) {
-	if (details === "full") return "all";
-	if (details === "counts") return "none";
-	return visibility === "public" ? "introduced" : "all";
+/**
+* Every top-level entry of a block body, string/comment/heredoc-aware and
+* depth-0 only (a `password` inside a nested block belongs to that block, not
+* this one).
+*
+* Unlike [[topLevelAssignments]], which this backs, an attribute's value is
+* captured in FULL however many lines it spans — which is what lets a caller
+* compare `tags = {\n Env = "dev"\n}` between two trees instead of comparing
+* the string `"{"` with itself.
+*/
+function topLevelEntries(body) {
+	const out = [];
+	let depth = 0;
+	let atStmtStart = true;
+	for (let i = 0; i < body.length; i++) {
+		const span = skipNonCode(body, i);
+		if (span) {
+			if (!isBlockComment(body, i)) atStmtStart = span.endsLine;
+			i = span.end;
+			continue;
+		}
+		const ch = body[i];
+		if (ch === "{" || ch === "[" || ch === "(") {
+			if (ch === "{") depth++;
+			atStmtStart = false;
+			continue;
+		}
+		if (ch === "}" || ch === "]" || ch === ")") {
+			if (ch === "}") depth--;
+			atStmtStart = false;
+			continue;
+		}
+		if (ch === "\n") {
+			atStmtStart = true;
+			continue;
+		}
+		if (ch === " " || ch === "	" || ch === "\r") continue;
+		if (depth === 0 && atStmtStart && /[A-Za-z_]/.test(ch)) {
+			let j = i;
+			while (j < body.length && /[A-Za-z0-9_-]/.test(body[j])) j++;
+			const name = body.slice(i, j);
+			const k = skipBlanks(body, j);
+			const bodyLine = lineOf$1(body, i);
+			if (body[k] === "=" && body[k + 1] !== "=") {
+				const from = skipBlanks(body, k + 1);
+				const span2 = valueEnd(body, from);
+				out.push({
+					name,
+					kind: "attr",
+					value: body.slice(from, span2.end + 1).trim(),
+					bodyLine,
+					complete: span2.complete
+				});
+				i = span2.end;
+				atStmtStart = false;
+				continue;
+			}
+			if (body[k] === "{") {
+				const matched = matchBraceBody(body, k);
+				out.push({
+					name,
+					kind: "block",
+					value: matched?.text ?? body.slice(k + 1),
+					bodyLine,
+					complete: matched !== null
+				});
+				i = matched ? matched.end : body.length;
+				atStmtStart = false;
+				continue;
+			}
+			if (body[k] === "\"" && name === "dynamic") {
+				const labelEnd = body.indexOf("\"", k + 1);
+				if (labelEnd !== -1) out.push({
+					name: body.slice(k + 1, labelEnd),
+					kind: "dynamic",
+					value: null,
+					bodyLine,
+					complete: true
+				});
+			}
+			i = j - 1;
+			atStmtStart = false;
+			continue;
+		}
+		atStmtStart = false;
+	}
+	return out;
+}
+/**
+* Top-level `name = value` assignments in a block body, string/comment/heredoc-
+* aware and depth-0 only (a `password` inside a nested block belongs to that
+* block, not this one). Nested BLOCKS are ignored here — use `parseBlocks` on the
+* body for those.
+*
+* The value is captured raw to the end of its line, which is right for the
+* single-line assignments every rule here inspects (`password = var.x`,
+* `prevent_destroy = true`). A multi-line value (a list or object literal
+* spanning lines) is captured only as far as its first line; no rule asserts on
+* such a value, and each is written to skip what it cannot read.
+*/
+function topLevelAssignments(body) {
+	const out = [];
+	for (const entry of topLevelEntries(body)) {
+		if (entry.kind !== "attr" || entry.value === null) continue;
+		const nl = entry.value.indexOf("\n");
+		out.push({
+			name: entry.name,
+			value: (nl === -1 ? entry.value : entry.value.slice(0, nl)).trim(),
+			bodyLine: entry.bodyLine
+		});
+	}
+	return out;
+}
+/**
+* Strip a trailing `# …` / `// …` comment from a captured right-hand side.
+*
+* Deliberately handles ONLY strings and comments, not the full `skipNonCode` set:
+* a heredoc opener (`<<EOF`) is part of the value, and treating it as a span to
+* stop at would silently truncate the value to the empty string — which then
+* flows into a proposed edit as `password_wo = ` and produces a broken rewrite.
+*/
+function stripTrailingComment(value) {
+	for (let i = 0; i < value.length; i++) {
+		const ch = value[i];
+		if (ch === "\"") {
+			const span = skipNonCode(value, i);
+			if (span) i = span.end;
+			continue;
+		}
+		if (ch === "#" || ch === "/" && value[i + 1] === "/") return value.slice(0, i).trim();
+	}
+	return value.trim();
+}
+/** True when a right-hand side is a bare quoted string LITERAL with no
+*  interpolation — i.e. the value is written into the config, not referenced. */
+function isStringLiteral(value) {
+	const v = stripTrailingComment(value);
+	if (v.length < 2 || !v.startsWith("\"") || !v.endsWith("\"")) return false;
+	const span = skipNonCode(v, 0);
+	if (!span || span.end !== v.length - 1) return false;
+	return !/\$\{/.test(v);
 }
 // node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/utils.js
 /**
@@ -33633,6 +33324,689 @@ function isCiRun$1() {
 // src/utils/globals.ts
 const isGitHubActions = !!runnerEnv.GITHUB_ACTIONS;
 existsSync("/.dockerenv");
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/secrets.js
+/**
+* Secret detection and env filtering utilities
+*
+* subprocess env filtering: default-deny allowlist model.
+* only vars in the safe set or user allowlist are passed to child processes.
+*
+* log redaction: SENSITIVE_PATTERNS are used to identify secret values
+* for redaction in logs and GHA masking (independent of subprocess filtering).
+*/
+const SENSITIVE_PATTERNS = [
+	/_KEY$/i,
+	/_SECRET$/i,
+	/_TOKEN$/i,
+	/_PASSWORD$/i,
+	/_CREDENTIAL$/i,
+	/_CREDENTIALS$/i,
+	/_PASSWD$/i,
+	/_PWD$/i,
+	/_APIKEY$/i,
+	/_PAT$/i,
+	/_AUTH_JSON$/i,
+	/_AUTH$/i,
+	/_CONNECTION_STRING$/i,
+	/^DATABASE_URL$/i,
+	/_DSN$/i,
+	/_PASS$/i,
+	/_PASSPHRASE$/i,
+	/_WEBHOOK$/i,
+	/_WEBHOOK_URL$/i,
+	/_AUTH_CONFIG$/i,
+	/_SAS$/i,
+	/_COOKIE$/i,
+	/_SESSION$/i,
+	/_TOKENS$/i,
+	/_KEYS$/i,
+	/_SECRETS$/i,
+	/_PASSWORDS$/i,
+	/(?:ACCESS|AUTH|API)TOKEN$/i
+];
+const SENSITIVE_ENV_PREFIXES = [
+	"ACTIONS_ID_TOKEN_REQUEST_",
+	"TF_TOKEN_",
+	"GIT_CONFIG_VALUE_",
+	"AWS_BEARER_TOKEN_"
+];
+const SENSITIVE_ENV_NAMES = /* @__PURE__ */ new Set([
+	"PGPASSWORD",
+	"PGPASSFILE",
+	"MYSQL_PWD",
+	"NPM_CONFIG__AUTH",
+	"NPM_CONFIG__AUTHTOKEN",
+	"PASSWORD",
+	"PASSWD",
+	"SECRET",
+	"SECRETS",
+	"SECRET_KEY_BASE",
+	"TOKEN",
+	"TOKENS",
+	"APIKEY",
+	"CREDENTIALS",
+	"SSH_AUTH_SOCK",
+	"KUBECONFIG",
+	"NETRC"
+]);
+const AUTHORITY_WITH_PASSWORD = /(?:^|[^A-Za-z0-9])\/\/[^\s:@/]{0,256}:[^\s@/]{1,4096}@/;
+const BARE_USERINFO = /^[^\s:@/]{1,256}:[^\s@/]{1,4096}@[^\s@/]+/;
+const CREDENTIAL_QUERY_PARAM = /[?&;](?:password|passwd|pwd|secret|token|access[_-]?token|api[_-]?key|access[_-]?key|client[_-]?secret|sig)=[^&\s;]{1,4096}/i;
+const USERINFO_TOKEN = /^[A-Za-z0-9_-]{20,}$/;
+/** Whether the VALUE is a URL with a password in its userinfo, whatever the variable is called. */
+function hasCredentialInValue(value) {
+	const trimmed = value.trim();
+	if (CREDENTIAL_QUERY_PARAM.test(trimmed)) return true;
+	if (!trimmed.includes("@")) return false;
+	try {
+		const url = new URL(trimmed);
+		if (url.password !== "") return true;
+		if (USERINFO_TOKEN.test(url.username) && /\d/.test(url.username)) return true;
+	} catch {}
+	return AUTHORITY_WITH_PASSWORD.test(trimmed) || BARE_USERINFO.test(trimmed);
+}
+/** Whether an environment entry is secret-bearing by its name OR by what its value holds. */
+function isSensitiveEnvEntry(key, value) {
+	return isSensitiveEnvName(key) || hasCredentialInValue(value);
+}
+function isSensitiveEnvName(key) {
+	const name = key.replace(/-/g, "_");
+	const upper = name.toUpperCase();
+	if (SENSITIVE_ENV_NAMES.has(upper)) return true;
+	if (SENSITIVE_ENV_PREFIXES.some((p) => upper.startsWith(p))) return true;
+	return SENSITIVE_PATTERNS.some((p) => p.test(name));
+}
+const CREDENTIAL_POINTER_PATTERNS = [
+	/_TOKEN_FILE(?:_PATH)?$/i,
+	/_KEY_?FILE(?:_JSON)?$/i,
+	/_KEY_PATH$/i,
+	/_CREDENTIALS?_(?:FILE|PATH)$/i,
+	/_CREDS_(?:FILE|PATH)$/i,
+	/_CREDENTIAL_FILE_OVERRIDE$/i,
+	/_AUTH_FILE$/i,
+	/_CERTIFICATE_PATH$/i,
+	/_CLIENT_CERTIFICATE$/i,
+	/_KEY_JSON$/i,
+	/_SECRET_ID$/i,
+	/_JWT(?:_V\d+)?$/i
+];
+const CREDENTIAL_POINTER_PREFIXES = ["AWS_CONTAINER_"];
+const CREDENTIAL_POINTER_NAMES = /* @__PURE__ */ new Set([
+	"AWS_ROLE_ARN",
+	"AWS_CONFIG_FILE",
+	"SYSTEM_OIDCREQUESTURI",
+	"DOCKER_CONFIG",
+	"HELM_REGISTRY_CONFIG",
+	"NPM_CONFIG_USERCONFIG",
+	"KUBE_CONFIG_PATH",
+	"AZURE_CONFIG_DIR",
+	"CLOUDSDK_CONFIG"
+]);
+/** Whether the variable's NAME points at a credential or an ambient cloud identity. */
+function isCredentialPointerName(key) {
+	const upper = key.replace(/-/g, "_").toUpperCase();
+	if (CREDENTIAL_POINTER_NAMES.has(upper)) return true;
+	if (CREDENTIAL_POINTER_PREFIXES.some((p) => upper.startsWith(p))) return true;
+	return CREDENTIAL_POINTER_PATTERNS.some((p) => p.test(upper));
+}
+const SAFE_ENV_PREFIXES = [
+	"RUNNER_",
+	"JAVA_HOME_",
+	"GOROOT_"
+];
+const SAFE_GITHUB_ENV_NAMES = /* @__PURE__ */ new Set([
+	"GITHUB_ACTION",
+	"GITHUB_ACTION_PATH",
+	"GITHUB_ACTION_REPOSITORY",
+	"GITHUB_ACTIONS",
+	"GITHUB_ACTOR",
+	"GITHUB_ACTOR_ID",
+	"GITHUB_API_URL",
+	"GITHUB_BASE_REF",
+	"GITHUB_EVENT_NAME",
+	"GITHUB_EVENT_PATH",
+	"GITHUB_GRAPHQL_URL",
+	"GITHUB_HEAD_REF",
+	"GITHUB_JOB",
+	"GITHUB_REF",
+	"GITHUB_REF_NAME",
+	"GITHUB_REF_PROTECTED",
+	"GITHUB_REF_TYPE",
+	"GITHUB_REPOSITORY",
+	"GITHUB_REPOSITORY_ID",
+	"GITHUB_REPOSITORY_OWNER",
+	"GITHUB_REPOSITORY_OWNER_ID",
+	"GITHUB_RETENTION_DAYS",
+	"GITHUB_RUN_ATTEMPT",
+	"GITHUB_RUN_ID",
+	"GITHUB_RUN_NUMBER",
+	"GITHUB_SERVER_URL",
+	"GITHUB_SHA",
+	"GITHUB_TRIGGERING_ACTOR",
+	"GITHUB_WORKFLOW",
+	"GITHUB_WORKFLOW_REF",
+	"GITHUB_WORKFLOW_SHA",
+	"GITHUB_WORKSPACE"
+]);
+const SAFE_AZURE_DEVOPS_ENV_NAMES = /* @__PURE__ */ new Set([
+	"TF_BUILD",
+	"AGENT_TEMPDIRECTORY",
+	"BUILD_BUILDID",
+	"BUILD_BUILDNUMBER",
+	"BUILD_REASON",
+	"BUILD_REPOSITORY_ID",
+	"BUILD_REPOSITORY_NAME",
+	"BUILD_REPOSITORY_PROVIDER",
+	"BUILD_REQUESTEDFOR",
+	"BUILD_SOURCEBRANCH",
+	"BUILD_SOURCESDIRECTORY",
+	"BUILD_SOURCEVERSION",
+	"SYSTEM_COLLECTIONURI",
+	"SYSTEM_JOBATTEMPT",
+	"SYSTEM_PULLREQUEST_ISFORK",
+	"SYSTEM_PULLREQUEST_PULLREQUESTID",
+	"SYSTEM_PULLREQUEST_SOURCEBRANCH",
+	"SYSTEM_PULLREQUEST_SOURCECOMMITID",
+	"SYSTEM_PULLREQUEST_TARGETBRANCH",
+	"SYSTEM_TEAMPROJECT",
+	"SYSTEM_TEAMPROJECTID"
+]);
+const SAFE_GITLAB_ENV_NAMES = /* @__PURE__ */ new Set([
+	"GITLAB_CI",
+	"GITLAB_USER_LOGIN",
+	"CI_API_V4_URL",
+	"CI_COMMIT_REF_NAME",
+	"CI_COMMIT_SHA",
+	"CI_COMMIT_TAG",
+	"CI_EXTERNAL_PULL_REQUEST_IID",
+	"CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME",
+	"CI_JOB_ID",
+	"CI_JOB_URL",
+	"CI_MERGE_REQUEST_EVENT_TYPE",
+	"CI_MERGE_REQUEST_IID",
+	"CI_MERGE_REQUEST_PROJECT_ID",
+	"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
+	"CI_MERGE_REQUEST_SOURCE_BRANCH_SHA",
+	"CI_MERGE_REQUEST_SOURCE_PROJECT_ID",
+	"CI_MERGE_REQUEST_TARGET_BRANCH_NAME",
+	"CI_PIPELINE_ID",
+	"CI_PIPELINE_IID",
+	"CI_PIPELINE_SOURCE",
+	"CI_PROJECT_DIR",
+	"CI_PROJECT_ID",
+	"CI_PROJECT_PATH",
+	"CI_SERVER",
+	"CI_SERVER_URL"
+]);
+const SAFE_ENV_NAMES = /* @__PURE__ */ new Set([
+	"CI",
+	"HOME",
+	"LANG",
+	"LOGNAME",
+	"PATH",
+	"SHELL",
+	"SHLVL",
+	"TERM",
+	"TMPDIR",
+	"TZ",
+	"USER",
+	"XDG_CONFIG_HOME",
+	"XDG_RUNTIME_DIR",
+	"DEBIAN_FRONTEND",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"ACCEPT_EULA",
+	"AGENT_TOOLSDIRECTORY",
+	"ANDROID_HOME",
+	"ANDROID_NDK",
+	"ANDROID_NDK_HOME",
+	"ANDROID_NDK_LATEST_HOME",
+	"ANDROID_NDK_ROOT",
+	"ANDROID_SDK_ROOT",
+	"ANT_HOME",
+	"AZURE_EXTENSION_DIR",
+	"BOOTSTRAP_HASKELL_NONINTERACTIVE",
+	"CHROME_BIN",
+	"CHROMEWEBDRIVER",
+	"CONDA",
+	"DOTNET_MULTILEVEL_LOOKUP",
+	"DOTNET_NOLOGO",
+	"DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
+	"EDGEWEBDRIVER",
+	"GECKOWEBDRIVER",
+	"GHCUP_INSTALL_BASE_PREFIX",
+	"GRADLE_HOME",
+	"JAVA_HOME",
+	"HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS",
+	"HOMEBREW_NO_AUTO_UPDATE",
+	"ImageOS",
+	"ImageVersion",
+	"NVM_DIR",
+	"PIPX_BIN_DIR",
+	"PIPX_HOME",
+	"PSModulePath",
+	"SELENIUM_JAR_PATH",
+	"SGX_AESM_ADDR",
+	"SWIFT_PATH",
+	"VCPKG_INSTALLATION_ROOT"
+]);
+/**
+* The runner's command files: each names a file the runner reads after the step. A child
+* that appends to GITHUB_ENV or GITHUB_PATH sets variables and PATH entries for every later
+* step, and GITHUB_OUTPUT, GITHUB_STATE and GITHUB_STEP_SUMMARY write step outputs, saved
+* state and the job summary. Denied in every mode unless the host allowlists one by name.
+*/
+const RUNNER_COMMAND_FILES = /* @__PURE__ */ new Set([
+	"GITHUB_ENV",
+	"GITHUB_PATH",
+	"GITHUB_OUTPUT",
+	"GITHUB_STATE",
+	"GITHUB_STEP_SUMMARY"
+]);
+function isSafeEnvVar(key) {
+	if (SAFE_ENV_NAMES.has(key)) return true;
+	if (SAFE_GITHUB_ENV_NAMES.has(key)) return true;
+	if (SAFE_AZURE_DEVOPS_ENV_NAMES.has(key)) return true;
+	if (SAFE_GITLAB_ENV_NAMES.has(key)) return true;
+	return SAFE_ENV_PREFIXES.some((p) => key.startsWith(p));
+}
+/** filter env vars using default-deny allowlist: safe set + user allowlist */
+function filterEnv() {
+	const filtered = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value === void 0) continue;
+		const userAllowed = false;
+		if ((isSensitiveEnvEntry(key, value) || isCredentialPointerName(key)) && true) continue;
+		if (RUNNER_COMMAND_FILES.has(key) && true) continue;
+		if (isSafeEnvVar(key) || userAllowed) filtered[key] = value;
+	}
+	return filtered;
+}
+/**
+* env for "inherit" mode: everything in process.env EXCEPT secret-bearing names.
+*
+* inherit exists to widen the *command* surface (arbitrary toolchain vars the
+* restricted allowlist can't enumerate), not to hand the agent credentials — so
+* this is a denylist over the full env rather than the restricted allowlist. A
+* specific var can still be opted back in explicitly via the user allowlist.
+*
+* Without this, `shell: "enabled"` would let the agent read INPUT_*_TOKEN, a BYO
+* model key, or the OIDC minting creds straight out of `env`.
+*/
+function inheritEnv() {
+	const inherited = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value === void 0) continue;
+		if ((isSensitiveEnvEntry(key, value) || isCredentialPointerName(key)) && true) continue;
+		if (RUNNER_COMMAND_FILES.has(key) && true) continue;
+		inherited[key] = value;
+	}
+	return inherited;
+}
+/**
+* resolve env mode to actual env object
+* - "restricted" (default): filterEnv() — only safe set + user allowlist
+* - "inherit": full process.env minus secret-bearing names
+* - object: custom env merged with restricted base
+*/
+function resolveEnv(mode) {
+	if (mode === "inherit") return inheritEnv();
+	if (mode === "restricted" || mode === void 0) return filterEnv();
+	return {
+		...filterEnv(),
+		...mode
+	};
+}
+// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/redact.js
+/**
+* Sink-independent secret redaction for log output.
+*
+* GitHub Actions' `core.setSecret()` only masks on the `actions` log sink. Every
+* stdio MCP server logs to stderr (stdout is the JSON-RPC channel there) and
+* local dev prints to the console — neither is masked. So a stray `log.debug(env)`,
+* an error that stringifies a request, or any line that merely contains a bearer would
+* print it in cleartext on those sinks. This scrubs secret-shaped substrings from an
+* already-formatted log line BEFORE it reaches any sink, so redaction no longer depends
+* on which sink is active (it complements `core.setSecret`, it doesn't replace it).
+*
+* Two layers, applied in order:
+*  1. Registered literals — exact values handed to {@link registerSecret} (e.g. a
+*     minted service token). Caught even when their shape is unusual.
+*  2. Shape patterns — known token formats (`tmpx_`-prefixed service tokens, the GitHub
+*     `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` family + fine-grained PATs, Anthropic
+*     keys, AWS access-key ids, `Bearer …` headers) plus any JSON property whose NAME
+*     names a credential — the sensitive-env patterns (so an `{"GITHUB_TOKEN":"…"}`
+*     env dump is masked by key even if the value shape is novel) unioned with the
+*     JSON-native spellings the env patterns structurally cannot match (`"token"`,
+*     `"apiKey"`, `"refresh"`). See {@link SENSITIVE_JSON_KEYS}.
+*
+* PRODUCT-SPECIFIC TOKEN PREFIXES ARE A PARAMETER, not a constant here: a host
+* whose API mints `xyz_`-prefixed tokens calls {@link registerTokenPrefix} once at
+* startup. The built-in list covers well-known provider shapes plus the `tmpx_` prefix.
+*/
+const REDACTED$1 = "***";
+/**
+* The most literals `registerSecret` keeps, so a host that registers per run cannot grow the
+* registry, or the per-line scan over it, without bound. Past it `registerSecret` THROWS and
+* registers nothing: dropping the oldest instead would silently stop masking the values
+* registered first, which are the process-lifetime ones (a signing key, the run token). A
+* one-shot process registers a handful; a host that needs more should scope them with
+* `withSecrets`, which has no cap because its values leave when the scope ends.
+*/
+const MAX_REGISTERED_SECRETS = 1024;
+const registeredSecrets = /* @__PURE__ */ new Set();
+new AsyncLocalStorage();
+const scopedSecrets = /* @__PURE__ */ new Map();
+let orderedSecrets = null;
+/** The strings to scrub for one secret value: the value itself, and each line of a multi-line one. */
+function literalsOf(value) {
+	const out = [];
+	if (value.length >= 8) out.push(value);
+	if (value.includes("\n")) for (const line of value.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed.length >= 8) out.push(trimmed);
+	}
+	return out;
+}
+/**
+* Register a literal secret value for sink-independent log redaction. Safe to call with
+* any string; values under 8 chars are ignored so we never scrub a common substring.
+* Complements `core.setSecret` (call both) — this one also masks on stderr/local sinks.
+*
+* The registration lasts for the life of the process and cannot be withdrawn. At most
+* {@link MAX_REGISTERED_SECRETS} distinct literals are kept: a registration that would pass
+* it throws a `RangeError` and registers none of the value's literals (a multi-line value
+* adds one per line), so masking never fails without the caller hearing of it. A value
+* already registered adds nothing and never throws. A long-lived host that mints a
+* credential per run or per tenant should use `withSecrets` instead, so the registry does
+* not grow with every run and a later run does not consult an earlier one's secrets.
+*/
+function registerSecret(value) {
+	if (typeof value !== "string") return;
+	const fresh = new Set(literalsOf(value).filter((literal) => !registeredSecrets.has(literal)));
+	if (registeredSecrets.size + fresh.size > 1024) throw new RangeError(`registerSecret: more than ${MAX_REGISTERED_SECRETS} secret literals are registered, so this value could not be masked. Register per-run values with withSecrets instead.`);
+	for (const literal of fresh) registeredSecrets.add(literal);
+	orderedSecrets = null;
+}
+const BUILTIN_TOKEN_SCHEMES = "tmpx_|gh[pousr]_|github_pat_|sk-ant-|sk-proj-|sk-svcacct-|sk-admin-|AIza|xox[abeprs]-|glpat-|ya29\\.|[sr]k_live_|[sr]k_test_";
+const registeredPrefixes = /* @__PURE__ */ new Set();
+let tokenShapes = null;
+function escapeRegExp$2(value) {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+/**
+* Register a product's own token prefix (e.g. `"akw_"`) so tokens it mints are
+* masked by shape as well as by literal value. Idempotent; call once at startup.
+* The prefix is escaped, so it is treated as a literal string, never a pattern.
+*/
+function registerTokenPrefix(prefix) {
+	if (!prefix) return;
+	if (registeredPrefixes.has(prefix)) return;
+	registeredPrefixes.add(prefix);
+	tokenShapes = null;
+}
+function tokenShapesPattern() {
+	if (!tokenShapes) {
+		const schemes = [...[...registeredPrefixes].map(escapeRegExp$2), BUILTIN_TOKEN_SCHEMES].join("|");
+		tokenShapes = new RegExp(`\\b(${schemes})[A-Za-z0-9._-]{12,}`, "g");
+	}
+	tokenShapes.lastIndex = 0;
+	return tokenShapes;
+}
+const AWS_ACCESS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const BEARER = /\b(bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi;
+const BASIC_AUTH = /(\bauthorization\s*[:=]\s*["']?(?:basic|token|apikey|api-key|digest|negotiate)\s+)[A-Za-z0-9+/_.~-]{8,}=*/gi;
+const URL_USERINFO = /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/'"]{1,256}:)[^\s/'"]+(@)/gi;
+const URL_USERINFO_TOKEN = /(\b[a-z][a-z0-9+.-]{0,31}:\/\/)([A-Za-z0-9_-]{20,})(@)/gi;
+const NPM_TOKEN = /\bnpm_[A-Za-z0-9]{36}\b/g;
+const SLACK_WEBHOOK = /(\bhooks\.slack\.com\/(?:services|workflows|triggers)\/)[A-Za-z0-9/_-]{8,}/gi;
+const KEY_START = /(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|(?<=[?&;])sig)(?:\\*["'`])?\s{0,8}[=:]\s{0,8}/gi;
+const ALREADY_MASKED = /^(?:[\w.-]{0,31}[_-]|AIza)?\*\*\*(?:@|$)/;
+const BARE_STOP = /[\s"'`&]/;
+/**
+* Mask the value after every credential word. Three shapes of value:
+*  - quoted (`'x y'`, `"x"`, `\`x\``, or the same behind escaping backslashes, as in JSON that
+*    was itself stringified): runs to the closing quote, and to the end of the line when
+*    there is none, so a cut-off line fails closed. A doubled quote inside the value
+*    (`'it''s'`, SQL's escape) belongs to it;
+*  - unquoted: runs to whitespace, a quote or `&`; a `,` or `;` ends it only when what
+*    follows is a delimiter too, so `password=ab,cdefghij` is one value;
+*  - anything else (nothing after the separator) has no value to mask.
+* A match always consumes its value, so each character is read once and the pass is linear.
+*/
+function maskKeyValues(text) {
+	let out = "";
+	let pos = 0;
+	KEY_START.lastIndex = 0;
+	for (let m = KEY_START.exec(text); m; m = KEY_START.exec(text)) {
+		const start = m.index + m[0].length;
+		let q = start;
+		while (text[q] === "\\") q++;
+		const quote = text[q];
+		let replacement = null;
+		let end;
+		if (quote === "\"" || quote === "'" || quote === "`") {
+			const k = q - start;
+			const bodyStart = q + 1;
+			let i = bodyStart;
+			let bodyEnd = -1;
+			let run = 0;
+			while (i < text.length) {
+				const c = text[i];
+				if (c === "\n" || c === "\r") break;
+				if (k > 0) {
+					if (c === "\\") run++;
+					else {
+						if (c === quote && run >= k) {
+							bodyEnd = i - k;
+							break;
+						}
+						run = 0;
+					}
+					i++;
+				} else if (c === quote) {
+					if (i > bodyStart && text[i + 1] === quote) {
+						i += 2;
+						continue;
+					}
+					bodyEnd = i;
+					break;
+				} else i += c === "\\" && i + 1 < text.length && text[i + 1] !== "\n" ? 2 : 1;
+			}
+			const closed = bodyEnd >= 0;
+			if (!closed) bodyEnd = i;
+			const inner = text.slice(bodyStart, bodyEnd);
+			end = closed ? i + 1 : i;
+			if (inner.length > 0 && !ALREADY_MASKED.test(inner)) replacement = text.slice(start, bodyStart) + REDACTED$1 + (closed ? text.slice(bodyEnd, end) : "");
+		} else {
+			let i = start;
+			while (i < text.length) {
+				const c = text[i];
+				if (BARE_STOP.test(c)) break;
+				if (c === "," || c === ";") {
+					const next = text[i + 1];
+					if (next === void 0 || next === "," || next === ";" || BARE_STOP.test(next)) break;
+				}
+				i++;
+			}
+			end = i;
+			if (end - start >= 3 && !ALREADY_MASKED.test(text.slice(start, end))) replacement = REDACTED$1;
+		}
+		if (replacement !== null) {
+			out += text.slice(pos, start) + replacement;
+			pos = end;
+		}
+		KEY_START.lastIndex = Math.max(end, start);
+	}
+	return pos === 0 ? text : out + text.slice(pos);
+}
+const BASE64URL = /[A-Za-z0-9_-]/;
+/** End index of the run of base64url characters that starts at `from`. */
+function skipBase64Url(text, from) {
+	let i = from;
+	while (i < text.length && BASE64URL.test(text[i])) i++;
+	return i;
+}
+/**
+* Mask bare JWTs: `eyJ` + header, `.`, payload, `.`, signature, each base64url, header and
+* payload at least 8 characters. Scanned by hand rather than with one regex because the
+* runs are unbounded (a token of any length is masked whole, signature included) and a
+* regex would rescan a long run from every `eyJ` inside it. When a candidate fails, the
+* scan resumes at the end of the run it failed on: a later start inside that run ends at the
+* same character and fails the same way, so the whole pass is linear.
+*/
+function maskJwts(text) {
+	if (!text.includes("eyJ")) return text;
+	let out = "";
+	let pos = 0;
+	let from = 0;
+	for (;;) {
+		const i = text.indexOf("eyJ", from);
+		if (i < 0) break;
+		if (i > 0 && /[A-Za-z0-9]/.test(text[i - 1])) {
+			from = i + 1;
+			continue;
+		}
+		const headerEnd = skipBase64Url(text, i + 3);
+		if (headerEnd - (i + 3) < 8 || text[headerEnd] !== ".") {
+			from = headerEnd;
+			continue;
+		}
+		const payloadEnd = skipBase64Url(text, headerEnd + 1);
+		if (payloadEnd - (headerEnd + 1) < 8 || text[payloadEnd] !== ".") {
+			from = payloadEnd;
+			continue;
+		}
+		const end = skipBase64Url(text, payloadEnd + 1);
+		out += text.slice(pos, i) + REDACTED$1;
+		pos = end;
+		from = end;
+	}
+	return out + text.slice(pos);
+}
+const PEM_BEGIN = "BEGIN ";
+const PEM_END = "END ";
+const PEM_HEADER = /BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?(?: ?-{4,5})/y;
+const PEM_FOOTER = /END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?(?: ?-{4,5})/y;
+/** Index of the first dash of the `-----` (or `---- `) run that opens the marker at `at`. */
+function markerStart(text, at) {
+	let i = at;
+	if (text[i - 1] === " ") i--;
+	while (text[i - 1] === "-" && at - i < 6) i--;
+	return i;
+}
+/**
+* Mask PEM private key blocks, however long: from the BEGIN line to the matching END line, or
+* to the end of the text when no END ever arrives (a line cut off by the sink), which fails
+* closed. Found with `indexOf`, so there is no size cap to fall under and no pattern to
+* rescan the body, and a block with no END is masked in one step, so many BEGIN markers
+* cannot each scan to the end.
+*/
+function maskPrivateKeys(text) {
+	if (!text.includes(PEM_BEGIN)) return text;
+	let out = "";
+	let pos = 0;
+	let from = 0;
+	for (;;) {
+		const begin = text.indexOf(PEM_BEGIN, from);
+		if (begin < 0) break;
+		PEM_HEADER.lastIndex = begin;
+		if (!PEM_HEADER.test(text)) {
+			from = begin + 6;
+			continue;
+		}
+		let end = -1;
+		for (let at = PEM_HEADER.lastIndex;;) {
+			const footer = text.indexOf(PEM_END, at);
+			if (footer < 0) break;
+			PEM_FOOTER.lastIndex = footer;
+			if (PEM_FOOTER.test(text)) {
+				end = PEM_FOOTER.lastIndex;
+				break;
+			}
+			at = footer + 4;
+		}
+		out += text.slice(pos, markerStart(text, begin)) + REDACTED$1;
+		if (end < 0) return out;
+		pos = end;
+		from = end;
+	}
+	return out + text.slice(pos);
+}
+const JSON_STRING_PROP = /"([A-Za-z_][A-Za-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"/g;
+const SENSITIVE_JSON_KEYS = /* @__PURE__ */ new Set([
+	"access",
+	"accesskey",
+	"accesskeyid",
+	"accesstoken",
+	"apikey",
+	"auth",
+	"authorization",
+	"clientsecret",
+	"cookie",
+	"credential",
+	"credentials",
+	"idtoken",
+	"key",
+	"passphrase",
+	"passwd",
+	"password",
+	"privatekey",
+	"proxyauthorization",
+	"pwd",
+	"refresh",
+	"refreshtoken",
+	"secret",
+	"secretkey",
+	"sessiontoken",
+	"signature",
+	"token"
+]);
+/** Whether a JSON property name names a credential. Unions the env-var patterns
+*  (so `{"GITHUB_TOKEN":"…"}` still masks by key) with the JSON-native
+*  spellings above. */
+function isSensitiveJsonKey(key) {
+	if (isSensitiveEnvName(key) || isSensitiveEnvName(key.replace(/-/g, "_"))) return true;
+	return SENSITIVE_JSON_KEYS.has(key.replace(/[_-]/g, "").toLowerCase());
+}
+/** Every shape pattern, in order. Each is linear in the text, so the whole is too. */
+function maskShapes(text) {
+	let out = text;
+	out = out.replace(JSON_STRING_PROP, (full, key) => isSensitiveJsonKey(key) ? `"${key}":"${REDACTED$1}"` : full);
+	out = out.replace(BEARER, (_m, scheme) => `${scheme}${REDACTED$1}`);
+	out = out.replace(tokenShapesPattern(), (_m, scheme) => `${scheme}${REDACTED$1}`);
+	out = out.replace(AWS_ACCESS_KEY, REDACTED$1);
+	out = out.replace(NPM_TOKEN, "npm_***");
+	out = out.replace(BASIC_AUTH, (_m, head) => `${head}${REDACTED$1}`);
+	out = out.replace(URL_USERINFO, (_m, head, at) => `${head}${REDACTED$1}${at}`);
+	out = out.replace(URL_USERINFO_TOKEN, (m, head, user, at) => /\d/.test(user) ? `${head}${REDACTED$1}${at}` : m);
+	out = out.replace(SLACK_WEBHOOK, (_m, head) => `${head}${REDACTED$1}`);
+	out = maskJwts(out);
+	out = maskKeyValues(out);
+	return out;
+}
+/**
+* Redact secret-shaped substrings from an already-formatted log line. Idempotent,
+* allocation-light on the common (no-secret) path, and never throws.
+*/
+function redactSecrets(text) {
+	if (!text) return text;
+	let out = text;
+	orderedSecrets ??= [.../* @__PURE__ */ new Set([...registeredSecrets, ...scopedSecrets.keys()])].sort((a, b) => b.length - a.length);
+	for (const secret of orderedSecrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED$1);
+	out = maskPrivateKeys(out);
+	return maskShapes(out);
+}
+// src/utils/redact.ts
+/**
+* Secret redaction for every log sink.
+*
+* Registering ArkWarden's own minted-token prefix is an import-time side effect
+* on purpose: this module is imported by `#src/utils/log`, which every sink call
+* goes through, so the prefix is always registered before the first line is
+* redacted. Do NOT add `"sideEffects": false` to package.json — esbuild would drop
+* this call and `akw_` tokens would print in cleartext on stderr and local sinks.
+*/
+registerTokenPrefix(TOKEN_PREFIX);
 // src/utils/log.ts
 /**
 * Logging utilities that work well in both local and GitHub Actions environments
@@ -33946,6 +34320,5619 @@ function installScanLogger() {
 function formatJsonValue(value) {
 	const compact = JSON.stringify(value);
 	return compact.length > 80 || compact.includes("\n") ? JSON.stringify(value, null, 2) : compact;
+}
+// src/mcp/modules.ts
+/** Ref names that are branches wherever they appear. These are the defaults and
+*  integration branches every forge creates; none is ever an immutable release
+*  marker, so naming them is safer than inferring. */
+const MOVING_REF_NAMES = /* @__PURE__ */ new Set([
+	"main",
+	"master",
+	"head",
+	"trunk",
+	"develop",
+	"development",
+	"dev",
+	"default",
+	"latest",
+	"edge",
+	"next",
+	"canary",
+	"nightly",
+	"unstable"
+]);
+/** an abbreviated-or-full git object id: 7–40 lowercase hex, and hex ONLY —
+*  `v1.2.0` and `1.2.0` contain dots, so they can never land here. */
+const SHA_REF = /^[0-9a-f]{7,40}$/;
+/**
+* A semver-shaped release marker, optionally component-scoped: `v1`, `v1.2.3`,
+* `1.2.3-rc.1`, `v2.0.0+build.5`, and the monorepo form `kms-v0.1.0` /
+* `aws/kms/v0.1.0` that real module repos tag with.
+*
+* Two deliberate tightenings, both to stop a BRANCH reading as a pin:
+*   - not a bare `v`-prefix test — `vnext` is a branch, not a version;
+*   - a version with no `v` must be a full `major.minor.patch`, so the
+*     component-scoped form cannot turn `release-2024` into a release tag.
+*/
+const SEMVER_REF = /^(?:[A-Za-z0-9._/-]+[-/])?(?:v\d+(?:\.\d+){0,2}|\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+/**
+* Classify a `?ref=` value. Pure, offline, and conservative by construction:
+* every path that is not positively identifiable returns `unknown`, which does
+* not pin.
+*/
+function classifyRef(ref) {
+	const value = ref?.trim();
+	if (!value) return "none";
+	if (MOVING_REF_NAMES.has(value.toLowerCase())) return "branch";
+	if (value.startsWith("refs/heads/")) return "branch";
+	if (value.startsWith("refs/tags/")) return "tag";
+	if (SHA_REF.test(value)) return "sha";
+	if (SEMVER_REF.test(value)) return "tag";
+	return "unknown";
+}
+/**
+* Split a Terraform module `source` into its base, `//subdir` selector, and
+* `?ref=` revision — the three parts Terraform's go-getter syntax composes
+* (`git::https://host/repo.git//subdir?ref=v1`,
+* `terraform-aws-modules/cloudwatch/aws//modules/log-group`). The `//` separator
+* is the one NOT part of a `://` scheme. Pure; underpins classification + the
+* version a git module is pinned at.
+*/
+function splitModuleSource(raw) {
+	let rest = raw.trim();
+	let ref = null;
+	const q = rest.indexOf("?");
+	if (q >= 0) {
+		const query = rest.slice(q + 1);
+		rest = rest.slice(0, q);
+		const refMatch = query.match(/(?:^|&)ref=([^&]+)/);
+		if (refMatch) try {
+			ref = decodeURIComponent(refMatch[1]);
+		} catch {
+			ref = refMatch[1];
+		}
+	}
+	let subdir = null;
+	const sep = rest.match(/(?<!:)\/\//);
+	if (sep && sep.index !== void 0) {
+		subdir = rest.slice(sep.index + 2) || null;
+		rest = rest.slice(0, sep.index);
+	}
+	return {
+		raw,
+		base: rest,
+		subdir,
+		ref,
+		refKind: classifyRef(ref),
+		kind: classifyBase(rest)
+	};
+}
+/** classify a source's BASE (no subdir/query). */
+function classifyBase(base) {
+	const s = base.trim();
+	if (!s) return "unknown";
+	if (s.startsWith("./") || s.startsWith("../") || s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s)) return "local";
+	if (s.startsWith("git::") || s.startsWith("git@") || /(?:^|\/)github\.com\//.test(s) || /\.git$/.test(s) || s.includes("bitbucket.org") || s.startsWith("hg::")) return "git";
+	if (/^(?:s3|gcs|http|https|mercurial|oci)[:]/.test(s)) return "remote";
+	if (/^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(s)) return "registry";
+	return "unknown";
+}
+/**
+* Parse every `module "<name>" { … }` block in some HCL into its name, source,
+* pinned version, and subdir. Brace-matched so nested blocks (e.g. a
+* `providers = { … }` map inside the module block) don't confuse it. The version
+* comes from the `version` attribute (registry modules) OR the source's `?ref=`
+* (git modules), so a git-pinned module isn't reported as unpinned. `declaredIn`
+* is filled by the caller; here it's "".
+*/
+function parseModuleBlocks(text) {
+	const out = [];
+	const hcl = maskNonCode(text);
+	const re = new RegExp(MODULE_HEADER, "g");
+	let m;
+	while ((m = re.exec(hcl)) !== null) {
+		const name = unquoteLabel(m[1]);
+		const braceStart = re.lastIndex - 1;
+		let depth = 0;
+		let end = -1;
+		for (let i = braceStart; i < hcl.length; i++) if (hcl[i] === "{") depth++;
+		else if (hcl[i] === "}") {
+			depth--;
+			if (depth === 0) {
+				end = i;
+				break;
+			}
+		}
+		if (end === -1) break;
+		const body = hcl.slice(braceStart + 1, end);
+		const source = body.match(/(?:^|\n)\s*source\s*=\s*"([^"]+)"/)?.[1] ?? "";
+		const versionAttr = body.match(/(?:^|\n)\s*version\s*=\s*"([^"]+)"/)?.[1] ?? null;
+		re.lastIndex = end + 1;
+		if (!source) {
+			const dynamic = body.match(/(?:^|\n)\s*source\s*=\s*([^\s"][^\n]*)/)?.[1]?.trim();
+			if (dynamic) out.push({
+				name,
+				source: dynamic,
+				version: versionAttr,
+				refKind: "none",
+				subdir: null,
+				kind: "dynamic",
+				declaredIn: ""
+			});
+			continue;
+		}
+		const parsed = splitModuleSource(source);
+		out.push({
+			name,
+			source,
+			version: versionAttr ?? parsed.ref,
+			refKind: parsed.refKind,
+			subdir: parsed.subdir,
+			kind: parsed.kind,
+			declaredIn: ""
+		});
+	}
+	return out;
+}
+const MAX_TF_FILE_BYTES = 5242880;
+/** read a text file, returning null for unreadable OR oversize (> cap bytes)
+* files — the byte-cap complement of the walk's "unreadable ⇒ skip". */
+function readTextCapped(path, cap = MAX_TF_FILE_BYTES) {
+	try {
+		if (statSync(path).size > cap) return null;
+		return readFileSync(path, "utf8");
+	} catch {
+		return null;
+	}
+}
+/**
+* Directories never worth descending into: version control, dependency trees,
+* and tool-managed caches or build output.
+*
+* WHY THIS MATTERS BEYOND SPEED. Terraform frequently lives beside code that is
+* not Terraform — Python for Lambdas, a TypeScript service, a JVM build — and
+* those ecosystems leave behind orders of magnitude more files than the estate
+* itself. Enumerating them is pure waste for a `.tf` walk, and for the language
+* DETECTION walk it is worse than waste: that walk is bounded by how many files
+* it has looked at, so cache noise can exhaust the budget before the real
+* manifests are reached, and a Dockerfile or Kubernetes manifest then never gets
+* scanned at all. On a repo with a dozen Python services this walk spent 48 ms
+* enumerating 4,608 `__pycache__`/`.tox` files to find 40 `.tf` ones.
+*
+* WHAT IS NOT HERE, AND DELIBERATELY. Only names that are unambiguously
+* tool-owned are listed. Generic words — `dist`, `build`, `out`, `target`,
+* `vendor`, `env`, `modules` — are NOT skipped however tempting, because each is
+* a plausible name for a directory of hand-written Terraform: `env/prod/main.tf`
+* is one of the most common estate layouts there is, and modules do get vendored
+* into `vendor/`. Skipping a directory is refusing to analyse whatever is in it,
+* so the bar is "this name cannot mean anything a human wrote", not "this name
+* is usually generated".
+*/
+const SKIP_DIRS = /* @__PURE__ */ new Set([
+	".git",
+	".svn",
+	".hg",
+	".terraform",
+	".terragrunt-cache",
+	".external_modules",
+	".venv",
+	"venv",
+	"node_modules",
+	".yarn",
+	".pnpm-store",
+	".bundle",
+	".direnv",
+	".idea",
+	".vscode",
+	"__pycache__",
+	".pytest_cache",
+	".mypy_cache",
+	".ruff_cache",
+	".tox",
+	".nox",
+	".eggs",
+	"htmlcov",
+	".next",
+	".nuxt",
+	".svelte-kit",
+	".turbo",
+	".parcel-cache",
+	".gradle",
+	".dart_tool",
+	".cache",
+	"cdk.out",
+	"cdktf.out",
+	".serverless",
+	".aws-sam"
+]);
+/**
+* Recursively list `*.tf` files under `cwd`, repo-relative (POSIX), skipping
+* cache/VCS/dep dirs. Bounded by depth and a file cap so a huge monorepo can't
+* stall the walk. Real Terraform repos (e.g. a typical monorepo) keep their root config in
+* a subdir (`terraform/`) with house modules in `terraform/modules/` and even a
+* second root (`terraform/core/`) — a single-level read misses all of that, so
+* we walk the tree.
+*/
+function walkTfFiles(cwd, maxDepth = 8, cap = 2e3) {
+	return walkFilesBySuffix(cwd, ".tf", maxDepth, cap);
+}
+/** the default bounds, named so a caller reporting a truncated walk can state
+*  which limit it hit without duplicating the numbers. */
+const WALK_MAX_DEPTH = 8;
+const WALK_FILE_CAP = 2e3;
+function walkFilesBySuffixDetailed(cwd, suffix, maxDepth = WALK_MAX_DEPTH, cap = WALK_FILE_CAP) {
+	const suffixes = typeof suffix === "string" ? [suffix] : suffix;
+	const matches = (name) => suffixes.some((s) => name.endsWith(s));
+	const out = [];
+	const symlinks = [];
+	let hitDepth = false;
+	let hitCap = false;
+	const visit = (dir, rel, depth) => {
+		if (depth > maxDepth) {
+			let entries;
+			try {
+				entries = readdirSync(dir, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name) || e.isFile() && matches(e.name)) {
+				hitDepth = true;
+				return;
+			}
+			return;
+		}
+		if (out.length >= cap) {
+			hitCap = true;
+			return;
+		}
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		entries.sort((a, b) => compareText(a.name, b.name));
+		for (const e of entries) {
+			if (out.length >= cap) {
+				hitCap = true;
+				return;
+			}
+			if (e.isDirectory()) {
+				if (SKIP_DIRS.has(e.name)) continue;
+				visit(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1);
+			} else if (e.isFile() && matches(e.name)) out.push(rel ? `${rel}/${e.name}` : e.name);
+			else if (e.isSymbolicLink() && matches(e.name)) symlinks.push(rel ? `${rel}/${e.name}` : e.name);
+		}
+	};
+	visit(cwd, "", 0);
+	const truncated = hitCap ? {
+		reason: "file-cap",
+		cap,
+		maxDepth
+	} : hitDepth ? {
+		reason: "max-depth",
+		cap,
+		maxDepth
+	} : null;
+	return symlinks.length > 0 ? {
+		files: out,
+		truncated,
+		symlinks
+	} : {
+		files: out,
+		truncated
+	};
+}
+/**
+* The same bounded walk for any file suffix. `.tfquery.hcl` (Terraform 1.14
+* query files) lives outside `*.tf` deliberately — it is discovery input, not
+* managed configuration — so it needs its own walk rather than a widened `.tf`
+* one, which would sweep query files into every path that assumes "`.tf` ⇒
+* remediable".
+*
+* Given several suffixes it walks once and returns a file matching any of them; the
+* cap then bounds the files of ALL the suffixes together.
+*
+* Returns the paths alone. Callers that must not report on a partial tree as if
+* it were whole use {@link walkFilesBySuffixDetailed}.
+*/
+function walkFilesBySuffix(cwd, suffix, maxDepth = 8, cap = 2e3) {
+	return walkFilesBySuffixDetailed(cwd, suffix, maxDepth, cap).files;
+}
+/** collapse every nested `{…}` span (to a fixpoint) so a `default`/`source`
+* etc. token INSIDE an object type or a nested block isn't mistaken for a
+* top-level attribute of the enclosing block. */
+function stripNestedBraces(s) {
+	let prev;
+	let cur = s;
+	do {
+		prev = cur;
+		cur = cur.replace(/\{[^{}]*\}/g, " ");
+	} while (cur !== prev);
+	return cur;
+}
+/** brace-match the body of the first `<kw> "<name>" {` block at/after `from`. */
+function blockBody(hcl, kw) {
+	const out = [];
+	const re = new RegExp(`${kw}\\s+"([^"]+)"\\s*\\{`, "g");
+	let m;
+	while ((m = re.exec(hcl)) !== null) {
+		const name = unquoteLabel(m[1]);
+		const braceStart = re.lastIndex - 1;
+		let depth = 0;
+		let end = -1;
+		for (let i = braceStart; i < hcl.length; i++) if (hcl[i] === "{") depth++;
+		else if (hcl[i] === "}") {
+			depth--;
+			if (depth === 0) {
+				end = i;
+				break;
+			}
+		}
+		if (end === -1) break;
+		out.push({
+			name,
+			body: hcl.slice(braceStart + 1, end),
+			end,
+			line: hcl.slice(0, m.index).split("\n").length
+		});
+		re.lastIndex = end + 1;
+	}
+	return out;
+}
+/**
+* The same parse as {@link parseModuleInterface}, with the 1-based line each
+* block is declared on.
+*
+* Kept separate rather than adding `line` to `ModuleVariable`/`ModuleOutput`,
+* because the line is only meaningful for a SINGLE file: `collectModuleInterface`
+* concatenates a directory's `*.tf` and would hand every consumer a line number
+* that points into a blob that exists nowhere on disk. The rule pack needs a
+* location it can send a reviewer to, so it calls this per file; everyone else
+* wants the interface and calls the other.
+*/
+function parseModuleInterfaceSites(hcl) {
+	const variables = [];
+	for (const { name, body, line } of blockBody(hcl, "variable")) {
+		const typeMatch = body.match(/(?:^|\n)\s*type\s*=\s*([^\n]+)/);
+		const description = body.match(/(?:^|\n)\s*description\s*=\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? null;
+		const hasDefault = /(?:^|\n)\s*default\s*=/.test(stripNestedBraces(body));
+		variables.push({
+			name,
+			type: typeMatch ? typeMatch[1].trim() : null,
+			description,
+			required: !hasDefault,
+			line
+		});
+	}
+	const outputs = [];
+	for (const { name, body, line } of blockBody(hcl, "output")) {
+		const description = body.match(/(?:^|\n)\s*description\s*=\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? null;
+		outputs.push({
+			name,
+			description,
+			line
+		});
+	}
+	return {
+		variables,
+		outputs
+	};
+}
+// src/mcp/treeSnapshot.ts
+const fsIo = {
+	walk: walkFilesBySuffixDetailed,
+	size: (path) => {
+		try {
+			return statSync(path).size;
+		} catch {
+			return null;
+		}
+	},
+	read: (path) => {
+		try {
+			return readFileSync(path);
+		} catch {
+			return null;
+		}
+	},
+	list: (dir) => {
+		try {
+			return readdirSync(dir);
+		} catch {
+			return null;
+		}
+	},
+	isFile: (path) => lstatSync(path).isFile()
+};
+var TreeSnapshot = class {
+	walks = /* @__PURE__ */ new Map();
+	sizes = /* @__PURE__ */ new Map();
+	buffers = /* @__PURE__ */ new Map();
+	texts = /* @__PURE__ */ new Map();
+	dirs = /* @__PURE__ */ new Map();
+	io;
+	constructor(io = fsIo) {
+		this.io = io;
+	}
+	/** The bounded walk for `suffix` (one, or several walked together) under `cwd`, with
+	*  whether it was bounded. */
+	walk(cwd, suffix, maxDepth = 8, cap = 2e3) {
+		const key = `${cwd}\0${typeof suffix === "string" ? suffix : suffix.join("\0")}\0${maxDepth}\0${cap}`;
+		let hit = this.walks.get(key);
+		if (!hit) {
+			hit = this.io.walk(cwd, suffix, maxDepth, cap);
+			this.walks.set(key, hit);
+		}
+		return hit;
+	}
+	/** The size of `path` in bytes; null when it cannot be statted. */
+	size(path) {
+		let size = this.sizes.get(path);
+		if (size === void 0) {
+			size = this.io.size(path);
+			this.sizes.set(path, size);
+		}
+		return size;
+	}
+	/**
+	* The bytes of `path`; null when it cannot be read or is larger than `cap`
+	* (default: no limit). A file already read for another reader is not read again.
+	*/
+	bytes(path, cap = Number.POSITIVE_INFINITY) {
+		const size = this.size(path);
+		if (size === null || size > cap) return null;
+		let buf = this.buffers.get(path);
+		if (buf === void 0) {
+			buf = this.io.read(path);
+			this.buffers.set(path, buf);
+		}
+		return buf;
+	}
+	/**
+	* `readTextCapped`: the file as UTF-8, null when unreadable or over `cap`
+	* bytes (default: the per-file limit for HCL).
+	*/
+	text(path, cap = MAX_TF_FILE_BYTES) {
+		const size = this.size(path);
+		if (size === null || size > cap) return null;
+		let text = this.texts.get(path);
+		if (text === void 0) {
+			text = this.bytes(path)?.toString("utf8") ?? null;
+			this.texts.set(path, text);
+		}
+		return text;
+	}
+	/**
+	* The regular files directly in `dir` whose names end in one of `suffixes`,
+	* as paths, sorted. Empty when `dir` cannot be listed. A symlink is skipped, as
+	* {@link walkFilesBySuffixDetailed} skips one: every reader of the tree sees the
+	* same files, and a dangling link cannot blank the directory for the ones that
+	* would have followed it.
+	*/
+	filesIn(dir, suffixes) {
+		const key = `${dir}\0${suffixes.join("\0")}`;
+		let hit = this.dirs.get(key);
+		if (!hit) {
+			try {
+				hit = (this.io.list(dir) ?? []).filter((f) => suffixes.some((s) => f.endsWith(s))).map((f) => join(dir, f)).filter((f) => this.io.isFile(f)).sort();
+			} catch {
+				hit = [];
+			}
+			this.dirs.set(key, hit);
+		}
+		return hit;
+	}
+};
+// src/utils/collect.ts
+/**
+* Grouping primitives, with the accumulation cost that the obvious spelling
+* hides.
+*
+* The idiom this replaces reads well and is quietly quadratic:
+*
+* ```ts
+* byKey.set(k, [...(byKey.get(k) ?? []), value]);
+* ```
+*
+* Every append REBUILDS the whole bucket, so filling one bucket with `k` items
+* copies 1 + 2 + … + k elements — O(k²) — and a scan whose findings cluster
+* (one rule firing across a large directory, one literal repeated through a
+* generated file) is exactly the case where `k` is large. The straight-line
+* `push` below is O(1) amortised per item and produces the identical array.
+*
+* Nothing here sorts. Determinism in this codebase is a property each caller
+* states explicitly — iterating a fixed registry, or sorting by a named key —
+* and a helper that imposed its own order would make that promise harder to
+* read, not easier.
+*/
+/**
+* Append `value` to `key`'s bucket, creating the bucket on first use.
+* Insertion-ordered, both across keys (`Map` iteration order) and within a
+* bucket.
+*/
+function pushInto(map, key, value) {
+	const bucket = map.get(key);
+	if (bucket) bucket.push(value);
+	else map.set(key, [value]);
+}
+// src/mcp/roots.ts
+const PROVIDER_CONFIG = new RegExp(String.raw`(?:^|\n)\s*provider\s+${BLOCK_LABEL}\s*\{`);
+const BACKEND_BLOCK = /(?:^|\n)\s*backend\s+"[^"]+"\s*\{/;
+/** detect whether some concatenated HCL marks a root module. */
+function isRootModuleHcl(hcl) {
+	return {
+		hasBackend: BACKEND_BLOCK.test(hcl),
+		hasProviderConfig: PROVIDER_CONFIG.test(hcl)
+	};
+}
+/** the directory of a repo-relative file path ("" for a top-level file). */
+function dirOf$5(file) {
+	const i = file.lastIndexOf("/");
+	return i === -1 ? "" : file.slice(0, i);
+}
+/**
+* Discover the Terraform root modules under `cwd`. Walks `*.tf` recursively
+* (skipping cache/VCS dirs via walkTfFiles), groups by directory, and keeps the
+* dirs that configure a provider or a backend. Sorted by dir. An empty result
+* means no obvious root was found — the caller falls back to scanning `cwd`
+* itself as a single root.
+*/
+function discoverTerraformRoots(cwd, snap = new TreeSnapshot()) {
+	const byDir = /* @__PURE__ */ new Map();
+	for (const f of snap.walk(cwd, ".tf").files) {
+		const dir = dirOf$5(f);
+		const entry = byDir.get(dir) ?? {
+			files: [],
+			hcl: ""
+		};
+		entry.files.push(f);
+		const text = snap.text(join(cwd, f));
+		if (text !== null) entry.hcl += `${text}\n`;
+		byDir.set(dir, entry);
+	}
+	const roots = [];
+	for (const [dir, entry] of byDir) {
+		const { hasBackend, hasProviderConfig } = isRootModuleHcl(entry.hcl);
+		if (hasBackend || hasProviderConfig) roots.push({
+			dir,
+			hasBackend,
+			hasProviderConfig,
+			tfFileCount: entry.files.length
+		});
+	}
+	return roots.sort((a, b) => compareText(a.dir, b.dir));
+}
+/** a dir that declares infrastructure — resources or module calls. Used only by
+*  the fallback, where the question is "is this a place someone runs terraform",
+*  not "what kind of module is it". */
+const DECLARES_INFRA = /(?:^|\n)\s*(?:resource|module)\s+(?:"|[A-Za-z_])/;
+/** normalize a POSIX path, resolving `.`/`..` segments. */
+function normalizeRel(path) {
+	const parts = [];
+	for (const seg of path.split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") parts.pop();
+		else parts.push(seg);
+	}
+	return parts.join("/");
+}
+/**
+* Directories called as LOCAL modules by another directory in this tree.
+*
+* Resolved relative to the DECLARING dir, not to the repo root, so a
+* `./modules/x` written inside `env/dev` lands on `env/dev/modules/x`.
+*/
+function localModuleTargets(byDir) {
+	const out = /* @__PURE__ */ new Set();
+	for (const [dir, files] of byDir) for (const { hcl } of files) for (const block of parseModuleBlocks(hcl)) {
+		if (block.kind !== "local") continue;
+		const raw = block.source.replace(/\\/g, "/");
+		out.add(normalizeRel(dir ? `${dir}/${raw}` : raw));
+	}
+	return out;
+}
+/** group an already-read tree by directory, sorted by dir. */
+function groupFilesByDir(files) {
+	const byDir = /* @__PURE__ */ new Map();
+	for (const entry of files) pushInto(byDir, dirOf$5(entry.path), entry);
+	return [...byDir.entries()].sort(([a], [b]) => compareText(a, b));
+}
+/** Classify every directory in an already-read tree as root or not. Pure. */
+function classifyRootDirs(byDir) {
+	const combinedOf = new Map(byDir.map(([dir, f]) => [dir, f.map((s) => s.hcl).join("\n")]));
+	const declared = byDir.filter(([dir]) => {
+		const r = isRootModuleHcl(combinedOf.get(dir) ?? "");
+		return r.hasProviderConfig || r.hasBackend;
+	}).map(([dir]) => dir);
+	if (declared.length > 0) return {
+		roots: new Set(declared),
+		via: "provider-or-backend"
+	};
+	const moduleTargets = localModuleTargets(byDir);
+	const fallback = byDir.filter(([dir]) => !moduleTargets.has(dir) && DECLARES_INFRA.test(combinedOf.get(dir) ?? "")).map(([dir]) => dir);
+	return {
+		roots: new Set(fallback),
+		via: "no-root-found"
+	};
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/exitHandler.js
+/** How long the exit handlers get to finish before the process exits anyway. */
+const HANDLER_DEADLINE_MS = 1e4;
+const handlers = /* @__PURE__ */ new Set();
+let installed = false;
+/**
+* Register a handler to run when the process receives SIGINT or SIGTERM.
+* Returns a dispose function that removes the handler.
+*/
+function onExitSignal(handler) {
+	installSignalHandlers();
+	handlers.add(handler);
+	return () => {
+		handlers.delete(handler);
+	};
+}
+function installSignalHandlers() {
+	if (installed) return;
+	installed = true;
+	async function handleSignal(signal) {
+		let timer;
+		const deadline = new Promise((resolve) => {
+			timer = setTimeout(resolve, HANDLER_DEADLINE_MS);
+			timer.unref();
+		});
+		await Promise.race([Promise.allSettled([...handlers].map((h) => Promise.try(h, signal))), deadline]);
+		clearTimeout(timer);
+		exitWithSignal(signal);
+	}
+	process.on("SIGINT", handleSignal);
+	process.on("SIGTERM", handleSignal);
+}
+function exitWithSignal(signal) {
+	process.exit(128 + os$1.constants.signals[signal]);
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/subprocess.js
+const activeChildren = /* @__PURE__ */ new Map();
+function trackChild(options) {
+	installSignalHandler();
+	activeChildren.set(options.child, {
+		killGroup: options.killGroup ?? false,
+		...options.signalGroup ? { signalGroup: options.signalGroup } : {}
+	});
+}
+function untrackChild(child) {
+	activeChildren.delete(child);
+}
+/** Whether anything is still running in the process group led by `pid`. */
+function groupIsAlive(pid) {
+	try {
+		process.kill(-pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+function killTrackedChildren() {
+	for (const [child, { killGroup, signalGroup }] of activeChildren) {
+		if (signalGroup) try {
+			signalGroup("SIGKILL");
+			continue;
+		} catch {}
+		if (killGroup && child.pid) try {
+			process.kill(-child.pid, "SIGKILL");
+			continue;
+		} catch {}
+		child.kill("SIGKILL");
+	}
+}
+let handlersInstalled = false;
+function installSignalHandler() {
+	if (handlersInstalled) return;
+	handlersInstalled = true;
+	process.once("exit", killTrackedChildren);
+	onExitSignal(async (signal) => {
+		const count = activeChildren.size;
+		if (count > 0) log$1.info(`» received ${signal}, stopping ${count} subprocess(es)...`);
+		await terminateTrackedChildren(SIGNAL_GRACE_MS);
+	});
+}
+/**
+* How long tracked children get to act on SIGTERM when the host itself is signalled, before
+* the SIGKILL. Inside the exit handler's own 10 s deadline, so a child that ignores it still
+* costs the caller no more than this.
+*/
+const SIGNAL_GRACE_MS = 3e3;
+const SIGNAL_POLL_MS = 50;
+/**
+* Stop every tracked child the way a CI runner cancelling a job expects: SIGTERM first, so a
+* terraform holding a state lock can release it, then SIGKILL for whatever is still there after
+* `graceMs`. A group is only done when every member has gone, not when its leader has.
+*/
+async function terminateTrackedChildren(graceMs) {
+	const pending = [...activeChildren].map(([child, { killGroup, signalGroup }]) => ({
+		child,
+		killGroup,
+		signalGroup
+	}));
+	const signalAll = (signal) => {
+		for (const { child, killGroup, signalGroup } of pending) {
+			if (signalGroup) try {
+				signalGroup(signal);
+				continue;
+			} catch {}
+			if (killGroup && child.pid) try {
+				process.kill(-child.pid, signal);
+				continue;
+			} catch {}
+			try {
+				child.kill(signal);
+			} catch {}
+		}
+	};
+	const sweep = () => {
+		for (let i = pending.length - 1; i >= 0; i--) {
+			const { child, killGroup, signalGroup } = pending[i];
+			if (!(killGroup && child.pid && !signalGroup ? groupIsAlive(child.pid) : child.exitCode === null && child.signalCode === null)) pending.splice(i, 1);
+		}
+		return pending.length > 0;
+	};
+	signalAll("SIGTERM");
+	const deadline = Date.now() + graceMs;
+	while (sweep() && Date.now() < deadline) await new Promise((done) => setTimeout(done, SIGNAL_POLL_MS));
+	if (sweep()) signalAll("SIGKILL");
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shell.js
+/** big-PR `git diff` output can far exceed node's 1 MiB default. */
+const DEFAULT_MAX_BUFFER = 67108864;
+/**
+* Environment that makes git read no user or system configuration.
+*
+* `HOME` and `XDG_CONFIG_HOME` are in the default safe list, so a bare git child reads
+* `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, and the system file. Any of them can
+* run a program (`core.fsmonitor`, `core.gitProxy`, `gpg.program`) or move a credential
+* (`url.<base>.insteadOf`, `http.proxy`, `http.sslVerify`, `include.path`), and whatever
+* can write one of them as the same user has made the call do its bidding.
+* `GIT_CONFIG_GLOBAL` replaces BOTH the home and the XDG file, `GIT_CONFIG_NOSYSTEM`
+* drops the system one, and the next two block configuration injected through the
+* environment (the `KEY_n`/`VALUE_n` form and the legacy quoted list). `GIT_PROXY_COMMAND`
+* empty stops `core.gitProxy` from any file running a program for a `git://` remote. The
+* repository's own `.git/config` is still read: pass `-c` overrides, as `gitExec` does for
+* `safe.directory`, for anything that must not come from there.
+*/
+const GIT_CONFIG_ISOLATION_ENV = Object.freeze({
+	GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_CONFIG_COUNT: "0",
+	GIT_CONFIG_PARAMETERS: "",
+	GIT_PROXY_COMMAND: ""
+});
+/**
+* Repository-config keys that make git run a program, pinned on the command line, which
+* wins over anything in the repository's `.git/config`. A workspace an agent can write to
+* can hold `core.fsmonitor`, a hook (`core.hooksPath` or `.git/hooks`), `core.sshCommand`, a
+* `credential.helper`, a signing program (`gpg.program` with `commit.gpgSign`) or an editor, and the next host-side `git status`, `commit` or `fetch` would run
+* it with the host's authority, outside the agent's sandbox. Every key here is
+* single-valued, where the last value wins; `core.gitProxy` is multi-valued and the first
+* wins, so it is handled by the environment instead (see `GIT_CONFIG_ISOLATION_ENV`).
+* This list leaves out `core.hooksPath`, which a caller that opts into hooks must keep
+* out; `gitExec` adds it.
+*
+* Not covered: programs named by a user-chosen section (`filter.<name>.*`,
+* `diff.<name>.command|textconv`, `merge.<name>.driver`) and `diff.external`, which can not
+* be neutralised without knowing the name or breaking the command, so a caller that runs
+* `diff`, `add` or `merge` in a workspace the agent can write to must still deny the writes
+* to `.git/config` and `.gitattributes`.
+*/
+const GIT_PROGRAM_PINS = Object.freeze([
+	"core.fsmonitor=false",
+	"core.sshCommand=ssh",
+	"protocol.git.allow=never",
+	"credential.helper=",
+	"core.askPass=",
+	"core.pager=cat",
+	"protocol.ext.allow=never",
+	"protocol.file.allow=never",
+	"commit.gpgSign=false",
+	"tag.gpgSign=false",
+	"push.gpgSign=false",
+	"tag.forceSignAnnotated=false",
+	"gpg.program=gpg",
+	"gpg.ssh.program=ssh-keygen",
+	"gpg.x509.program=gpgsm",
+	"core.editor=true",
+	"sequence.editor=true",
+	"core.alternateRefsCommand="
+].flatMap((setting) => ["-c", setting]));
+Object.freeze([
+	"-c",
+	`core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+	...GIT_PROGRAM_PINS
+]);
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/gitExec.js
+/** `GIT_CONFIG_ISOLATION_ENV`'s value for `name`: one list of what isolates git, not two. */
+function isolation(name) {
+	const value = GIT_CONFIG_ISOLATION_ENV[name];
+	if (value === void 0) throw new Error(`GIT_CONFIG_ISOLATION_ENV has no ${name}`);
+	return value;
+}
+/**
+* Environment that makes git read neither the user's nor the system's configuration, nor any
+* handed down through `GIT_CONFIG_PARAMETERS`. `GIT_CONFIG_COUNT` is set by `isolatedGitEnv`,
+* which replaces any count an earlier step exported.
+*/
+const GIT_ISOLATION_ENV = Object.freeze({
+	GIT_CONFIG_GLOBAL: isolation("GIT_CONFIG_GLOBAL"),
+	GIT_CONFIG_NOSYSTEM: isolation("GIT_CONFIG_NOSYSTEM"),
+	GIT_CONFIG_PARAMETERS: isolation("GIT_CONFIG_PARAMETERS")
+});
+/**
+* Keys that make git start a program, as `key: value` for the command-line scope: hooks off,
+* `diff.external` off, then `GIT_PROGRAM_PINS` (fsmonitor, ssh command, credential helper,
+* signing programs, editors, pager), which is a flat `-c key=value` argv list.
+*/
+const GIT_PROGRAM_CONFIG = Object.freeze({
+	"core.hooksPath": "/dev/null",
+	"diff.external": "",
+	...Object.fromEntries(GIT_PROGRAM_PINS.filter((arg) => arg !== "-c").map((pin) => {
+		const at = pin.indexOf("=");
+		return [pin.slice(0, at), pin.slice(at + 1)];
+	}))
+});
+/**
+* Transport and proxy limits for the host's own git: https only (no `file`, `ext`, `ssh` or
+* `git` remote can be reached through a planted URL), and no `core.gitProxy` program, which a
+* `-c` value cannot override because git keeps the first one it reads.
+*/
+const GIT_TRANSPORT_ENV = Object.freeze({
+	GIT_ALLOW_PROTOCOL: "https",
+	GIT_PROXY_COMMAND: ""
+});
+/**
+* The environment for one isolated git call: the isolation set, `safe.directory` and the call's
+* own `config` as `GIT_CONFIG_*` entries, then `env` on top.
+*/
+function isolatedGitEnv(options = {}) {
+	const config = {
+		...options.config,
+		"safe.directory": "*"
+	};
+	const env = {
+		...GIT_ISOLATION_ENV,
+		GIT_CONFIG_COUNT: String(Object.keys(config).length)
+	};
+	Object.entries(config).forEach(([key, value], index) => {
+		env[`GIT_CONFIG_KEY_${index}`] = key;
+		env[`GIT_CONFIG_VALUE_${index}`] = value;
+	});
+	return {
+		...env,
+		...options.env
+	};
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/home.js
+/**
+* The home directory a sandboxed shell runs with.
+*
+* A shell that shares the runner's HOME with the host writes where the host's own spawns
+* read their user configuration from, outside the sandbox: a `~/.gitconfig` with
+* `core.fsmonitor`, a tool's rc file naming a plugin directory or an override. Anything the
+* shell appended there ran later with the run's secrets. So the shell gets a home of its own,
+* in the run's temp dir (the host's `tempDir`, see `host.ts`), with the XDG directories under
+* it, and the runner's real home is mounted read-only in the shell's namespace (see
+* `homeSealCommands` in `seal.ts`). What the shell's tools write to their caches and config
+* stays in this directory.
+*/
+/** The directory under the run's temp dir that holds the shell's home. */
+const SHELL_HOME_DIRNAME = "shell-home";
+/** the names the shell's environment points at the throwaway home, with their sub-paths. */
+const HOME_VARIABLES = {
+	XDG_CONFIG_HOME: [".config"],
+	XDG_DATA_HOME: [".local", "share"],
+	XDG_CACHE_HOME: [".cache"],
+	XDG_STATE_HOME: [".local", "state"],
+	XDG_RUNTIME_DIR: [".run"]
+};
+let fallbackHome;
+/**
+* The shell's home: `<run temp dir>/shell-home`, created when missing. When the host has
+* no temp dir, a private directory under the system temp dir, once per process.
+*/
+function shellHomeDir() {
+	const tempDir = getSandboxHost().tempDir();
+	if (tempDir) {
+		const home = join(tempDir, SHELL_HOME_DIRNAME);
+		mkdirSync(home, {
+			recursive: true,
+			mode: 448
+		});
+		return home;
+	}
+	fallbackHome ??= mkdtempSync(join(tmpdir(), "shell-home-"));
+	return fallbackHome;
+}
+/**
+* `HOME` and the XDG directories for the sandboxed shell, all under its own home and all
+* created. They replace the runner's, which the environment allow-list otherwise passes on.
+*/
+function shellHomeEnv(home = shellHomeDir()) {
+	const env = { HOME: home };
+	for (const [name, parts] of Object.entries(HOME_VARIABLES)) {
+		const dir = join(home, ...parts);
+		mkdirSync(dir, {
+			recursive: true,
+			mode: 448
+		});
+		env[name] = dir;
+	}
+	return env;
+}
+/** the temp directory a tool with a home of its own gets, under that home */
+const PRIVATE_TMP = ".tmp";
+/**
+* The environment for a command whose home is `home` and nothing the shell shares: `HOME`, the
+* XDG directories and `TMPDIR` under it. Nothing is created here (the home is a mount point on
+* the host and a tmpfs only inside the command's namespace); `privateHomeDirs` lists what the
+* command's own start-up creates.
+*/
+function privateHomeEnv(home) {
+	const env = {
+		HOME: home,
+		TMPDIR: join(home, PRIVATE_TMP)
+	};
+	for (const [name, parts] of Object.entries(HOME_VARIABLES)) env[name] = join(home, ...parts);
+	return env;
+}
+/** the directories `privateHomeEnv` points at, each of which must exist before the command starts. */
+function privateHomeDirs(home) {
+	return Object.values(privateHomeEnv(home)).filter((dir) => dir !== home);
+}
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/constants.js
+var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = {
+		MAX_LENGTH: 256,
+		MAX_SAFE_COMPONENT_LENGTH: 16,
+		MAX_SAFE_BUILD_LENGTH: 250,
+		MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER || 
+		/* istanbul ignore next */ 0x1fffffffffffff,
+		WHITESPACE_CHARACTERS: [
+			"	",
+			"\n",
+			"\v",
+			"\f",
+			"\r",
+			" ",
+			"\xA0",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			" ",
+			"\u2028",
+			"\u2029",
+			" ",
+			" ",
+			"　",
+			"﻿"
+		],
+		RELEASE_TYPES: [
+			"major",
+			"premajor",
+			"minor",
+			"preminor",
+			"patch",
+			"prepatch",
+			"prerelease"
+		],
+		SEMVER_SPEC_VERSION: "2.0.0",
+		FLAG_INCLUDE_PRERELEASE: 1,
+		FLAG_LOOSE: 2
+	};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/debug.js
+var require_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = typeof process === "object" && process.env && process.env.NODE_DEBUG && /\bsemver\b/i.test(process.env.NODE_DEBUG) ? (...args) => console.error("SEMVER", ...args) : () => {};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/re.js
+var require_re = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const { MAX_SAFE_COMPONENT_LENGTH, MAX_SAFE_BUILD_LENGTH, MAX_LENGTH } = require_constants();
+	const debug = require_debug();
+	exports = module.exports = {};
+	const re = exports.re = [];
+	const safeRe = exports.safeRe = [];
+	const src = exports.src = [];
+	const safeSrc = exports.safeSrc = [];
+	const t = exports.t = {};
+	let R = 0;
+	const LETTERDASHNUMBER = "[a-zA-Z0-9-]";
+	const safeRegexReplacements = [
+		["\\s", 1],
+		["\\d", MAX_LENGTH],
+		[LETTERDASHNUMBER, MAX_SAFE_BUILD_LENGTH]
+	];
+	const makeSafeRegex = (value) => {
+		for (const [token, max] of safeRegexReplacements) value = value.split(`${token}*`).join(`${token}{0,${max}}`).split(`${token}+`).join(`${token}{1,${max}}`);
+		return value;
+	};
+	const createToken = (name, value, isGlobal) => {
+		const safe = makeSafeRegex(value);
+		const index = R++;
+		debug(name, index, value);
+		t[name] = index;
+		src[index] = value;
+		safeSrc[index] = safe;
+		re[index] = new RegExp(value, isGlobal ? "g" : void 0);
+		safeRe[index] = new RegExp(safe, isGlobal ? "g" : void 0);
+	};
+	createToken("NUMERICIDENTIFIER", "0|[1-9]\\d*");
+	createToken("NUMERICIDENTIFIERLOOSE", "\\d+");
+	createToken("NONNUMERICIDENTIFIER", `\\d*[a-zA-Z-]${LETTERDASHNUMBER}*`);
+	createToken("MAINVERSION", `(${src[t.NUMERICIDENTIFIER]})\\.(${src[t.NUMERICIDENTIFIER]})\\.(${src[t.NUMERICIDENTIFIER]})`);
+	createToken("MAINVERSIONLOOSE", `(${src[t.NUMERICIDENTIFIERLOOSE]})\\.(${src[t.NUMERICIDENTIFIERLOOSE]})\\.(${src[t.NUMERICIDENTIFIERLOOSE]})`);
+	createToken("PRERELEASEIDENTIFIER", `(?:${src[t.NONNUMERICIDENTIFIER]}|${src[t.NUMERICIDENTIFIER]})`);
+	createToken("PRERELEASEIDENTIFIERLOOSE", `(?:${src[t.NONNUMERICIDENTIFIER]}|${src[t.NUMERICIDENTIFIERLOOSE]})`);
+	createToken("PRERELEASE", `(?:-(${src[t.PRERELEASEIDENTIFIER]}(?:\\.${src[t.PRERELEASEIDENTIFIER]})*))`);
+	createToken("PRERELEASELOOSE", `(?:-?(${src[t.PRERELEASEIDENTIFIERLOOSE]}(?:\\.${src[t.PRERELEASEIDENTIFIERLOOSE]})*))`);
+	createToken("BUILDIDENTIFIER", `${LETTERDASHNUMBER}+`);
+	createToken("BUILD", `(?:\\+(${src[t.BUILDIDENTIFIER]}(?:\\.${src[t.BUILDIDENTIFIER]})*))`);
+	createToken("FULLPLAIN", `v?${src[t.MAINVERSION]}${src[t.PRERELEASE]}?${src[t.BUILD]}?`);
+	createToken("FULL", `^${src[t.FULLPLAIN]}$`);
+	createToken("LOOSEPLAIN", `[v=\\s]*${src[t.MAINVERSIONLOOSE]}${src[t.PRERELEASELOOSE]}?${src[t.BUILD]}?`);
+	createToken("LOOSE", `^${src[t.LOOSEPLAIN]}$`);
+	createToken("GTLT", "((?:<|>)?=?)");
+	createToken("XRANGEIDENTIFIERLOOSE", `${src[t.NUMERICIDENTIFIERLOOSE]}|x|X|\\*`);
+	createToken("XRANGEIDENTIFIER", `${src[t.NUMERICIDENTIFIER]}|x|X|\\*`);
+	createToken("XRANGEPLAIN", `[v=\\s]*(${src[t.XRANGEIDENTIFIER]})(?:\\.(${src[t.XRANGEIDENTIFIER]})(?:\\.(${src[t.XRANGEIDENTIFIER]})(?:${src[t.PRERELEASE]})?${src[t.BUILD]}?)?)?`);
+	createToken("XRANGEPLAINLOOSE", `[v=\\s]*(${src[t.XRANGEIDENTIFIERLOOSE]})(?:\\.(${src[t.XRANGEIDENTIFIERLOOSE]})(?:\\.(${src[t.XRANGEIDENTIFIERLOOSE]})(?:${src[t.PRERELEASELOOSE]})?${src[t.BUILD]}?)?)?`);
+	createToken("XRANGE", `^${src[t.GTLT]}\\s*${src[t.XRANGEPLAIN]}$`);
+	createToken("XRANGELOOSE", `^${src[t.GTLT]}\\s*${src[t.XRANGEPLAINLOOSE]}$`);
+	createToken("COERCEPLAIN", `(^|[^\\d])(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}})(?:\\.(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}}))?(?:\\.(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}}))?`);
+	createToken("COERCE", `${src[t.COERCEPLAIN]}(?:$|[^\\d])`);
+	createToken("COERCEFULL", src[t.COERCEPLAIN] + `(?:${src[t.PRERELEASE]})?(?:${src[t.BUILD]})?(?:$|[^\\d])`);
+	createToken("COERCERTL", src[t.COERCE], true);
+	createToken("COERCERTLFULL", src[t.COERCEFULL], true);
+	createToken("LONETILDE", "(?:~>?)");
+	createToken("TILDETRIM", `(\\s*)${src[t.LONETILDE]}\\s+`, true);
+	exports.tildeTrimReplace = "$1~";
+	createToken("TILDE", `^${src[t.LONETILDE]}${src[t.XRANGEPLAIN]}$`);
+	createToken("TILDELOOSE", `^${src[t.LONETILDE]}${src[t.XRANGEPLAINLOOSE]}$`);
+	createToken("LONECARET", "(?:\\^)");
+	createToken("CARETTRIM", `(\\s*)${src[t.LONECARET]}\\s+`, true);
+	exports.caretTrimReplace = "$1^";
+	createToken("CARET", `^${src[t.LONECARET]}${src[t.XRANGEPLAIN]}$`);
+	createToken("CARETLOOSE", `^${src[t.LONECARET]}${src[t.XRANGEPLAINLOOSE]}$`);
+	createToken("COMPARATORLOOSE", `^${src[t.GTLT]}\\s*(${src[t.LOOSEPLAIN]})$|^$`);
+	createToken("COMPARATOR", `^${src[t.GTLT]}\\s*(${src[t.FULLPLAIN]})$|^$`);
+	createToken("COMPARATORTRIM", `(\\s*)${src[t.GTLT]}\\s*(${src[t.LOOSEPLAIN]}|${src[t.XRANGEPLAIN]})`, true);
+	exports.comparatorTrimReplace = "$1$2$3";
+	createToken("HYPHENRANGE", `^\\s*(${src[t.XRANGEPLAIN]})\\s+-\\s+(${src[t.XRANGEPLAIN]})\\s*$`);
+	createToken("HYPHENRANGELOOSE", `^\\s*(${src[t.XRANGEPLAINLOOSE]})\\s+-\\s+(${src[t.XRANGEPLAINLOOSE]})\\s*$`);
+	createToken("STAR", "(<|>)?=?\\s*\\*");
+	createToken("GTE0", "^\\s*>=\\s*0\\.0\\.0\\s*$");
+	createToken("GTE0PRE", "^\\s*>=\\s*0\\.0\\.0-0\\s*$");
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/parse-options.js
+var require_parse_options = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const looseOption = Object.freeze({ loose: true });
+	const emptyOpts = Object.freeze({});
+	const parseOptions = (options) => {
+		if (!options) return emptyOpts;
+		if (typeof options !== "object") return looseOption;
+		return options;
+	};
+	module.exports = parseOptions;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/identifiers.js
+var require_identifiers = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const numeric = /^[0-9]+$/;
+	const compareIdentifiers = (a, b) => {
+		if (typeof a === "number" && typeof b === "number") return a === b ? 0 : a < b ? -1 : 1;
+		const anum = numeric.test(a);
+		const bnum = numeric.test(b);
+		if (anum && bnum) {
+			a = +a;
+			b = +b;
+		}
+		return a === b ? 0 : anum && !bnum ? -1 : bnum && !anum ? 1 : a < b ? -1 : 1;
+	};
+	const rcompareIdentifiers = (a, b) => compareIdentifiers(b, a);
+	module.exports = {
+		compareIdentifiers,
+		rcompareIdentifiers
+	};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/semver.js
+var require_semver$1 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const debug = require_debug();
+	const { MAX_LENGTH, MAX_SAFE_INTEGER } = require_constants();
+	const { safeRe: re, t } = require_re();
+	const parseOptions = require_parse_options();
+	const { compareIdentifiers } = require_identifiers();
+	const isPrereleaseIdentifier = (prerelease, identifier) => {
+		const identifiers = identifier.split(".");
+		if (identifiers.length > prerelease.length) return false;
+		for (let i = 0; i < identifiers.length; i++) if (compareIdentifiers(prerelease[i], identifiers[i]) !== 0) return false;
+		return true;
+	};
+	module.exports = class SemVer {
+		constructor(version, options) {
+			options = parseOptions(options);
+			if (version instanceof SemVer) {
+				if (version.loose === !!options.loose && version.includePrerelease === !!options.includePrerelease) return version;
+				else version = version.version;
+			} else if (typeof version !== "string") throw new TypeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
+			if (version.length > MAX_LENGTH) throw new TypeError(`version is longer than ${MAX_LENGTH} characters`);
+			debug("SemVer", version, options);
+			this.options = options;
+			this.loose = !!options.loose;
+			this.includePrerelease = !!options.includePrerelease;
+			const m = version.trim().match(options.loose ? re[t.LOOSE] : re[t.FULL]);
+			if (!m) throw new TypeError(`Invalid Version: ${version}`);
+			this.raw = version;
+			this.major = +m[1];
+			this.minor = +m[2];
+			this.patch = +m[3];
+			if (this.major > MAX_SAFE_INTEGER || this.major < 0) throw new TypeError("Invalid major version");
+			if (this.minor > MAX_SAFE_INTEGER || this.minor < 0) throw new TypeError("Invalid minor version");
+			if (this.patch > MAX_SAFE_INTEGER || this.patch < 0) throw new TypeError("Invalid patch version");
+			if (!m[4]) this.prerelease = [];
+			else this.prerelease = m[4].split(".").map((id) => {
+				if (/^[0-9]+$/.test(id)) {
+					const num = +id;
+					if (num >= 0 && num < MAX_SAFE_INTEGER) return num;
+				}
+				return id;
+			});
+			this.build = m[5] ? m[5].split(".") : [];
+			this.format();
+		}
+		format() {
+			this.version = `${this.major}.${this.minor}.${this.patch}`;
+			if (this.prerelease.length) this.version += `-${this.prerelease.join(".")}`;
+			return this.version;
+		}
+		toString() {
+			return this.version;
+		}
+		compare(other) {
+			debug("SemVer.compare", this.version, this.options, other);
+			if (!(other instanceof SemVer)) {
+				if (typeof other === "string" && other === this.version) return 0;
+				other = new SemVer(other, this.options);
+			}
+			if (other.version === this.version) return 0;
+			return this.compareMain(other) || this.comparePre(other);
+		}
+		compareMain(other) {
+			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
+			if (this.major < other.major) return -1;
+			if (this.major > other.major) return 1;
+			if (this.minor < other.minor) return -1;
+			if (this.minor > other.minor) return 1;
+			if (this.patch < other.patch) return -1;
+			if (this.patch > other.patch) return 1;
+			return 0;
+		}
+		comparePre(other) {
+			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
+			if (this.prerelease.length && !other.prerelease.length) return -1;
+			else if (!this.prerelease.length && other.prerelease.length) return 1;
+			else if (!this.prerelease.length && !other.prerelease.length) return 0;
+			let i = 0;
+			do {
+				const a = this.prerelease[i];
+				const b = other.prerelease[i];
+				debug("prerelease compare", i, a, b);
+				if (a === void 0 && b === void 0) return 0;
+				else if (b === void 0) return 1;
+				else if (a === void 0) return -1;
+				else if (a === b) continue;
+				else return compareIdentifiers(a, b);
+			} while (++i);
+		}
+		compareBuild(other) {
+			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
+			let i = 0;
+			do {
+				const a = this.build[i];
+				const b = other.build[i];
+				debug("build compare", i, a, b);
+				if (a === void 0 && b === void 0) return 0;
+				else if (b === void 0) return 1;
+				else if (a === void 0) return -1;
+				else if (a === b) continue;
+				else return compareIdentifiers(a, b);
+			} while (++i);
+		}
+		inc(release, identifier, identifierBase) {
+			if (release.startsWith("pre")) {
+				if (!identifier && identifierBase === false) throw new Error("invalid increment argument: identifier is empty");
+				if (identifier) {
+					const match = `-${identifier}`.match(this.options.loose ? re[t.PRERELEASELOOSE] : re[t.PRERELEASE]);
+					if (!match || match[1] !== identifier) throw new Error(`invalid identifier: ${identifier}`);
+				}
+			}
+			switch (release) {
+				case "premajor":
+					this.prerelease.length = 0;
+					this.patch = 0;
+					this.minor = 0;
+					this.major++;
+					this.inc("pre", identifier, identifierBase);
+					break;
+				case "preminor":
+					this.prerelease.length = 0;
+					this.patch = 0;
+					this.minor++;
+					this.inc("pre", identifier, identifierBase);
+					break;
+				case "prepatch":
+					this.prerelease.length = 0;
+					this.inc("patch", identifier, identifierBase);
+					this.inc("pre", identifier, identifierBase);
+					break;
+				case "prerelease":
+					if (this.prerelease.length === 0) this.inc("patch", identifier, identifierBase);
+					this.inc("pre", identifier, identifierBase);
+					break;
+				case "release":
+					if (this.prerelease.length === 0) throw new Error(`version ${this.raw} is not a prerelease`);
+					this.prerelease.length = 0;
+					break;
+				case "major":
+					if (this.minor !== 0 || this.patch !== 0 || this.prerelease.length === 0) this.major++;
+					this.minor = 0;
+					this.patch = 0;
+					this.prerelease = [];
+					break;
+				case "minor":
+					if (this.patch !== 0 || this.prerelease.length === 0) this.minor++;
+					this.patch = 0;
+					this.prerelease = [];
+					break;
+				case "patch":
+					if (this.prerelease.length === 0) this.patch++;
+					this.prerelease = [];
+					break;
+				case "pre": {
+					const base = Number(identifierBase) ? 1 : 0;
+					if (this.prerelease.length === 0) this.prerelease = [base];
+					else {
+						let i = this.prerelease.length;
+						while (--i >= 0) if (typeof this.prerelease[i] === "number") {
+							this.prerelease[i]++;
+							i = -2;
+						}
+						if (i === -1) {
+							if (identifier === this.prerelease.join(".") && identifierBase === false) throw new Error("invalid increment argument: identifier already exists");
+							this.prerelease.push(base);
+						}
+					}
+					if (identifier) {
+						let prerelease = [identifier, base];
+						if (identifierBase === false) prerelease = [identifier];
+						if (isPrereleaseIdentifier(this.prerelease, identifier)) {
+							const prereleaseBase = this.prerelease[identifier.split(".").length];
+							if (isNaN(prereleaseBase)) this.prerelease = prerelease;
+						} else this.prerelease = prerelease;
+					}
+					break;
+				}
+				default: throw new Error(`invalid increment argument: ${release}`);
+			}
+			this.raw = this.format();
+			if (this.build.length) this.raw += `+${this.build.join(".")}`;
+			return this;
+		}
+	};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/parse.js
+var require_parse = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const parse = (version, options, throwErrors = false) => {
+		if (version instanceof SemVer) return version;
+		try {
+			return new SemVer(version, options);
+		} catch (er) {
+			if (!throwErrors) return null;
+			throw er;
+		}
+	};
+	module.exports = parse;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/valid.js
+var require_valid$1 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const parse = require_parse();
+	const valid = (version, options) => {
+		const v = parse(version, options);
+		return v ? v.version : null;
+	};
+	module.exports = valid;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/clean.js
+var require_clean = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const parse = require_parse();
+	const clean = (version, options) => {
+		const s = parse(version.trim().replace(/^[=v]+/, ""), options);
+		return s ? s.version : null;
+	};
+	module.exports = clean;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/inc.js
+var require_inc = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const inc = (version, release, options, identifier, identifierBase) => {
+		if (typeof options === "string") {
+			identifierBase = identifier;
+			identifier = options;
+			options = void 0;
+		}
+		try {
+			return new SemVer(version instanceof SemVer ? version.version : version, options).inc(release, identifier, identifierBase).version;
+		} catch (er) {
+			return null;
+		}
+	};
+	module.exports = inc;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/diff.js
+var require_diff = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const parse = require_parse();
+	const diff = (version1, version2) => {
+		const v1 = parse(version1, null, true);
+		const v2 = parse(version2, null, true);
+		const comparison = v1.compare(v2);
+		if (comparison === 0) return null;
+		const v1Higher = comparison > 0;
+		const highVersion = v1Higher ? v1 : v2;
+		const lowVersion = v1Higher ? v2 : v1;
+		const highHasPre = !!highVersion.prerelease.length;
+		if (!!lowVersion.prerelease.length && !highHasPre) {
+			if (!lowVersion.patch && !lowVersion.minor) return "major";
+			if (lowVersion.compareMain(highVersion) === 0) {
+				if (lowVersion.minor && !lowVersion.patch) return "minor";
+				return "patch";
+			}
+		}
+		const prefix = highHasPre ? "pre" : "";
+		if (v1.major !== v2.major) return prefix + "major";
+		if (v1.minor !== v2.minor) return prefix + "minor";
+		if (v1.patch !== v2.patch) return prefix + "patch";
+		return "prerelease";
+	};
+	module.exports = diff;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/major.js
+var require_major = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const major = (a, loose) => new SemVer(a, loose).major;
+	module.exports = major;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/minor.js
+var require_minor = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const minor = (a, loose) => new SemVer(a, loose).minor;
+	module.exports = minor;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/patch.js
+var require_patch = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const patch = (a, loose) => new SemVer(a, loose).patch;
+	module.exports = patch;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/prerelease.js
+var require_prerelease = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const parse = require_parse();
+	const prerelease = (version, options) => {
+		const parsed = parse(version, options);
+		return parsed && parsed.prerelease.length ? parsed.prerelease : null;
+	};
+	module.exports = prerelease;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare.js
+var require_compare = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const compare = (a, b, loose) => new SemVer(a, loose).compare(new SemVer(b, loose));
+	module.exports = compare;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/rcompare.js
+var require_rcompare = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const rcompare = (a, b, loose) => compare(b, a, loose);
+	module.exports = rcompare;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare-loose.js
+var require_compare_loose = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const compareLoose = (a, b) => compare(a, b, true);
+	module.exports = compareLoose;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare-build.js
+var require_compare_build = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const compareBuild = (a, b, loose) => {
+		const versionA = new SemVer(a, loose);
+		const versionB = new SemVer(b, loose);
+		return versionA.compare(versionB) || versionA.compareBuild(versionB);
+	};
+	module.exports = compareBuild;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/sort.js
+var require_sort = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compareBuild = require_compare_build();
+	const sort = (list, loose) => list.sort((a, b) => compareBuild(a, b, loose));
+	module.exports = sort;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/rsort.js
+var require_rsort = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compareBuild = require_compare_build();
+	const rsort = (list, loose) => list.sort((a, b) => compareBuild(b, a, loose));
+	module.exports = rsort;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/gt.js
+var require_gt = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const gt = (a, b, loose) => compare(a, b, loose) > 0;
+	module.exports = gt;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/lt.js
+var require_lt = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const lt = (a, b, loose) => compare(a, b, loose) < 0;
+	module.exports = lt;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/eq.js
+var require_eq = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const eq = (a, b, loose) => compare(a, b, loose) === 0;
+	module.exports = eq;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/neq.js
+var require_neq = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const neq = (a, b, loose) => compare(a, b, loose) !== 0;
+	module.exports = neq;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/gte.js
+var require_gte = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const gte = (a, b, loose) => compare(a, b, loose) >= 0;
+	module.exports = gte;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/lte.js
+var require_lte = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const compare = require_compare();
+	const lte = (a, b, loose) => compare(a, b, loose) <= 0;
+	module.exports = lte;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/cmp.js
+var require_cmp = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const eq = require_eq();
+	const neq = require_neq();
+	const gt = require_gt();
+	const gte = require_gte();
+	const lt = require_lt();
+	const lte = require_lte();
+	const cmp = (a, op, b, loose) => {
+		switch (op) {
+			case "===":
+				if (typeof a === "object") a = a.version;
+				if (typeof b === "object") b = b.version;
+				return a === b;
+			case "!==":
+				if (typeof a === "object") a = a.version;
+				if (typeof b === "object") b = b.version;
+				return a !== b;
+			case "":
+			case "=":
+			case "==": return eq(a, b, loose);
+			case "!=": return neq(a, b, loose);
+			case ">": return gt(a, b, loose);
+			case ">=": return gte(a, b, loose);
+			case "<": return lt(a, b, loose);
+			case "<=": return lte(a, b, loose);
+			default: throw new TypeError(`Invalid operator: ${op}`);
+		}
+	};
+	module.exports = cmp;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/coerce.js
+var require_coerce = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const parse = require_parse();
+	const { safeRe: re, t } = require_re();
+	const coerce = (version, options) => {
+		if (version instanceof SemVer) return version;
+		if (typeof version === "number") version = String(version);
+		if (typeof version !== "string") return null;
+		options = options || {};
+		let match = null;
+		if (!options.rtl) match = version.match(options.includePrerelease ? re[t.COERCEFULL] : re[t.COERCE]);
+		else {
+			const coerceRtlRegex = options.includePrerelease ? re[t.COERCERTLFULL] : re[t.COERCERTL];
+			let next;
+			while ((next = coerceRtlRegex.exec(version)) && (!match || match.index + match[0].length !== version.length)) {
+				if (!match || next.index + next[0].length !== match.index + match[0].length) match = next;
+				coerceRtlRegex.lastIndex = next.index + next[1].length + next[2].length;
+			}
+			coerceRtlRegex.lastIndex = -1;
+		}
+		if (match === null) return null;
+		const major = match[2];
+		const minor = match[3] || "0";
+		const patch = match[4] || "0";
+		const prerelease = options.includePrerelease && match[5] ? `-${match[5]}` : "";
+		const build = options.includePrerelease && match[6] ? `+${match[6]}` : "";
+		return parse(`${major}.${minor}.${patch}${prerelease}${build}`, options);
+	};
+	module.exports = coerce;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/truncate.js
+var require_truncate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const parse = require_parse();
+	const constants = require_constants();
+	const SemVer = require_semver$1();
+	const truncate = (version, truncation, options) => {
+		if (!constants.RELEASE_TYPES.includes(truncation)) return null;
+		const clonedVersion = cloneInputVersion(version, options);
+		return clonedVersion && doTruncation(clonedVersion, truncation);
+	};
+	const cloneInputVersion = (version, options) => {
+		const versionStringToParse = version instanceof SemVer ? version.version : version;
+		return parse(versionStringToParse, options);
+	};
+	const doTruncation = (version, truncation) => {
+		if (isPrerelease(truncation)) return version.version;
+		version.prerelease = [];
+		switch (truncation) {
+			case "major":
+				version.minor = 0;
+				version.patch = 0;
+				break;
+			case "minor": version.patch = 0;
+		}
+		return version.format();
+	};
+	const isPrerelease = (type) => {
+		return type.startsWith("pre");
+	};
+	module.exports = truncate;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/lrucache.js
+var require_lrucache = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var LRUCache = class {
+		constructor() {
+			this.max = 1e3;
+			this.map = /* @__PURE__ */ new Map();
+		}
+		get(key) {
+			const value = this.map.get(key);
+			if (value === void 0) return;
+			else {
+				this.map.delete(key);
+				this.map.set(key, value);
+				return value;
+			}
+		}
+		delete(key) {
+			return this.map.delete(key);
+		}
+		set(key, value) {
+			if (!this.delete(key) && value !== void 0) {
+				if (this.map.size >= this.max) {
+					const firstKey = this.map.keys().next().value;
+					this.delete(firstKey);
+				}
+				this.map.set(key, value);
+			}
+			return this;
+		}
+	};
+	module.exports = LRUCache;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/trim-comparator-whitespace.js
+var require_trim_comparator_whitespace = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const { MAX_LENGTH, MAX_SAFE_BUILD_LENGTH, WHITESPACE_CHARACTERS } = require_constants();
+	/**
+	* Remembers the last two rows of digits so their characters need not be reread.
+	* Positions start at -1 until a row has been found.
+	*
+	* @typedef {object} DigitRunCache
+	* @property {number} start The first character of the most recently found row.
+	* @property {number} end The position after that row's last character.
+	* @property {number} previousStart The first character of the previous row.
+	* @property {number} previousEnd The position after the previous row.
+	*/
+	const whitespace = /* @__PURE__ */ new Uint8Array(65536);
+	for (const char of WHITESPACE_CHARACTERS) whitespace[char.charCodeAt(0)] = 1;
+	/**
+	* Checks whether a character is whitespace, like a space, tab, or newline.
+	* Looking past the end of the string returns false.
+	*
+	* @param {string|undefined} char One character, or undefined past the string's end.
+	* @returns {boolean} Whether the character is whitespace.
+	* @example isWhitespace(' ') // true
+	* @example isWhitespace('1') // false
+	*/
+	const isWhitespace = (char) => char !== void 0 && whitespace[char.charCodeAt(0)] === 1;
+	/**
+	* Checks for v, =, or whitespace before the version number.
+	* These are historical version prefixes, not range operators:
+	* < and > are handled separately, as are tilde and caret ranges.
+	*
+	* @param {string|undefined} char One character to check.
+	* @returns {boolean} Whether the character can belong to a version prefix.
+	* @example isVersionPrefix('=') // true
+	* @example isVersionPrefix('>') // false
+	*/
+	const isVersionPrefix = (char) => char === "v" || char === "=" || isWhitespace(char);
+	/**
+	* Checks whether a character is one of the digits 0 through 9.
+	*
+	* @param {string|undefined} char One character to check.
+	* @returns {boolean} Whether the character is an ASCII digit.
+	* @example isDigit('7') // true
+	* @example isDigit('.') // false
+	*/
+	const isDigit = (char) => char !== void 0 && char >= "0" && char <= "9";
+	/**
+	* Checks whether a character is an English letter, uppercase or lowercase.
+	*
+	* @param {string|undefined} char One character to check.
+	* @returns {boolean} Whether the character is an ASCII letter.
+	* @example isLetter('b') // true
+	* @example isLetter('7') // false
+	*/
+	const isLetter = (char) => char !== void 0 && (char >= "a" && char <= "z" || char >= "A" && char <= "Z");
+	/**
+	* Checks for a letter, digit, or hyphen: the characters allowed inside
+	* prerelease and build names such as beta-1.
+	*
+	* @param {string|undefined} char One character to check.
+	* @returns {boolean} Whether the character can be part of an identifier.
+	* @example isIdentifierCharacter('-') // true
+	* @example isIdentifierCharacter('.') // false; dots separate identifiers
+	*/
+	const isIdentifierCharacter = (char) => isDigit(char) || isLetter(char) || char === "-";
+	/**
+	* Checks whether a version component can begin here: with a digit or
+	* a wildcard such as x, X, or *.
+	*
+	* @param {string|undefined} char One character to check.
+	* @returns {boolean} Whether a number or wildcard can start with this character.
+	* @example isVersionStart('x') // true
+	* @example isVersionStart('v') // false; v belongs to the prefix
+	*/
+	const isVersionStart = (char) => isDigit(char) || char === "x" || char === "X" || char === "*";
+	/**
+	* Finds the end of a row of digits, but returns no more than limit digits.
+	* Remembers the last two rows so looking at them again does not reread them.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position of the first character to check.
+	* @param {number} limit The most digit characters the returned match can include.
+	* @param {DigitRunCache} digitRuns Shared cache of digit-run positions, updated in place.
+	* @returns {number} The position after the matched digits, or start if none match.
+	* @example findDigitsEndIndex('123abc', 0, 10, digitRuns) // 3, pointing at a
+	* @example findDigitsEndIndex('123abc', 0, 2, digitRuns) // 2, pointing at the unread 3
+	*/
+	const findDigitsEndIndex = (range, start, limit, digitRuns) => {
+		if (!isDigit(range[start])) return start;
+		if (start >= digitRuns.start && start < digitRuns.end) return Math.min(start + limit, digitRuns.end);
+		if (start >= digitRuns.previousStart && start < digitRuns.previousEnd) return Math.min(start + limit, digitRuns.previousEnd);
+		let end = start + 1;
+		while (isDigit(range[end])) end++;
+		digitRuns.previousStart = digitRuns.start;
+		digitRuns.previousEnd = digitRuns.end;
+		digitRuns.start = start;
+		digitRuns.end = end;
+		return Math.min(start + limit, end);
+	};
+	/**
+	* Reads a number using the old regex's length and leading-zero rules.
+	* Strict mode reads just the first zero in 012; loose mode can read all three.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the number should begin.
+	* @param {boolean} loose Whether to allow leading zeros.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the matched digits, not their numeric value.
+	* @example findVersionNumberEndIndex('012', 0, false, digitRuns) // 1
+	* @example findVersionNumberEndIndex('012', 0, true, digitRuns) // 3
+	*/
+	const findVersionNumberEndIndex = (range, start, loose, digitRuns) => {
+		if (!loose && range[start] === "0") return start + 1;
+		return findDigitsEndIndex(range, start, loose ? MAX_LENGTH : MAX_LENGTH + 1, digitRuns);
+	};
+	/**
+	* Reads one piece of a prerelease name, such as beta or 1 in beta.1.
+	* Tries the letter-or-hyphen form first, then the number-only form.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the identifier should begin.
+	* @param {boolean} loose Whether numeric identifiers may have leading zeros.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the identifier, or start if none matches.
+	* @example findPrereleaseIdentifierEndIndex('beta.1', 0, false, digitRuns) // 4, at the dot
+	* @example findPrereleaseIdentifierEndIndex('001beta', 0, false, digitRuns) // 7
+	*/
+	const findPrereleaseIdentifierEndIndex = (range, start, loose, digitRuns) => {
+		const digitsEnd = findDigitsEndIndex(range, start, MAX_LENGTH, digitRuns);
+		if (isLetter(range[digitsEnd]) || range[digitsEnd] === "-") {
+			let end = digitsEnd + 1;
+			const limit = end + MAX_SAFE_BUILD_LENGTH;
+			while (end < limit && isIdentifierCharacter(range[end])) end++;
+			return end;
+		}
+		return findVersionNumberEndIndex(range, start, loose, digitRuns);
+	};
+	/**
+	* Reads a prerelease suffix such as -beta.1, one dot-separated piece at a time.
+	* Loose mode also allows the name without its opening hyphen.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the suffix should begin, including -.
+	* @param {boolean} loose Whether the opening hyphen is optional and zeros allowed.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the matched suffix, or start if absent.
+	* @example findPrereleaseEndIndex('-beta.1+sha', 0, false, digitRuns) // 7, at the plus
+	* @example findPrereleaseEndIndex('beta', 0, false, digitRuns) // 0; no opening hyphen
+	*/
+	const findPrereleaseEndIndex = (range, start, loose, digitRuns) => {
+		const hyphen = range[start] === "-";
+		if (!loose && !hyphen) return start;
+		const identifierStart = start + (hyphen ? 1 : 0);
+		let end = findPrereleaseIdentifierEndIndex(range, identifierStart, loose, digitRuns);
+		if (end === identifierStart) {
+			if (!loose || !hyphen) return start;
+			end = findPrereleaseIdentifierEndIndex(range, start, loose, digitRuns);
+		}
+		while (range[end] === ".") {
+			const next = findPrereleaseIdentifierEndIndex(range, end + 1, loose, digitRuns);
+			if (next === end + 1) break;
+			end = next;
+		}
+		return end;
+	};
+	/**
+	* Reads one build-name piece, such as sha or 123 in +sha.123.
+	* Stops at a disallowed character or the old regex's length limit.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the identifier should begin.
+	* @returns {number} The position after the identifier, or start if none matches.
+	* @example findBuildIdentifierEndIndex('sha.123', 0) // 3, at the dot
+	* @example findBuildIdentifierEndIndex('001', 0) // 3; leading zeros are allowed
+	*/
+	const findBuildIdentifierEndIndex = (range, start) => {
+		let end = start;
+		while (end - start < MAX_SAFE_BUILD_LENGTH && isIdentifierCharacter(range[end])) end++;
+		return end;
+	};
+	/**
+	* Reads optional build metadata such as +sha.123.
+	* Leaves the position unchanged if there is no plus sign followed by a name.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the opening + should be.
+	* @returns {number} The position after the matched metadata, or start if absent.
+	* @example findBuildEndIndex('+sha.123 <2', 0) // 8, at the space
+	* @example findBuildEndIndex('+', 0) // 0; a plus sign alone is not a match
+	*/
+	const findBuildEndIndex = (range, start) => {
+		if (range[start] !== "+") return start;
+		let end = findBuildIdentifierEndIndex(range, start + 1);
+		if (end === start + 1) return start;
+		while (range[end] === ".") {
+			const next = findBuildIdentifierEndIndex(range, end + 1);
+			if (next === end + 1) break;
+			end = next;
+		}
+		return end;
+	};
+	/**
+	* Reads three numbers separated by dots, then any prerelease and build suffixes.
+	* Uses loose rules, so forms such as 01.02.03beta can match here.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position of the first number, after any prefix.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the version match, or start if none matches.
+	* @example findLooseFullVersionEndIndex('1.2.3-beta+sha <2', 0, digitRuns) // 14
+	* @example findLooseFullVersionEndIndex('1.2', 0, digitRuns) // 0; needs three numbers
+	*/
+	const findLooseFullVersionEndIndex = (range, start, digitRuns) => {
+		let end = start;
+		for (let component = 0; component < 3; component++) {
+			const next = findVersionNumberEndIndex(range, end, true, digitRuns);
+			if (next === end) return start;
+			end = next;
+			if (component < 2) {
+				if (range[end] !== ".") return start;
+				end++;
+			}
+		}
+		const prereleaseEnd = findPrereleaseEndIndex(range, end, true, digitRuns);
+		return findBuildEndIndex(range, prereleaseEnd);
+	};
+	/**
+	* Reads one component of a partial or wildcard version, such as 2 or x in 2.x.
+	* Numbers use strict leading-zero rules; wildcards take up one character.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position where the component should begin.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the component, or start if none matches.
+	* @example findPartialVersionComponentEndIndex('2.x', 0, digitRuns) // 1, at the dot
+	* @example findPartialVersionComponentEndIndex('2.x', 2, digitRuns) // 3, after x
+	*/
+	const findPartialVersionComponentEndIndex = (range, start, digitRuns) => {
+		if (isDigit(range[start])) return findVersionNumberEndIndex(range, start, false, digitRuns);
+		return isVersionStart(range[start]) ? start + 1 : start;
+	};
+	/**
+	* Reads up to three components, allowing forms such as 1, 1.2, or 1.x.
+	* After the third component, also reads any strict prerelease and build suffixes.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position of a number or wildcard, after any prefix.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position after the matched version text.
+	* @example findPartialVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
+	* @example findPartialVersionEndIndex('1.', 0, digitRuns) // 1; the trailing dot is unread
+	*/
+	const findPartialVersionEndIndex = (range, start, digitRuns) => {
+		let end = findPartialVersionComponentEndIndex(range, start, digitRuns);
+		for (let component = 0; component < 2; component++) {
+			if (range[end] !== ".") return end;
+			const next = findPartialVersionComponentEndIndex(range, end + 1, digitRuns);
+			if (next === end + 1) return end;
+			end = next;
+		}
+		const prereleaseEnd = findPrereleaseEndIndex(range, end, false, digitRuns);
+		return findBuildEndIndex(range, prereleaseEnd);
+	};
+	/**
+	* Finds where a version match ends, without deciding whether the range is valid.
+	* Tries a loose full version first, then a partial or wildcard version, just
+	* like the old regex's LOOSEPLAIN and XRANGEPLAIN alternatives.
+	*
+	* @param {string} range The text to read; it is not changed.
+	* @param {number} start The position of a number or wildcard, after any prefix.
+	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+	* @returns {number} The position where scanning the next candidate can resume.
+	* @example findVersionEndIndex('1.2.3 <2', 0, digitRuns) // 5, at the space
+	* @example findVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
+	*/
+	const findVersionEndIndex = (range, start, digitRuns) => {
+		const fullVersionEnd = findLooseFullVersionEndIndex(range, start, digitRuns);
+		return fullVersionEnd !== start ? fullVersionEnd : findPartialVersionEndIndex(range, start, digitRuns);
+	};
+	/**
+	* Finds the one whitespace character the old replacement would remove.
+	* Keeps leading whitespace, skips an optional operator, and checks immediately
+	* after it. Returns -1 if there is nothing to remove.
+	*
+	* @param {string} range The text containing a candidate already found by the caller.
+	* @param {number} matchStart The candidate's position, including leading whitespace.
+	* @returns {number} The position of the removable whitespace, or -1 if absent.
+	* @example findRemovableWhitespaceIndex(' > 1', 0) // 2; keep the space at position 0
+	* @example findRemovableWhitespaceIndex('>1', 0) // -1
+	*/
+	const findRemovableWhitespaceIndex = (range, matchStart) => {
+		let position = matchStart;
+		if (isWhitespace(range[position])) position++;
+		if (range[position] === "<" || range[position] === ">") position++;
+		if (range[position] === "=") position++;
+		return isWhitespace(range[position]) ? position : -1;
+	};
+	/**
+	* Joins an operator to its version, turning > 1.2.3 into >1.2.3.
+	* Copies everything else according to the old regex's matching rules.
+	* Moves forward through prefixes and whole versions to avoid repeatedly
+	* searching the same characters on long inputs.
+	*
+	* @param {string} range The range text to process; the original string is unchanged.
+	* @returns {string} The range with matched operator whitespace removed.
+	* @example trimComparatorWhitespace('> 1.2.3 < 2') // '>1.2.3 <2'
+	* @example trimComparatorWhitespace('> invalid') // '> invalid'
+	*/
+	const trimComparatorWhitespace = (range) => {
+		let result = "";
+		let copyFrom = 0;
+		let cursor = 0;
+		const digitRuns = {
+			start: -1,
+			end: -1,
+			previousStart: -1,
+			previousEnd: -1
+		};
+		while (cursor < range.length) {
+			const matchStart = cursor;
+			if (range[cursor] === "<" || range[cursor] === ">") cursor++;
+			else if (!isVersionPrefix(range[cursor]) && !isVersionStart(range[cursor])) {
+				cursor++;
+				continue;
+			}
+			while (cursor < range.length && isVersionPrefix(range[cursor])) cursor++;
+			if (!isVersionStart(range[cursor])) continue;
+			const whitespacePosition = findRemovableWhitespaceIndex(range, matchStart);
+			if (whitespacePosition !== -1) {
+				result += range.slice(copyFrom, whitespacePosition);
+				copyFrom = whitespacePosition + 1;
+			}
+			cursor = findVersionEndIndex(range, cursor, digitRuns);
+		}
+		return result + range.slice(copyFrom);
+	};
+	module.exports = trimComparatorWhitespace;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/range.js
+var require_range = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SPACE_CHARACTERS = /\s+/g;
+	module.exports = class Range {
+		constructor(range, options) {
+			options = parseOptions(options);
+			if (range instanceof Range) {
+				if (range.loose === !!options.loose && range.includePrerelease === !!options.includePrerelease) return range;
+				else return new Range(range.raw, options);
+			}
+			if (range instanceof Comparator) {
+				this.raw = range.value;
+				this.set = [[range]];
+				this.formatted = void 0;
+				return this;
+			}
+			this.options = options;
+			this.loose = !!options.loose;
+			this.includePrerelease = !!options.includePrerelease;
+			this.raw = range.trim().replace(SPACE_CHARACTERS, " ");
+			this.set = this.raw.split("||").map((r) => this.parseRange(r.trim())).filter((c) => c.length);
+			if (!this.set.length) throw new TypeError(`Invalid SemVer Range: ${this.raw}`);
+			if (this.set.length > 1) {
+				const first = this.set[0];
+				this.set = this.set.filter((c) => !isNullSet(c[0]));
+				if (this.set.length === 0) this.set = [first];
+				else if (this.set.length > 1) {
+					for (const c of this.set) if (c.length === 1 && isAny(c[0])) {
+						this.set = [c];
+						break;
+					}
+				}
+			}
+			this.formatted = void 0;
+		}
+		get range() {
+			if (this.formatted === void 0) {
+				this.formatted = "";
+				for (let i = 0; i < this.set.length; i++) {
+					if (i > 0) this.formatted += "||";
+					const comps = this.set[i];
+					for (let k = 0; k < comps.length; k++) {
+						if (k > 0) this.formatted += " ";
+						this.formatted += comps[k].toString().trim();
+					}
+				}
+			}
+			return this.formatted;
+		}
+		format() {
+			return this.range;
+		}
+		toString() {
+			return this.range;
+		}
+		parseRange(range) {
+			range = range.replace(BUILDSTRIPRE, "");
+			const memoKey = ((this.options.includePrerelease && FLAG_INCLUDE_PRERELEASE) | (this.options.loose && FLAG_LOOSE)) + ":" + range;
+			const cached = cache.get(memoKey);
+			if (cached) return cached;
+			const loose = this.options.loose;
+			const hr = loose ? re[t.HYPHENRANGELOOSE] : re[t.HYPHENRANGE];
+			range = range.replace(hr, hyphenReplace(this.options.includePrerelease));
+			debug("hyphen replace", range);
+			range = trimComparatorWhitespace(range);
+			debug("comparator trim", range);
+			range = range.replace(re[t.TILDETRIM], tildeTrimReplace);
+			debug("tilde trim", range);
+			range = range.replace(re[t.CARETTRIM], caretTrimReplace);
+			debug("caret trim", range);
+			let rangeList = range.split(" ").map((comp) => parseComparator(comp, this.options)).join(" ").split(/\s+/).map((comp) => replaceGTE0(comp, this.options));
+			if (loose) rangeList = rangeList.filter((comp) => {
+				debug("loose invalid filter", comp, this.options);
+				return !!comp.match(re[t.COMPARATORLOOSE]);
+			});
+			debug("range list", rangeList);
+			const rangeMap = /* @__PURE__ */ new Map();
+			const comparators = rangeList.map((comp) => new Comparator(comp, this.options));
+			for (const comp of comparators) {
+				if (isNullSet(comp)) return [comp];
+				rangeMap.set(comp.value, comp);
+			}
+			if (rangeMap.size > 1 && rangeMap.has("")) rangeMap.delete("");
+			const result = [...rangeMap.values()];
+			cache.set(memoKey, result);
+			return result;
+		}
+		intersects(range, options) {
+			if (!(range instanceof Range)) throw new TypeError("a Range is required");
+			return this.set.some((thisComparators) => {
+				return isSatisfiable(thisComparators, options) && range.set.some((rangeComparators) => {
+					return isSatisfiable(rangeComparators, options) && thisComparators.every((thisComparator) => {
+						return rangeComparators.every((rangeComparator) => {
+							return thisComparator.intersects(rangeComparator, options);
+						});
+					});
+				});
+			});
+		}
+		test(version) {
+			if (!version) return false;
+			if (typeof version === "string") try {
+				version = new SemVer(version, this.options);
+			} catch (er) {
+				return false;
+			}
+			for (let i = 0; i < this.set.length; i++) if (testSet(this.set[i], version, this.options)) return true;
+			return false;
+		}
+	};
+	const cache = new (require_lrucache())();
+	const parseOptions = require_parse_options();
+	const Comparator = require_comparator();
+	const debug = require_debug();
+	const SemVer = require_semver$1();
+	const trimComparatorWhitespace = require_trim_comparator_whitespace();
+	const { safeRe: re, src, t, tildeTrimReplace, caretTrimReplace } = require_re();
+	const { FLAG_INCLUDE_PRERELEASE, FLAG_LOOSE } = require_constants();
+	const BUILDSTRIPRE = new RegExp(src[t.BUILD], "g");
+	const isNullSet = (c) => c.value === "<0.0.0-0";
+	const isAny = (c) => c.value === "";
+	const isSatisfiable = (comparators, options) => {
+		let result = true;
+		const remainingComparators = comparators.slice();
+		let testComparator = remainingComparators.pop();
+		while (result && remainingComparators.length) {
+			result = remainingComparators.every((otherComparator) => {
+				return testComparator.intersects(otherComparator, options);
+			});
+			testComparator = remainingComparators.pop();
+		}
+		return result;
+	};
+	const parseComparator = (comp, options) => {
+		comp = comp.replace(re[t.BUILD], "");
+		debug("comp", comp, options);
+		comp = replaceCarets(comp, options);
+		debug("caret", comp);
+		comp = replaceTildes(comp, options);
+		debug("tildes", comp);
+		comp = replaceXRanges(comp, options);
+		debug("xrange", comp);
+		comp = replaceStars(comp, options);
+		debug("stars", comp);
+		return comp;
+	};
+	const isX = (id) => !id || id.toLowerCase() === "x" || id === "*";
+	const invalidXRangeOrder = (M, m, p) => isX(M) && !isX(m) || isX(m) && p && !isX(p);
+	const replaceTildes = (comp, options) => {
+		return comp.trim().split(/\s+/).map((c) => replaceTilde(c, options)).join(" ");
+	};
+	const replaceTilde = (comp, options) => {
+		const r = options.loose ? re[t.TILDELOOSE] : re[t.TILDE];
+		const z = options.includePrerelease ? "-0" : "";
+		return comp.replace(r, (_, M, m, p, pr) => {
+			debug("tilde", comp, _, M, m, p, pr);
+			let ret;
+			if (isX(M)) ret = "";
+			else if (isX(m)) ret = `>=${M}.0.0${z} <${+M + 1}.0.0-0`;
+			else if (isX(p)) ret = `>=${M}.${m}.0${z} <${M}.${+m + 1}.0-0`;
+			else if (pr) {
+				debug("replaceTilde pr", pr);
+				ret = `>=${M}.${m}.${p}-${pr} <${M}.${+m + 1}.0-0`;
+			} else ret = `>=${M}.${m}.${p} <${M}.${+m + 1}.0-0`;
+			debug("tilde return", ret);
+			return ret;
+		});
+	};
+	const replaceCarets = (comp, options) => {
+		return comp.trim().split(/\s+/).map((c) => replaceCaret(c, options)).join(" ");
+	};
+	const replaceCaret = (comp, options) => {
+		debug("caret", comp, options);
+		const r = options.loose ? re[t.CARETLOOSE] : re[t.CARET];
+		const z = options.includePrerelease ? "-0" : "";
+		return comp.replace(r, (_, M, m, p, pr) => {
+			debug("caret", comp, _, M, m, p, pr);
+			let ret;
+			if (isX(M)) ret = "";
+			else if (isX(m)) ret = `>=${M}.0.0${z} <${+M + 1}.0.0-0`;
+			else if (isX(p)) {
+				if (M === "0") ret = `>=${M}.${m}.0${z} <${M}.${+m + 1}.0-0`;
+				else ret = `>=${M}.${m}.0${z} <${+M + 1}.0.0-0`;
+			} else if (pr) {
+				debug("replaceCaret pr", pr);
+				if (M === "0") {
+					if (m === "0") ret = `>=${M}.${m}.${p}-${pr} <${M}.${m}.${+p + 1}-0`;
+					else ret = `>=${M}.${m}.${p}-${pr} <${M}.${+m + 1}.0-0`;
+				} else ret = `>=${M}.${m}.${p}-${pr} <${+M + 1}.0.0-0`;
+			} else {
+				debug("no pr");
+				if (M === "0") {
+					if (m === "0") ret = `>=${M}.${m}.${p} <${M}.${m}.${+p + 1}-0`;
+					else ret = `>=${M}.${m}.${p} <${M}.${+m + 1}.0-0`;
+				} else ret = `>=${M}.${m}.${p} <${+M + 1}.0.0-0`;
+			}
+			debug("caret return", ret);
+			return ret;
+		});
+	};
+	const replaceXRanges = (comp, options) => {
+		debug("replaceXRanges", comp, options);
+		return comp.split(/\s+/).map((c) => replaceXRange(c, options)).join(" ");
+	};
+	const replaceXRange = (comp, options) => {
+		comp = comp.trim();
+		const r = options.loose ? re[t.XRANGELOOSE] : re[t.XRANGE];
+		return comp.replace(r, (ret, gtlt, M, m, p, pr) => {
+			debug("xRange", comp, ret, gtlt, M, m, p, pr);
+			if (invalidXRangeOrder(M, m, p)) return comp;
+			const xM = isX(M);
+			const xm = xM || isX(m);
+			const xp = xm || isX(p);
+			const anyX = xp;
+			if (gtlt === "=" && anyX) gtlt = "";
+			pr = options.includePrerelease ? "-0" : "";
+			if (xM) {
+				if (gtlt === ">" || gtlt === "<") ret = "<0.0.0-0";
+				else ret = "*";
+			} else if (gtlt && anyX) {
+				if (xm) m = 0;
+				p = 0;
+				if (gtlt === ">") {
+					gtlt = ">=";
+					if (xm) {
+						M = +M + 1;
+						m = 0;
+						p = 0;
+					} else {
+						m = +m + 1;
+						p = 0;
+					}
+				} else if (gtlt === "<=") {
+					gtlt = "<";
+					if (xm) M = +M + 1;
+					else m = +m + 1;
+				}
+				if (gtlt === "<") pr = "-0";
+				ret = `${gtlt + M}.${m}.${p}${pr}`;
+			} else if (xm) ret = `>=${M}.0.0${pr} <${+M + 1}.0.0-0`;
+			else if (xp) ret = `>=${M}.${m}.0${pr} <${M}.${+m + 1}.0-0`;
+			debug("xRange return", ret);
+			return ret;
+		});
+	};
+	const replaceStars = (comp, options) => {
+		debug("replaceStars", comp, options);
+		return comp.trim().replace(re[t.STAR], "");
+	};
+	const replaceGTE0 = (comp, options) => {
+		debug("replaceGTE0", comp, options);
+		return comp.trim().replace(re[options.includePrerelease ? t.GTE0PRE : t.GTE0], "");
+	};
+	const hyphenReplace = (incPr) => ($0, from, fM, fm, fp, fpr, fb, to, tM, tm, tp, tpr) => {
+		if (isX(fM)) from = "";
+		else if (isX(fm)) from = `>=${fM}.0.0${incPr ? "-0" : ""}`;
+		else if (isX(fp)) from = `>=${fM}.${fm}.0${incPr ? "-0" : ""}`;
+		else if (fpr) from = `>=${from}`;
+		else from = `>=${from}${incPr ? "-0" : ""}`;
+		if (isX(tM)) to = "";
+		else if (isX(tm)) to = `<${+tM + 1}.0.0-0`;
+		else if (isX(tp)) to = `<${tM}.${+tm + 1}.0-0`;
+		else if (tpr) to = `<=${tM}.${tm}.${tp}-${tpr}`;
+		else if (incPr) to = `<${tM}.${tm}.${+tp + 1}-0`;
+		else to = `<=${to}`;
+		return `${from} ${to}`.trim();
+	};
+	const testSet = (set, version, options) => {
+		for (let i = 0; i < set.length; i++) if (!set[i].test(version)) return false;
+		if (version.prerelease.length && !options.includePrerelease) {
+			for (let i = 0; i < set.length; i++) {
+				debug(set[i].semver);
+				if (set[i].semver === Comparator.ANY) continue;
+				if (set[i].semver.prerelease.length > 0) {
+					const allowed = set[i].semver;
+					if (allowed.major === version.major && allowed.minor === version.minor && allowed.patch === version.patch) return true;
+				}
+			}
+			return false;
+		}
+		return true;
+	};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/comparator.js
+var require_comparator = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const ANY = Symbol("SemVer ANY");
+	module.exports = class Comparator {
+		static get ANY() {
+			return ANY;
+		}
+		constructor(comp, options) {
+			options = parseOptions(options);
+			if (comp instanceof Comparator) {
+				if (comp.loose === !!options.loose) return comp;
+				else comp = comp.value;
+			}
+			comp = comp.trim().split(/\s+/).join(" ");
+			debug("comparator", comp, options);
+			this.options = options;
+			this.loose = !!options.loose;
+			this.parse(comp);
+			if (this.semver === ANY) this.value = "";
+			else this.value = this.operator + this.semver.version;
+			debug("comp", this);
+		}
+		parse(comp) {
+			const r = this.options.loose ? re[t.COMPARATORLOOSE] : re[t.COMPARATOR];
+			const m = comp.match(r);
+			if (!m) throw new TypeError(`Invalid comparator: ${comp}`);
+			this.operator = m[1] !== void 0 ? m[1] : "";
+			if (this.operator === "=") this.operator = "";
+			if (!m[2]) this.semver = ANY;
+			else this.semver = new SemVer(m[2], this.options.loose);
+		}
+		toString() {
+			return this.value;
+		}
+		test(version) {
+			debug("Comparator.test", version, this.options.loose);
+			if (this.semver === ANY || version === ANY) return true;
+			if (typeof version === "string") try {
+				version = new SemVer(version, this.options);
+			} catch (er) {
+				return false;
+			}
+			return cmp(version, this.operator, this.semver, this.options);
+		}
+		intersects(comp, options) {
+			if (!(comp instanceof Comparator)) throw new TypeError("a Comparator is required");
+			if (this.operator === "") {
+				if (this.value === "") return true;
+				return new Range(comp.value, options).test(this.value);
+			} else if (comp.operator === "") {
+				if (comp.value === "") return true;
+				return new Range(this.value, options).test(comp.semver);
+			}
+			options = parseOptions(options);
+			if (options.includePrerelease && (this.value === "<0.0.0-0" || comp.value === "<0.0.0-0")) return false;
+			if (!options.includePrerelease && (this.value.startsWith("<0.0.0") || comp.value.startsWith("<0.0.0"))) return false;
+			if (this.operator.startsWith(">") && comp.operator.startsWith(">")) return true;
+			if (this.operator.startsWith("<") && comp.operator.startsWith("<")) return true;
+			if (this.semver.version === comp.semver.version && this.operator.includes("=") && comp.operator.includes("=")) return true;
+			if (cmp(this.semver, "<", comp.semver, options) && this.operator.startsWith(">") && comp.operator.startsWith("<")) return true;
+			if (cmp(this.semver, ">", comp.semver, options) && this.operator.startsWith("<") && comp.operator.startsWith(">")) return true;
+			return false;
+		}
+	};
+	const parseOptions = require_parse_options();
+	const { safeRe: re, t } = require_re();
+	const cmp = require_cmp();
+	const debug = require_debug();
+	const SemVer = require_semver$1();
+	const Range = require_range();
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/satisfies.js
+var require_satisfies = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const Range = require_range();
+	const satisfies = (version, range, options) => {
+		try {
+			range = new Range(range, options);
+		} catch (er) {
+			return false;
+		}
+		return range.test(version);
+	};
+	module.exports = satisfies;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/to-comparators.js
+var require_to_comparators = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const Range = require_range();
+	const toComparators = (range, options) => new Range(range, options).set.map((comp) => comp.map((c) => c.value).join(" ").trim().split(" "));
+	module.exports = toComparators;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/max-satisfying.js
+var require_max_satisfying = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const Range = require_range();
+	const maxSatisfying = (versions, range, options) => {
+		let max = null;
+		let maxSV = null;
+		let rangeObj = null;
+		try {
+			rangeObj = new Range(range, options);
+		} catch (er) {
+			return null;
+		}
+		versions.forEach((v) => {
+			if (rangeObj.test(v)) {
+				if (!max || maxSV.compare(v) === -1) {
+					max = v;
+					maxSV = new SemVer(max, options);
+				}
+			}
+		});
+		return max;
+	};
+	module.exports = maxSatisfying;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/min-satisfying.js
+var require_min_satisfying = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const Range = require_range();
+	const minSatisfying = (versions, range, options) => {
+		let min = null;
+		let minSV = null;
+		let rangeObj = null;
+		try {
+			rangeObj = new Range(range, options);
+		} catch (er) {
+			return null;
+		}
+		versions.forEach((v) => {
+			if (rangeObj.test(v)) {
+				if (!min || minSV.compare(v) === 1) {
+					min = v;
+					minSV = new SemVer(min, options);
+				}
+			}
+		});
+		return min;
+	};
+	module.exports = minSatisfying;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/min-version.js
+var require_min_version = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const Range = require_range();
+	const gt = require_gt();
+	const minVersion = (range, loose) => {
+		range = new Range(range, loose);
+		let minver = new SemVer("0.0.0");
+		if (range.test(minver)) return minver;
+		minver = new SemVer("0.0.0-0");
+		if (range.test(minver)) return minver;
+		minver = null;
+		for (let i = 0; i < range.set.length; ++i) {
+			const comparators = range.set[i];
+			let setMin = null;
+			comparators.forEach((comparator) => {
+				const compver = new SemVer(comparator.semver.version);
+				switch (comparator.operator) {
+					case ">":
+						if (compver.prerelease.length === 0) compver.patch++;
+						else compver.prerelease.push(0);
+						compver.raw = compver.format();
+					case "":
+					case ">=":
+						if (!setMin || gt(compver, setMin)) setMin = compver;
+						break;
+					case "<":
+					case "<=": break;
+					/* istanbul ignore next */
+					default: throw new Error(`Unexpected operation: ${comparator.operator}`);
+				}
+			});
+			if (setMin && (!minver || gt(minver, setMin))) minver = setMin;
+		}
+		if (minver && range.test(minver)) return minver;
+		return null;
+	};
+	module.exports = minVersion;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/valid.js
+var require_valid = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const Range = require_range();
+	const validRange = (range, options) => {
+		try {
+			return new Range(range, options).range || "*";
+		} catch (er) {
+			return null;
+		}
+	};
+	module.exports = validRange;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/outside.js
+var require_outside = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const SemVer = require_semver$1();
+	const Comparator = require_comparator();
+	const { ANY } = Comparator;
+	const Range = require_range();
+	const satisfies = require_satisfies();
+	const gt = require_gt();
+	const lt = require_lt();
+	const lte = require_lte();
+	const gte = require_gte();
+	const outside = (version, range, hilo, options) => {
+		version = new SemVer(version, options);
+		range = new Range(range, options);
+		let gtfn, ltefn, ltfn, comp, ecomp;
+		switch (hilo) {
+			case ">":
+				gtfn = gt;
+				ltefn = lte;
+				ltfn = lt;
+				comp = ">";
+				ecomp = ">=";
+				break;
+			case "<":
+				gtfn = lt;
+				ltefn = gte;
+				ltfn = gt;
+				comp = "<";
+				ecomp = "<=";
+				break;
+			default: throw new TypeError("Must provide a hilo val of \"<\" or \">\"");
+		}
+		if (satisfies(version, range, options)) return false;
+		for (let i = 0; i < range.set.length; ++i) {
+			const comparators = range.set[i];
+			let high = null;
+			let low = null;
+			comparators.forEach((comparator) => {
+				if (comparator.semver === ANY) comparator = new Comparator(">=0.0.0");
+				high = high || comparator;
+				low = low || comparator;
+				if (gtfn(comparator.semver, high.semver, options)) high = comparator;
+				else if (ltfn(comparator.semver, low.semver, options)) low = comparator;
+			});
+			if (high.operator === comp || high.operator === ecomp) return false;
+			if ((!low.operator || low.operator === comp) && ltefn(version, low.semver)) return false;
+			else if (low.operator === ecomp && ltfn(version, low.semver)) return false;
+		}
+		return true;
+	};
+	module.exports = outside;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/gtr.js
+var require_gtr = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const outside = require_outside();
+	const gtr = (version, range, options) => outside(version, range, ">", options);
+	module.exports = gtr;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/ltr.js
+var require_ltr = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const outside = require_outside();
+	const ltr = (version, range, options) => outside(version, range, "<", options);
+	module.exports = ltr;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/intersects.js
+var require_intersects = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const Range = require_range();
+	const intersects = (r1, r2, options) => {
+		r1 = new Range(r1, options);
+		r2 = new Range(r2, options);
+		return r1.intersects(r2, options);
+	};
+	module.exports = intersects;
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/simplify.js
+var require_simplify = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const satisfies = require_satisfies();
+	const compare = require_compare();
+	module.exports = (versions, range, options) => {
+		const set = [];
+		let first = null;
+		let prev = null;
+		const v = versions.sort((a, b) => compare(a, b, options));
+		for (const version of v) if (satisfies(version, range, options)) {
+			prev = version;
+			if (!first) first = version;
+		} else {
+			if (prev) set.push([first, prev]);
+			prev = null;
+			first = null;
+		}
+		if (first) set.push([first, null]);
+		const ranges = [];
+		for (const [min, max] of set) if (min === max) ranges.push(min);
+		else if (!max && min === v[0]) ranges.push("*");
+		else if (!max) ranges.push(`>=${min}`);
+		else if (min === v[0]) ranges.push(`<=${max}`);
+		else ranges.push(`${min} - ${max}`);
+		const simplified = ranges.join(" || ");
+		const original = typeof range.raw === "string" ? range.raw : String(range);
+		return simplified.length < original.length ? simplified : range;
+	};
+}));
+// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/subset.js
+var require_subset = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const Range = require_range();
+	const Comparator = require_comparator();
+	const { ANY } = Comparator;
+	const satisfies = require_satisfies();
+	const compare = require_compare();
+	const subset = (sub, dom, options = {}) => {
+		if (sub === dom) return true;
+		sub = new Range(sub, options);
+		dom = new Range(dom, options);
+		let sawNonNull = false;
+		OUTER: for (const simpleSub of sub.set) {
+			for (const simpleDom of dom.set) {
+				const isSub = simpleSubset(simpleSub, simpleDom, options);
+				sawNonNull = sawNonNull || isSub !== null;
+				if (isSub) continue OUTER;
+			}
+			if (sawNonNull) return false;
+		}
+		return true;
+	};
+	const minimumVersionWithPreRelease = [new Comparator(">=0.0.0-0")];
+	const minimumVersion = [new Comparator(">=0.0.0")];
+	const simpleSubset = (sub, dom, options) => {
+		if (sub === dom) return true;
+		if (sub.length === 1 && sub[0].semver === ANY) {
+			if (dom.length === 1 && dom[0].semver === ANY) return true;
+			else if (options.includePrerelease) sub = minimumVersionWithPreRelease;
+			else sub = minimumVersion;
+		}
+		if (dom.length === 1 && dom[0].semver === ANY) {
+			if (options.includePrerelease) return true;
+			else dom = minimumVersion;
+		}
+		const eqSet = /* @__PURE__ */ new Set();
+		let gt, lt;
+		for (const c of sub) if (c.operator === ">" || c.operator === ">=") gt = higherGT(gt, c, options);
+		else if (c.operator === "<" || c.operator === "<=") lt = lowerLT(lt, c, options);
+		else eqSet.add(c.semver);
+		if (eqSet.size > 1) return null;
+		let gtltComp;
+		if (gt && lt) {
+			gtltComp = compare(gt.semver, lt.semver, options);
+			if (gtltComp > 0) return null;
+			else if (gtltComp === 0 && (gt.operator !== ">=" || lt.operator !== "<=")) return null;
+		}
+		for (const eq of eqSet) {
+			if (gt && !satisfies(eq, String(gt), options)) return null;
+			if (lt && !satisfies(eq, String(lt), options)) return null;
+			for (const c of dom) if (!satisfies(eq, String(c), options)) return false;
+			return true;
+		}
+		let higher, lower;
+		let hasDomLT, hasDomGT;
+		let needDomLTPre = lt && !options.includePrerelease && lt.semver.prerelease.length ? lt.semver : false;
+		let needDomGTPre = gt && !options.includePrerelease && gt.semver.prerelease.length ? gt.semver : false;
+		if (needDomLTPre && needDomLTPre.prerelease.length === 1 && lt.operator === "<" && needDomLTPre.prerelease[0] === 0) needDomLTPre = false;
+		for (const c of dom) {
+			hasDomGT = hasDomGT || c.operator === ">" || c.operator === ">=";
+			hasDomLT = hasDomLT || c.operator === "<" || c.operator === "<=";
+			if (gt) {
+				if (needDomGTPre) {
+					if (c.semver.prerelease && c.semver.prerelease.length && c.semver.major === needDomGTPre.major && c.semver.minor === needDomGTPre.minor && c.semver.patch === needDomGTPre.patch) needDomGTPre = false;
+				}
+				if (c.operator === ">" || c.operator === ">=") {
+					higher = higherGT(gt, c, options);
+					if (higher === c && higher !== gt) return false;
+				} else if (gt.operator === ">=" && !c.test(gt.semver)) return false;
+			}
+			if (lt) {
+				if (needDomLTPre) {
+					if (c.semver.prerelease && c.semver.prerelease.length && c.semver.major === needDomLTPre.major && c.semver.minor === needDomLTPre.minor && c.semver.patch === needDomLTPre.patch) needDomLTPre = false;
+				}
+				if (c.operator === "<" || c.operator === "<=") {
+					lower = lowerLT(lt, c, options);
+					if (lower === c && lower !== lt) return false;
+				} else if (lt.operator === "<=" && !c.test(lt.semver)) return false;
+			}
+			if (!c.operator && (lt || gt) && gtltComp !== 0) return false;
+		}
+		if (gt && hasDomLT && !lt && gtltComp !== 0) return false;
+		if (lt && hasDomGT && !gt && gtltComp !== 0) return false;
+		if (needDomGTPre || needDomLTPre) return false;
+		return true;
+	};
+	const higherGT = (a, b, options) => {
+		if (!a) return b;
+		const comp = compare(a.semver, b.semver, options);
+		return comp > 0 ? a : comp < 0 ? b : b.operator === ">" && a.operator === ">=" ? b : a;
+	};
+	const lowerLT = (a, b, options) => {
+		if (!a) return b;
+		const comp = compare(a.semver, b.semver, options);
+		return comp < 0 ? a : comp > 0 ? b : b.operator === "<" && a.operator === "<=" ? b : a;
+	};
+	module.exports = subset;
+}));
+(/* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const internalRe = require_re();
+	const constants = require_constants();
+	const SemVer = require_semver$1();
+	const identifiers = require_identifiers();
+	module.exports = {
+		parse: require_parse(),
+		valid: require_valid$1(),
+		clean: require_clean(),
+		inc: require_inc(),
+		diff: require_diff(),
+		major: require_major(),
+		minor: require_minor(),
+		patch: require_patch(),
+		prerelease: require_prerelease(),
+		compare: require_compare(),
+		rcompare: require_rcompare(),
+		compareLoose: require_compare_loose(),
+		compareBuild: require_compare_build(),
+		sort: require_sort(),
+		rsort: require_rsort(),
+		gt: require_gt(),
+		lt: require_lt(),
+		eq: require_eq(),
+		neq: require_neq(),
+		gte: require_gte(),
+		lte: require_lte(),
+		cmp: require_cmp(),
+		coerce: require_coerce(),
+		truncate: require_truncate(),
+		Comparator: require_comparator(),
+		Range: require_range(),
+		satisfies: require_satisfies(),
+		toComparators: require_to_comparators(),
+		maxSatisfying: require_max_satisfying(),
+		minSatisfying: require_min_satisfying(),
+		minVersion: require_min_version(),
+		validRange: require_valid(),
+		outside: require_outside(),
+		gtr: require_gtr(),
+		ltr: require_ltr(),
+		intersects: require_intersects(),
+		simplifyRange: require_simplify(),
+		subset: require_subset(),
+		SemVer,
+		re: internalRe.re,
+		src: internalRe.src,
+		tokens: internalRe.t,
+		SEMVER_SPEC_VERSION: constants.SEMVER_SPEC_VERSION,
+		RELEASE_TYPES: constants.RELEASE_TYPES,
+		compareIdentifiers: identifiers.compareIdentifiers,
+		rcompareIdentifiers: identifiers.rcompareIdentifiers
+	};
+})))();
+/** the per-run directory the corepack shim is installed into. deliberately
+* NOT the node bin dir: that's npm's `-g` target, and a corepack shim sitting
+* there makes a customer setup script's `npm i -g pnpm` abort with EEXIST
+* (npm refuses to clobber a binary it doesn't own). lives under the run
+* tmpdir so it's cleaned up with everything else. */
+function packageManagerBinDir(tmpdir) {
+	return join(tmpdir, "pm-bin");
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
+/**
+* Credential files a workflow step left in the workspace or the runner's temp dir, hidden from
+* the sandboxed shell the same way `homeSealCommands` hides the ones under the runner's home.
+*
+* WHY. The shell may reach github.com (git module sources need it), and the allow-list limits
+* destinations, not what is sent there: a steered shell that can read a credential file could
+* `git push` it to a repository of the attacker's, with a token of the attacker's own. The
+* shell's environment carries no token (`shellEnv`), but earlier steps leave files behind:
+* `google-github-actions/auth` writes `gha-creds-<random>.json` into the workspace and points
+* `GOOGLE_APPLICATION_CREDENTIALS` at it, `aws-actions/configure-aws-credentials` and
+* `azure/login` leave web-identity token files and config directories, `actions/setup-node`
+* writes an `.npmrc` with its token under the temp dir. Two sources are covered:
+*
+*   1. files and directories the environment points at (`CREDENTIAL_POINTER_VARS`),
+*   2. files in the workspaces that carry a credential's well-known name
+*      (`CREDENTIAL_FILE_NAMES`), looked for a few levels down, and
+*   3. the runner's own registration files (`RUNNER_REGISTRATION_FILES`: the RSA key it signs in
+*      with and the registration it holds), which sit in its install directory, found from what
+*      the sandbox can see of it (see `runnerInstallDirs`) and added to by the host.
+*
+* A file is covered with `/dev/null`, a directory with an empty read-only tmpfs, both in the
+* shell's mount namespace only: the host and the next step still see the real ones. A path
+* that exists and cannot be covered ends the launch (status 125), as for the home. The
+* pointer variables are dropped from the shell's environment too (`shellEnv`).
+*
+* A COVERED FILE CANNOT BE MOVED. Looking for a name a few levels down would let a steered
+* shell move a file deeper (or into `node_modules`) between two launches and so out of the
+* next one's sight. Three things close that: the names are looked for at any depth (only
+* `.git`, which is sealed read-only, is not entered); the credential files that exist at the
+* FIRST launch, before any command the agent ran, are recorded with their device and inode
+* and every later launch covers them again and fails when one is gone or was replaced; and
+* every directory above a covered path is bound onto itself, which makes a mount point of
+* it, so neither the covered file nor a directory holding it can be renamed or removed from
+* inside the namespace (EBUSY), the same way `sealCommands` keeps its assets in place.
+*
+* Not covered: `.git/config` and `git-credentials-*.config`, which `actions/checkout` fills
+* with the job token. The host removes the header and the include before the shell exists,
+* and wipes the runner's credential files from the temp dir.
+*/
+/**
+* Environment variables that hold the path of a credential file or directory. A host adds the
+* ones its own tools read (`SandboxHost.credentialEnv.pointers`); it cannot take one away.
+*/
+const CREDENTIAL_POINTER_VARS = [
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"GOOGLE_GHA_CREDS_PATH",
+	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+	"CLOUDSDK_CONFIG",
+	"AWS_SHARED_CREDENTIALS_FILE",
+	"AWS_CONFIG_FILE",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"AZURE_CONFIG_DIR",
+	"AZURE_FEDERATED_TOKEN_FILE",
+	"ARM_OIDC_TOKEN_FILE_PATH",
+	"KUBECONFIG",
+	"DOCKER_CONFIG",
+	"GH_CONFIG_DIR",
+	"NPM_CONFIG_USERCONFIG",
+	"NPM_CONFIG_GLOBALCONFIG",
+	"TF_CLI_CONFIG_FILE"
+];
+/** Base names of credential files, wherever in a workspace they sit. */
+const CREDENTIAL_FILE_NAMES = [
+	/^gha-creds-.+\.json$/,
+	/^application_default_credentials\.json$/,
+	/^\.git-credentials$/,
+	/^git-credentials-.+\.config$/
+];
+/** The one directory never entered: git's own store, which the sandbox makes read-only. */
+const SKIPPED_DIRS = /* @__PURE__ */ new Set([".git"]);
+/**
+* The GitHub Actions runner's registration files, by name, in its install directory: the OAuth
+* client it signs in as (`.credentials`), the RSA private key that proves it (`.credentials_rsaparams`)
+* and the agent registration (`.runner`). A step that reads them can act as the runner.
+*/
+const RUNNER_REGISTRATION_FILES = [
+	".runner",
+	".credentials",
+	".credentials_rsaparams"
+];
+const diskReaddir = (path) => readdirSync(path, { withFileTypes: true });
+/**
+* Files under `roots`, at any depth and with no symlink followed, whose name is one of
+* `CREDENTIAL_FILE_NAMES`. Only names are looked at, so a tree with a large `node_modules`
+* costs a directory listing per directory. A directory that exists but cannot be listed
+* throws: a credential file in it could not be hidden, so the shell is not started.
+*/
+function findCredentialFiles(roots, probe = {}) {
+	const readdir = probe.readdir ?? diskReaddir;
+	const found = /* @__PURE__ */ new Set();
+	const pending = [...new Set(roots.filter((r) => r && isAbsolute(r)).map(normalize$2))];
+	for (let dir = pending.pop(); dir !== void 0; dir = pending.pop()) {
+		let entries;
+		try {
+			entries = readdir(dir);
+		} catch (error) {
+			const code = error.code;
+			if (code === "ENOENT" || code === "ENOTDIR") continue;
+			throw new Error(`cannot list ${dir} to hide credential files from the shell (${error.message}); refusing to start it`);
+		}
+		for (const entry of entries) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (!SKIPPED_DIRS.has(entry.name)) pending.push(path);
+			} else if (CREDENTIAL_FILE_NAMES.some((re) => re.test(entry.name))) found.add(path);
+		}
+	}
+	return [...found];
+}
+/** The paths the environment points at: each variable's value, `KUBECONFIG` as a `:` list. */
+function pointerPaths(env, pointers) {
+	const out = /* @__PURE__ */ new Set();
+	for (const name of pointers) {
+		const value = env[name];
+		if (!value) continue;
+		for (const part of name === "KUBECONFIG" ? value.split(":") : [value]) if (isAbsolute(part) && normalize$2(part) !== "/") out.add(normalize$2(part));
+	}
+	return [...out];
+}
+/** The directories that may hold a runner's registration files, as far as the sandbox can tell. */
+function runnerInstallDirs(env, probe) {
+	const dirs = /* @__PURE__ */ new Set();
+	const add = (dir) => {
+		if (dir && isAbsolute(dir) && normalize$2(dir) !== "/") dirs.add(normalize$2(dir));
+	};
+	for (const name of [
+		"RUNNER_TEMP",
+		"RUNNER_WORKSPACE",
+		"RUNNER_TOOL_CACHE",
+		"GITHUB_WORKSPACE"
+	]) {
+		const value = env[name];
+		if (!value || !isAbsolute(value)) continue;
+		let workRoot;
+		if (basename(value) === "_temp" || basename(value) === "_tool") workRoot = dirname(value);
+		else for (let dir = normalize$2(value); dir !== dirname(dir); dir = dirname(dir)) if (basename(dir) === "_work" || basename(dir) === "work") {
+			workRoot = dir;
+			break;
+		}
+		if (workRoot) {
+			add(workRoot);
+			add(dirname(workRoot));
+		}
+	}
+	const execPath = probe.execPath ?? process.execPath;
+	const externals = execPath.indexOf("/externals/");
+	if (externals > 0) add(execPath.slice(0, externals));
+	const home = env.HOME;
+	if (home && isAbsolute(home) && normalize$2(home) !== "/") {
+		const list = (dir) => {
+			try {
+				return (probe.readdir ?? diskReaddir)(dir);
+			} catch (error) {
+				const code = error.code;
+				if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return [];
+				throw error;
+			}
+		};
+		for (const entry of list(home)) {
+			if (!entry.isDirectory()) continue;
+			if (/^(actions[-_.]?)?runner/i.test(entry.name)) add(join(home, entry.name));
+			if (entry.name === "runners") {
+				for (const version of list(join(home, entry.name))) if (version.isDirectory()) add(join(home, entry.name, version.name));
+			}
+		}
+	}
+	return [...dirs];
+}
+/** The runner's registration files that exist in `runnerInstallDirs`, never one inside a workspace. */
+function runnerRegistrationPaths(env, workspaces, probe) {
+	const spaces = workspaces.filter((ws) => ws && isAbsolute(ws)).map(normalize$2);
+	return runnerInstallDirs(env, probe).flatMap((dir) => RUNNER_REGISTRATION_FILES.map((name) => join(dir, name))).filter((path) => !spaces.some((ws) => within$1(path, ws)));
+}
+/** What `path` is, once symlinks are followed; `undefined` when it does not exist. */
+function inspect(path) {
+	try {
+		const real = realpathSync(path);
+		const stat = statSync(real);
+		return {
+			real,
+			kind: stat.isDirectory() ? "dir" : "file",
+			id: `${stat.dev}:${stat.ino}`
+		};
+	} catch (error) {
+		const code = error.code;
+		if (code === "ENOENT" || code === "ENOTDIR") return void 0;
+		throw new Error(`cannot tell what ${path} is to hide it from the shell (${error.message}); refusing to start it`);
+	}
+}
+/** The credential files and directories that existed at the first launch: real path to `dev:ino`. */
+let recorded;
+/** `CredentialCover.credentialHideCommands` over `pointers`. */
+function hideCommands(pointers, hostFiles, env, workspaces, mount, probe) {
+	const roots = [...workspaces, ...env.RUNNER_TEMP ? [env.RUNNER_TEMP] : []];
+	const spaces = workspaces.filter((ws) => ws && isAbsolute(ws)).map(normalize$2);
+	const targets = /* @__PURE__ */ new Map();
+	for (const path of [...pointerPaths(env, pointers), ...findCredentialFiles(roots, probe)]) {
+		const found = inspect(path);
+		if (!found) continue;
+		if (found.kind === "dir" && spaces.some((ws) => within$1(ws, found.real))) continue;
+		targets.set(found.real, {
+			kind: found.kind,
+			id: found.id
+		});
+	}
+	for (const path of runnerRegistrationPaths(env, workspaces, probe)) {
+		let found;
+		try {
+			found = inspect(path);
+		} catch {
+			continue;
+		}
+		if (found?.kind === "file") targets.set(found.real, {
+			kind: found.kind,
+			id: found.id
+		});
+	}
+	for (const path of hostFiles) {
+		const found = inspect(path);
+		if (found) targets.set(found.real, {
+			kind: found.kind,
+			id: found.id
+		});
+	}
+	if (recorded === void 0) recorded = new Map([...targets].map(([path, { id }]) => [path, id]));
+	else {
+		const covered = new Set([...targets.values()].map((t) => t.id));
+		for (const [path, id] of recorded) {
+			if (covered.has(id)) continue;
+			const found = inspect(path);
+			if (found?.id !== id) throw new Error(`the credential file ${path} is ${found ? "no longer the file it was" : "gone"}; refusing to start the shell with it unaccounted for`);
+			targets.set(found.real, {
+				kind: found.kind,
+				id: found.id
+			});
+		}
+	}
+	const m = shSingleQuote(mount);
+	const paths = [...targets.keys()].sort();
+	const lineage = [...new Set(paths.flatMap(ancestorsOf))].sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0)).map((dir) => {
+		const q = shSingleQuote(dir);
+		return `[ -d ${q} ] && ${m} --rbind ${q} ${q} 2>/dev/null;`;
+	});
+	const covers = paths.map((path) => {
+		const p = shSingleQuote(path);
+		const failed = shSingleQuote(`the sandbox could not hide ${path} from the shell, so the shell was not started`);
+		return `[ ! -e ${p} ] || ${targets.get(path)?.kind === "dir" ? `${m} -t tmpfs -o ro tmpfs ${p} 2>/dev/null` : `${m} --bind /dev/null ${p} 2>/dev/null`} || { echo ${failed} >&2; exit 125; };`;
+	});
+	return [...lineage, ...covers].join(" ");
+}
+/**
+* The credential cover of a sandbox whose host adds `hostPointers`: the variables its own tools
+* read a credential file's path from, which no generic list can know. They are read and hidden
+* like `CREDENTIAL_POINTER_VARS`, after them, never in place of them. The runner and `shellEnv`
+* build it from the installed host's `credentialEnv.pointers`, so a host does not call it; the
+* list is copied, so a later change to the caller's array changes nothing. `hostFiles` are
+* absolute paths of credential files that sit where no variable points and no name is found by
+* (the host's own runner or agent registration), covered on top of what is found; one that is
+* not absolute throws.
+*/
+function credentialCover(hostPointers, hostFiles = []) {
+	const pointers = [...CREDENTIAL_POINTER_VARS, ...hostPointers];
+	const files = hostFiles.map((path) => {
+		if (!isAbsolute(path) || normalize$2(path) === "/") throw new Error(`the sandbox host's credential file ${JSON.stringify(path)} is not an absolute path; refusing to start the shell`);
+		return normalize$2(path);
+	});
+	const pointerNames = new Set(pointers.map((name) => name.toUpperCase()));
+	return {
+		isCredentialPointerName: (name) => pointerNames.has(name.toUpperCase()),
+		credentialPointerPaths: (env) => pointerPaths(env, pointers),
+		credentialHideCommands: (env, workspaces, mount, probe = {}) => hideCommands(pointers, files, env, workspaces, mount, probe)
+	};
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/runner.js
+/**
+* The namespace runner: how a sandboxed command is started.
+*
+* In CI every command runs in its own PID and mount namespaces (`unshare`, or `sudo unshare`
+* with a privilege drop back to the host's user), with the host's process table out of
+* reach, container and host-daemon sockets covered, `.git`, the PATH directories and the
+* host's own code sealed read-only (`seal.ts`), the runner's home made read-only with its
+* credentials hidden, credential files covered (`workspaceCredentials.ts`), a home of its own
+* (`home.ts`) and, unless the policy is `open`, a network namespace whose one route out is
+* the egress proxy (`network.ts`). Where CI cannot give it that, the command is refused,
+* never run on the host. Outside CI the command runs as plain `bash`.
+*
+* The runner needs a host (`setSandboxHost`, `host.ts`) before it starts anything. The
+* parameters that replaced product constants are its fields: `label` (the relay's start-up
+* error), `tempDir` / `requireTempDir` (the run's temp dir, which held the product's own
+* environment variable), `dataDirs` (the product's on-disk secret store, covered with a tmpfs),
+* `sealedPaths` and `hiddenPaths` (the agent harness's files and private directories),
+* `credentialEnv` (the product's credential pointers, hidden on top of the generic ones, which
+* the runner always hides itself) and `networkOptOutHint` (how a product's users opt out of
+* the allow-list, added to the refusal).
+*/
+/**
+* Is this a CI run (GitHub Actions, Azure Pipelines, GitLab CI, or any runner that sets
+* `CI=true`)? The sandbox is enforced only there: outside CI a command runs as plain `bash`.
+*/
+function isCiRun() {
+	return process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true" || process.env.TF_BUILD?.toLowerCase() === "true" || process.env.GITLAB_CI === "true";
+}
+/**
+* Has the host asked that no command run unsandboxed (`SandboxHost.requireSandbox`)? False until
+* a host is set: nothing is started without one.
+*/
+function sandboxRequired() {
+	try {
+		return getSandboxHost().requireSandbox === true;
+	} catch {
+		return false;
+	}
+}
+/** why a command was refused where the host requires the sandbox and the runner has none. */
+const SANDBOX_REQUIRED_MESSAGE = "the sandbox is required (the host's requireSandbox) but this runner cannot give one (neither unshare nor sudo unshare works for this user, or the user is root), so the command was not run unsandboxed";
+/** variables other CI services set that `isCiRun` does not look at, named in the warning when the sandbox is off. */
+const UNRECOGNISED_CI_MARKERS = [
+	"JENKINS_URL",
+	"CODEBUILD_BUILD_ID",
+	"TEAMCITY_VERSION",
+	"BITBUCKET_BUILD_NUMBER",
+	"bamboo_buildKey",
+	"GO_PIPELINE_NAME"
+];
+/** cached result of sandbox capability check */
+let detectedSandboxMethod;
+/** detect which sandbox method is available on this system */
+function detectSandboxMethod() {
+	if (detectedSandboxMethod !== void 0) return detectedSandboxMethod;
+	if (!isCiRun() && !sandboxRequired()) {
+		detectedSandboxMethod = "none";
+		const other = UNRECOGNISED_CI_MARKERS.filter((name) => process.env[name]);
+		if (other.length > 0) log$1.warning(`sandbox disabled: this looks like a CI run (${other.join(", ")} is set) but not one the sandbox recognises (CI=true, GITHUB_ACTIONS, TF_BUILD or GITLAB_CI), so commands run unsandboxed; set CI=true to turn the sandbox on, or have the host set requireSandbox to refuse any command it cannot sandbox`);
+		else log$1.debug("sandbox disabled (not a CI run)");
+		return "none";
+	}
+	const plain = launcherPrograms(UNSHARE_PROGRAMS);
+	const privileged = launcherPrograms(SUDO_UNSHARE_PROGRAMS);
+	if (userInfo().uid === 0) {
+		detectedSandboxMethod = "none";
+		log$1.info("sandbox: not available as root (there is no unprivileged user to drop to that can still write the checkout, so the seals could be undone from inside); run the job as a non-root user");
+		return "none";
+	}
+	if (privileged) try {
+		if (spawnSync(privileged.sudo, [
+			privileged.unshare,
+			"--pid",
+			"--fork",
+			"--mount-proc",
+			privileged.setpriv,
+			...dropPrivilegesArgs(userInfo().uid, userInfo().gid),
+			"true"
+		], {
+			timeout: 5e3,
+			stdio: "ignore",
+			env: {}
+		}).status === 0) {
+			detectedSandboxMethod = "sudo-unshare";
+			log$1.debug("PID namespace isolation enabled (sudo unshare)");
+			return "sudo-unshare";
+		}
+	} catch {}
+	if (plain) try {
+		if (spawnSync(plain.unshare, [
+			"--pid",
+			"--fork",
+			"--mount-proc",
+			"true"
+		], {
+			timeout: 5e3,
+			stdio: "ignore",
+			env: { PATH: TRUSTED_PATH }
+		}).status === 0) {
+			detectedSandboxMethod = "unshare";
+			log$1.warning("sandbox: using unprivileged unshare because sudo unshare is not available; it has no privilege drop, so a command keeps CAP_SYS_ADMIN in its namespace and can undo the read-only seals. Run the job where `sudo unshare` works to have them hold");
+			return "unshare";
+		}
+	} catch {}
+	detectedSandboxMethod = "none";
+	log$1.info("PID namespace isolation not available");
+	return "none";
+}
+/**
+* What the dropped shell runs first under `sudo unshare`: it reads the command's environment from
+* its stdin and exports it. Entries are `NAME=value` each ended by a NUL, which neither a name nor
+* a value can hold, and the list ends with an empty entry, so a stream that was cut short is told
+* from a complete one and the command is not started with part of its environment. `read` leaves
+* the offset of a file just past what it took, so what follows the terminator is the command's own
+* stdin; with none (`keepStdin` false) stdin is closed over to `/dev/null` once the environment
+* is read, as it was before the environment came this way. The loop variables are unset again
+* before the command runs.
+*/
+function envReader(keepStdin) {
+	return "__sbx_env_done=; while IFS= read -r -d '' __sbx_env_entry; do [ -n \"$__sbx_env_entry\" ] || { __sbx_env_done=1; break; }; export -- \"$__sbx_env_entry\" 2>/dev/null; done; [ -n \"$__sbx_env_done\" ] || { echo \"the sandbox could not read the environment of the command, so it was not started\" >&2; exit 125; }; unset __sbx_env_entry __sbx_env_done; " + (keepStdin ? "" : "exec 0</dev/null; ");
+}
+/**
+* A file holding `data`, opened for reading from its start and already unlinked, so the data is
+* reachable only through the descriptor: no path is left for another process to open, and nothing
+* remains if the host dies. The caller closes it. It is handed to the launcher as its stdin in
+* place of the pipe node would make, which is a socket pair, and `bash` takes a socket on stdin
+* for a remote shell daemon's and then reads `~/.bashrc`, as whoever it runs as.
+*/
+function openUnlinkedFile(data) {
+	const dir = mkdtempSync(join(tmpdir(), "sbx-stdin-"));
+	try {
+		const path = join(dir, "stdin");
+		writeFileSync(path, data, {
+			flag: "wx",
+			mode: 384
+		});
+		return openSync(path, "r");
+	} finally {
+		rmSync(dir, {
+			recursive: true,
+			force: true
+		});
+	}
+}
+/** `use` with a descriptor over `data` (see {@link openUnlinkedFile}), closed after. */
+function withStdinFile(data, use) {
+	const fd = openUnlinkedFile(data);
+	try {
+		return use(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+/** names already warned about, so a variable the shell cannot carry is named once. */
+const uncarriedNames = /* @__PURE__ */ new Set();
+/**
+* The command's environment as the stream `envReader` reads. A name that is not a shell
+* identifier (`INPUT_MAX-ITERATIONS`) cannot be exported by a shell, and a value with a NUL
+* cannot be an environment value at all: both are left out, and the name (never the value) is
+* logged once.
+*/
+function environmentStream(env) {
+	const entries = [];
+	const left = [];
+	for (const [name, value] of Object.entries(env)) {
+		if (value === void 0) continue;
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.includes("\0")) {
+			if (!uncarriedNames.has(name)) {
+				uncarriedNames.add(name);
+				left.push(name);
+			}
+			continue;
+		}
+		entries.push(`${name}=${value}\0`);
+	}
+	if (left.length > 0) log$1.warning(`sandbox: not passed to the sandboxed command, because a shell cannot export a variable of that name or value: ${left.join(", ")}`);
+	return Buffer.from(`${entries.join("")}\0`, "utf8");
+}
+/** the programs each sandbox method is made of. */
+const UNSHARE_PROGRAMS = [
+	"unshare",
+	"bash",
+	"mount",
+	"umount",
+	"stat"
+];
+const SUDO_UNSHARE_PROGRAMS = [
+	"sudo",
+	"env",
+	"unshare",
+	"bash",
+	"setpriv",
+	"timeout",
+	"mount",
+	"umount",
+	"stat"
+];
+/**
+* The absolute paths of `names`, each from a root-controlled directory, or undefined when
+* one is missing (named in the log once). Resolved once per process.
+*/
+function launcherPrograms(names) {
+	const found = {};
+	const missing = [];
+	for (const name of names) {
+		const path = trustedBinary(name);
+		if (path) found[name] = path;
+		else missing.push(name);
+	}
+	if (missing.length > 0) {
+		log$1.debug(`sandbox method unavailable: ${missing.join(", ")} not found in a root-owned directory (${TRUSTED_PATH})`);
+		return;
+	}
+	return found;
+}
+function procCleanup(bins) {
+	return `for _ in 1 2 3 4 5 6 7 8; do ${shSingleQuote(bins.umount)} -R /proc 2>/dev/null || break; done; ${shSingleQuote(bins.mount)} -t proc proc /proc 2>/dev/null;`;
+}
+const CONTAINER_SOCKETS = [
+	"/var/run/docker.sock",
+	"/run/docker.sock",
+	"/var/run/podman/podman.sock",
+	"/run/podman/podman.sock",
+	"/run/containerd/containerd.sock",
+	"/var/run/crio/crio.sock"
+];
+/**
+* Hide every egress proxy's socket from a sandboxed command except its own. A unix socket
+* crosses network namespaces and all of the run's proxies listen in one directory, as the
+* user the commands run as, so a command with a narrow allow-list could otherwise connect
+* to the socket of a proxy with a wider one. Inside the command's mount namespace this
+* binds `socketPath` (the one proxy it was given, if any) onto the mountpoint the relay
+* connects to, then covers the whole directory with an empty tmpfs. The bind comes
+* first, while the socket is still visible, and survives the cover. A proxy started later is in a
+* directory the command no longer sees. The launch fails (status 125, as a seal that did not
+* take does) when a check or either mount could not be made.
+*/
+function proxySocketCover(bins, socketPath) {
+	const dir = shSingleQuote(egressSocketDir());
+	const cover = `${shSingleQuote(bins.mount)} -t tmpfs tmpfs ${dir} || exit 125;`;
+	if (socketPath === void 0) return cover;
+	return `${egressBindScript(bins, egressBoundSocketPath(), egressBoundIdentity(), socketPath)}${cover}`;
+}
+/**
+* The root-side steps that bind `socketPath` onto `bound`.
+*
+* Both paths sit where the sandboxed command's own user can write, and no directory is out
+* of that user's reach: the command runs as the host's uid under both launch methods, so
+* a file cannot be made safe by where it is, only by being checked as the very file the
+* host made. Any process of that user outside this namespace (one an earlier command or
+* step left behind) can swap either path at any moment, so nothing is trusted by name:
+*
+*  - The mountpoint is looked up exactly once. It is opened read-only (`<` never creates or
+*    truncates, so a link swapped in before the open cannot make root create or change a
+*    file; a FIFO swapped in can only stall this one command until its step times out, which
+*    its own user could do anyway), and the handle is then checked: it is a regular file,
+*    the path is not a link and still names it, and it is `mountpointId`, the file the run
+*    made. A path swapped before the open, or one swapped for any other file at all (even a
+*    regular one the swapper owns), leaves the handle on a file that is not the run's, and
+*    the launch fails. The bind is made onto the handle (`-c`: mount must not resolve it
+*    back to a path), so a swap after the open moves nothing.
+*  - The socket is a source that `mount` can only resolve by name, so it is checked on both
+*    sides of the mount: it is not a link and is the file the host recorded for it (see
+*    `recordEgressSocket`) before, and what the mountpoint serves afterwards is that same
+*    file. A swap that lands in between binds the wrong socket, and the second check fails
+*    the launch rather than leaving it there.
+*
+* "The file the run made" is `device:inode` (`stat -c %d:%i`) and the type the host saw (a
+* socket for a proxy; a regular file for the capability probe's stand-in). A freed inode
+* number can be handed to the next file made, so the host keeps each recorded inode from
+* being freed for the run: it holds the mountpoint open, and a proxy's listening socket pins
+* its own, so a path unlinked and made again is a new inode, never the recorded one. (Neither
+* file sits where the host's user cannot change it; the open files are what protect them.)
+* Where `stat` cannot print it, nothing matches and the launch fails.
+*/
+function egressBindScript(bins, boundPath, mountpointId, socketPath) {
+	const recorded = egressSocketIdentity(socketPath);
+	if (!mountpointId || recorded === void 0) throw new Error("the shell's network proxy socket was not made by this run; refusing to bind it");
+	const socketId = recorded.identity;
+	const typeTest = recorded.socket ? "-S" : "-f";
+	const mount = shSingleQuote(bins.mount);
+	const idOf = (path, follow) => `"$(${shSingleQuote(bins.stat)} ${follow ? "-L " : ""}-c %d:%i ${path})"`;
+	const bound = shSingleQuote(boundPath);
+	const socket = shSingleQuote(socketPath);
+	return [
+		`[ -f ${bound} ] && [ ! -L ${bound} ] || exit 125;`,
+		`exec 9<${bound} || exit 125;`,
+		`[ ! -L ${bound} ] && [ ${bound} -ef /dev/fd/9 ] && [ -f /dev/fd/9 ] || exit 125;`,
+		`[ ${idOf("/dev/fd/9", true)} = ${shSingleQuote(mountpointId)} ] || exit 125;`,
+		`[ ! -L ${socket} ] && [ ${typeTest} ${socket} ] && [ ${idOf(socket, false)} = ${shSingleQuote(socketId)} ] || exit 125;`,
+		`${mount} -c --bind ${socket} /dev/fd/9 || exit 125;`,
+		`[ ${idOf(bound, true)} = ${shSingleQuote(socketId)} ] || exit 125;`,
+		"exec 9<&-; "
+	].join(" ");
+}
+function socketCleanup(bins) {
+	const mount = shSingleQuote(bins.mount);
+	return [...CONTAINER_SOCKETS.map((path) => `${mount} --bind /dev/null ${path} 2>/dev/null;`), hostDaemonSocketCleanup(mount)].join(" ");
+}
+const HOST_DAEMON_SOCKET_DIRS = [
+	"/run/systemd",
+	"/run/dbus",
+	"/run/nscd",
+	"/var/run/nscd",
+	"/run/user"
+];
+function hostDaemonSocketCleanup(mount) {
+	return `shopt -s nullglob globstar; for s in ${HOST_DAEMON_SOCKET_DIRS.map((dir) => `${dir}/**`).join(" ")}; do [ -S "$s" ] && ${mount} --bind /dev/null "$s" 2>/dev/null; done; shopt -u nullglob globstar;`;
+}
+function buildFsMounts(repoDir, bins) {
+	const mount = shSingleQuote(bins.mount);
+	const host = getSandboxHost();
+	const tempDir = host.tempDir();
+	const workspaces = [repoDir, ...tempDir ? [tempDir] : []];
+	const hostSealed = tempDir ? [...host.sealedPaths?.(tempDir) ?? []] : [];
+	const sealed = [
+		`${repoDir}/.git`,
+		...hostGitPaths(),
+		...tempDir ? [
+			packageManagerBinDir(tempDir),
+			...hostSealed,
+			...tempDirPathEntries(process.env.PATH, tempDir)
+		] : [],
+		...writablePathDirs(process.env.PATH, workspaces),
+		...toolInstallDirs({
+			PIPX_HOME: process.env.PIPX_HOME,
+			PIPX_BIN_DIR: process.env.PIPX_BIN_DIR
+		}, workspaces),
+		...actionRootDirs(process.env.GITHUB_ACTION_PATH, process.argv[1], workspaces)
+	];
+	return [
+		...(host.dataDirs ?? []).flatMap((dir) => {
+			const q = shSingleQuote(dir);
+			return [`mkdir -p ${q} 2>/dev/null;`, `${mount} -t tmpfs tmpfs ${q} 2>/dev/null;`];
+		}),
+		`[ -n "$RUNNER_TEMP" ] && [ -d "$RUNNER_TEMP/_runner_file_commands" ] && ${mount} -t tmpfs tmpfs "$RUNNER_TEMP/_runner_file_commands" 2>/dev/null;`,
+		sealCommands(sealed, bins.mount),
+		tempDir ? hideCommands$1(host.hiddenPaths?.(tempDir) ?? [], bins.mount) : "",
+		homeSealCommands(process.env.HOME, workspaces, bins.mount, host.homeCredentialPaths),
+		credentialCover(hostCredentialEnv().pointers, host.runnerCredentialFiles).credentialHideCommands(process.env, workspaces, bins.mount)
+	].filter(Boolean).join(" ");
+}
+/**
+* Every repository from `start` up to the file system root, nearest first, found WITHOUT
+* running git: a `.git` directory is itself the git directory; a `.git` file (a worktree, a
+* submodule) names it on a `gitdir:` line, relative to the file, and that directory's
+* `commondir` file, if any, names the repository it shares its config and hooks with.
+* A `.git` that exists but cannot be followed throws: sealing nothing there would leave its
+* config and hooks writable from the shell.
+*/
+function findRepositories(start) {
+	const found = [];
+	let dir = resolve(start);
+	for (;;) {
+		const dotGit = join(dir, ".git");
+		const stat = statOrUndefined(dotGit);
+		if (stat?.isDirectory()) found.push({
+			top: dir,
+			gitPaths: [dotGit]
+		});
+		else if (stat) {
+			const gitDir = readGitFile(dotGit);
+			const gitPaths = [dotGit, gitDir];
+			const common = readOptionalFile(join(gitDir, "commondir"))?.trim();
+			if (common) gitPaths.push(resolve(gitDir, common));
+			found.push({
+				top: dir,
+				gitPaths
+			});
+		}
+		const parent = dirname(dir);
+		if (parent === dir) return found;
+		dir = parent;
+	}
+}
+function statOrUndefined(path) {
+	try {
+		return statSync(path);
+	} catch (error) {
+		const code = error.code;
+		if (code === "ENOENT" || code === "ENOTDIR") return void 0;
+		throw new Error(`cannot tell whether ${path} is a git directory (${errorMessage(error)}); refusing to start the shell with it unsealed`);
+	}
+}
+function readOptionalFile(path) {
+	try {
+		return readFileSync(path, "utf-8");
+	} catch {
+		return;
+	}
+}
+/** the directory a `.git` file points at; throws when it names none that exists. */
+function readGitFile(dotGit) {
+	const target = (readOptionalFile(dotGit)?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("gitdir:")))?.slice(7).trim();
+	if (!target) throw new Error(`${dotGit} is not a git directory or a gitdir file; refusing to start the shell with it unsealed`);
+	const gitDir = resolve(dirname(dotGit), target);
+	if (!statOrUndefined(gitDir)?.isDirectory()) throw new Error(`${dotGit} points at ${gitDir}, which is not a directory; refusing to start the shell with it unsealed`);
+	return gitDir;
+}
+/**
+* The git directories of the repository the HOST works in: where its `git` (run outside
+* the sandbox, reading that repository's own config) finds `.git/config` and the hooks.
+* `repoDir` is `$GITHUB_WORKSPACE`, which is that repository only when it is checked out
+* at the workspace root; with `actions/checkout` `path:` plus a working directory below it
+* the repository sits below it and `${repoDir}/.git` does not exist, so nothing would be
+* sealed. Found by walking up from the directory the host runs in (no program runs for
+* that, so it works with no root-owned git), plus whatever git itself reports when a
+* root-owned git exists. Throws when a `.git` is found that cannot be followed. Empty when
+* that directory is not in a git repository.
+*/
+let _hostGitPaths;
+function hostGitPaths() {
+	if (_hostGitPaths) return _hostGitPaths;
+	const cwd = process.cwd();
+	const paths = findRepositories(cwd).flatMap((repository) => repository.gitPaths);
+	const git = trustedBinary("git");
+	if (git) try {
+		const out = spawnSync(git, [
+			"rev-parse",
+			"--absolute-git-dir",
+			"--git-common-dir",
+			"--show-toplevel"
+		], {
+			cwd,
+			env: {
+				...process.env,
+				...isolatedGitEnv()
+			},
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			],
+			encoding: "utf-8"
+		});
+		if (out?.status === 0 && typeof out.stdout === "string") {
+			const [gitDir, commonDir, top] = out.stdout.split("\n").filter(Boolean);
+			for (const path of [
+				gitDir && resolve(cwd, gitDir),
+				commonDir && resolve(cwd, commonDir),
+				top && join(resolve(cwd, top), ".git")
+			]) if (path) paths.push(path);
+		}
+	} catch {}
+	const unique = [...new Set(paths)];
+	if (unique.length > 0) _hostGitPaths = unique;
+	return unique;
+}
+/** locate the repo root once, at the host's first sandboxed command. process.cwd() is
+* unreliable because the host may `process.chdir` into a monorepo subdirectory, and a
+* command's working directory moves the spawn's cwd. we need the actual git working
+* tree root for the .git/* binds. memoized for the lifetime of the host process. Outside GHA it is asked of the root-owned git,
+* else found by walking up for a `.git`; when neither finds one it throws, as a
+* guess at the root would leave the real one unsealed. */
+let _repoRoot;
+function resolveRepoRoot() {
+	if (_repoRoot) return _repoRoot;
+	const fromEnv = process.env.GITHUB_WORKSPACE;
+	if (fromEnv) {
+		_repoRoot = fromEnv;
+		return _repoRoot;
+	}
+	const cwd = process.cwd();
+	const git = trustedBinary("git");
+	let root;
+	if (git) try {
+		root = spawnSync(git, ["rev-parse", "--show-toplevel"], {
+			cwd,
+			env: {
+				...process.env,
+				...isolatedGitEnv()
+			},
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			],
+			encoding: "utf-8"
+		}).stdout?.trim();
+	} catch {}
+	root ||= findRepositories(cwd)[0]?.top;
+	if (!root) throw new Error(`cannot find the git repository root from ${cwd}: no root-owned git answered and no .git was found above it`);
+	_repoRoot = root;
+	return _repoRoot;
+}
+/**
+* `setpriv` arguments that turn root inside the namespace into `uid:gid` for good.
+*
+* `--no-new-privs` is the part that matters: with the flag set no exec can gain
+* privileges, so the setuid `sudo` (and `su`, `mount`, `umount`) the runner user
+* normally uses to become root again does nothing, and the mounts above cannot be
+* undone from inside. `--clear-groups` drops the supplementary groups, so the
+* `docker` group's socket is no way out either. `su -p` did neither: the runner
+* user kept passwordless sudo, and every protection here was one `sudo umount` away.
+*/
+function dropPrivilegesArgs(uid, gid) {
+	if (uid === 0) throw new Error("the sandbox cannot drop privileges to root: refusing to run as root");
+	return [
+		`--reuid=${uid}`,
+		`--regid=${gid}`,
+		"--clear-groups",
+		"--no-new-privs",
+		"--"
+	];
+}
+/** the loopback of an offline namespace, which local sockets (a provider's plugin protocol) need. */
+const LOOPBACK_UP = "ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null;";
+/**
+* The argv that runs `params.command` in the sandbox. With `socketPath` the
+* shell also gets its own network namespace (`--net`: no interface but a
+* loopback) and a relay to the egress proxy listening on that unix socket, and
+* its env points the tools at the relay. Without it the shell keeps the host's
+* network (an `open` policy).
+*/
+function sandboxInvocation(method, params) {
+	const net = params.socketPath !== void 0;
+	const offline = !net && params.offline === true;
+	const withHome = {
+		...params.env,
+		...params.privateHome === void 0 ? shellHomeEnv() : privateHomeEnv(params.privateHome)
+	};
+	const env = net ? {
+		...withHome,
+		...shellProxyEnv()
+	} : withHome;
+	const netFlag = net || offline ? ["--net"] : [];
+	const bins = launcherPrograms(method === "unshare" ? UNSHARE_PROGRAMS : SUDO_UNSHARE_PROGRAMS);
+	if (!bins) throw new Error(`the sandbox's programs are not all installed in a root-owned directory (${TRUSTED_PATH})`);
+	const root = bins;
+	const fsMounts = params.repoDir === void 0 ? "" : buildFsMounts(params.repoDir, root);
+	const rootPath = `export PATH=${shSingleQuote(TRUSTED_PATH)};`;
+	const reenter = params.repoDir === void 0 || params.cwd === void 0 ? "" : reenterCommand(resolve(params.cwd));
+	const proxyCover = net || offline ? proxySocketCover(root, params.socketPath) : "";
+	const relaySocket = net ? egressBoundSocketPath() : "";
+	const homeMount = params.privateHome === void 0 ? "" : privateHomeCommands(params.privateHome, root.mount, userInfo());
+	const homeInit = params.privateHome === void 0 ? "" : `mkdir -p -m 0700 ${privateHomeDirs(params.privateHome).map(shSingleQuote).join(" ")}; `;
+	const setup = `${rootPath} ${procCleanup(root)} ${socketCleanup(root)} ${fsMounts} ${homeMount} ${proxyCover} ${reenter}`;
+	const pathRestore = "export PATH=\"${SANDBOX_PATH:-$PATH}\"; ";
+	const sandboxPath = env.PATH ?? "";
+	const { PATH: _commandPath, ...envWithoutPath } = env;
+	const label = getSandboxHost().label;
+	if (method === "unshare") {
+		const netup = net ? `${netnsStartupScript({
+			socketPath: relaySocket,
+			nodePath: process.execPath,
+			label
+		})} ` : offline ? `${LOOPBACK_UP} ` : "";
+		return {
+			cmd: root.unshare,
+			args: [
+				"--pid",
+				"--fork",
+				"--mount-proc",
+				...netFlag,
+				root.bash,
+				"-c",
+				`${setup} ${netup}${pathRestore}${homeInit}${params.command}`
+			],
+			env: {
+				...envWithoutPath,
+				PATH: TRUSTED_PATH,
+				SANDBOX_PATH: sandboxPath
+			}
+		};
+	}
+	const { uid, gid } = userInfo();
+	const dropArgs = dropPrivilegesArgs(uid, gid);
+	const userCommand = params.timeoutMs && params.timeoutMs > 0 ? `${shSingleQuote(root.timeout)} --kill-after=5 --signal=TERM ${Math.ceil(params.timeoutMs / 1e3)}s ${shSingleQuote(root.bash)} -c ${shSingleQuote(params.command)}` : params.command;
+	const netup = net ? `${netnsStartupScript({
+		socketPath: relaySocket,
+		nodePath: process.execPath,
+		dropArgs,
+		label
+	})} ` : offline ? `${LOOPBACK_UP} ` : "";
+	return {
+		cmd: root.sudo,
+		args: [
+			root.env,
+			`PATH=${TRUSTED_PATH}`,
+			`SANDBOX_PATH=${sandboxPath}`,
+			root.unshare,
+			"--pid",
+			"--fork",
+			"--mount-proc",
+			...netFlag,
+			root.bash,
+			"-c",
+			`${setup} ${netup}exec ${shSingleQuote(root.setpriv)} ${dropArgs.join(" ")} ${shSingleQuote(root.bash)} -c ${shSingleQuote(envReader(params.keepStdin === true) + pathRestore + homeInit + userCommand)}`
+		],
+		env: {},
+		stdin: environmentStream(envWithoutPath)
+	};
+}
+/** is the shell sandboxed (CI) with its network restricted to the allow-list? */
+function shellNetworkRestricted(method) {
+	return method !== "none" && shellNetworkPolicy().mode === "allowlist";
+}
+/** cached: can this runner give the shell its own network namespace and relay? */
+let netnsAvailable;
+/**
+* Probe the real invocation (namespace, loopback, relay start-up, privilege
+* drop) around `true`. One probe per process; any failure, a missing `ip` or
+* `setpriv` included, means "no", and the shell then refuses to run.
+*/
+function canIsolateNetwork(method) {
+	if (netnsAvailable !== void 0) return netnsAvailable;
+	const stand = join(egressSocketDir(), "probe.sock");
+	writeFileSync(stand, "");
+	recordEgressSocket(stand);
+	const probe = sandboxInvocation(method, {
+		command: "true",
+		env: { PATH: process.env.PATH },
+		socketPath: stand
+	});
+	try {
+		netnsAvailable = (probe.stdin ? withStdinFile(probe.stdin, (fd) => spawnSync(probe.cmd, probe.args, {
+			timeout: 15e3,
+			stdio: [
+				fd,
+				"ignore",
+				"ignore"
+			],
+			env: probe.env
+		})) : spawnSync(probe.cmd, probe.args, {
+			timeout: 15e3,
+			stdio: "ignore",
+			env: probe.env
+		})).status === 0;
+	} catch {
+		netnsAvailable = false;
+	}
+	rmSync(stand, { force: true });
+	log$1.debug(`shell network namespace ${netnsAvailable ? "available" : "unavailable"}`);
+	return netnsAvailable;
+}
+/**
+* Get the shell's network ready before a spawn: start the egress proxy, or
+* refuse. Outside CI there is no sandbox (see `detectSandboxMethod`), so nothing
+* here applies. In CI a runner that cannot give the shell its own network
+* namespace fails CLOSED, as the missing PID namespace does, unless the policy is
+* `open` (see `configureShellNetwork`).
+*/
+function prepareShellNetwork(offline = false, egressHosts) {
+	const method = detectSandboxMethod();
+	if (method === "none") return void 0;
+	if (offline) {
+		if (!canIsolateNetwork(method)) throw new Error("the sandboxed command was not started: this runner cannot give it its own network namespace (it needs `unshare --net`, `ip` and `setpriv`), so it cannot be run without a network.");
+		return;
+	}
+	if (!shellNetworkRestricted(method)) {
+		announceOpenShellNetwork();
+		return;
+	}
+	if (!canIsolateNetwork(method)) {
+		const hint = getSandboxHost().networkOptOutHint;
+		const message = "the sandboxed shell was not started: this runner cannot give it its own network namespace (it needs `unshare --net`, `ip` and `setpriv`), so its network access cannot be limited to an allow-list." + (hint ? ` ${hint}` : "");
+		throw new Error(message);
+	}
+	if (egressHosts !== void 0) return egressSocketPath(egressHosts) === void 0 ? ensureScopedEgressProxy(egressHosts) : void 0;
+	return egressSocketPath() === void 0 ? ensureEgressProxy() : void 0;
+}
+function spawnShell(params) {
+	const spawnOpts = {
+		env: params.env,
+		cwd: params.cwd,
+		stdio: params.stdio,
+		detached: true
+	};
+	const sandboxMethod = detectSandboxMethod();
+	const ci = isCiRun();
+	if (sandboxMethod === "none" && sandboxRequired()) throw new Error(SANDBOX_REQUIRED_MESSAGE);
+	if (ci && sandboxMethod === "none") throw new Error("pid namespace isolation is required in CI but unavailable (both unshare and sudo unshare failed)");
+	if (sandboxMethod === "none") return spawn("bash", ["-c", params.command], spawnOpts);
+	const repoRoot = resolveRepoRoot();
+	let socketPath;
+	if (!params.offline && shellNetworkRestricted(sandboxMethod)) {
+		socketPath = egressSocketPath(params.egressHosts);
+		if (!socketPath) throw new Error("the shell's network proxy is not running; refusing to start it unrestricted");
+	}
+	const invocation = sandboxInvocation(sandboxMethod, {
+		command: params.command,
+		env: params.env,
+		repoDir: repoRoot,
+		cwd: params.cwd,
+		timeoutMs: params.timeoutMs,
+		socketPath,
+		offline: params.offline,
+		privateHome: params.privateHome,
+		keepStdin: params.input !== void 0
+	});
+	const launch = (stdio) => spawn(invocation.cmd, invocation.args, {
+		...spawnOpts,
+		stdio,
+		env: invocation.env
+	});
+	const { stdin } = invocation;
+	const child = stdin ? withStdinFile(params.input ? Buffer.concat([stdin, params.input]) : stdin, (fd) => launch([fd, ...Array.isArray(params.stdio) ? params.stdio.slice(1) : [params.stdio, params.stdio]])) : launch(params.stdio);
+	trackSandboxChild(child, sandboxMethod);
+	return child;
+}
+/**
+* The process groups of sandboxed children this process started and that have not exited. `sudo
+* kill` runs as root, so it is only ever pointed at one of these: a pid from anywhere else (0, 1,
+* a number that has been reused since) is not the sandbox's to signal.
+*/
+const sandboxGroups = /* @__PURE__ */ new Set();
+/**
+* Register a sandboxed child with the host's own teardown (`SIGINT`/`SIGTERM`, a crash, a normal
+* exit), which stops tracked children, and remember its group for `sudoKillGroup`. Under `sudo
+* unshare` the group is root-owned and the host cannot signal it, so the signal goes through sudo.
+*/
+function trackSandboxChild(child, method) {
+	const pid = child.pid;
+	if (!pid) return;
+	sandboxGroups.add(pid);
+	trackChild({
+		child,
+		killGroup: true,
+		...method === "sudo-unshare" ? { signalGroup: (signal) => sudoKillGroup(pid, signal) } : {}
+	});
+	child.once("exit", () => {
+		sandboxGroups.delete(pid);
+		untrackChild(child);
+	});
+}
+/** signal a process group through `sudo`. Background procs spawned under
+* sudo-unshare belong to a root-owned group, so the unprivileged Node parent's
+* process.kill(-pid) gets EPERM; `sudo kill` (already proven available by the
+* sudo-unshare probe) reaches it. A negative pid targets the whole group,
+* matching process.kill(-pid) semantics. Best-effort — swallows failures. */
+function sudoKillGroup(pid, signal) {
+	if (!Number.isSafeInteger(pid) || pid < 2 || !sandboxGroups.has(pid)) return;
+	const flag = signal === "SIGKILL" ? "-KILL" : "-TERM";
+	const sudo = trustedBinary("sudo");
+	if (!sudo) return;
+	try {
+		spawnSync(sudo, [
+			"kill",
+			flag,
+			`-${pid}`
+		], {
+			timeout: 5e3,
+			stdio: "ignore",
+			env: { PATH: TRUSTED_PATH }
+		});
+	} catch {}
+}
+/** SIGTERM a process group, give it 200ms to exit cleanly, then SIGKILL it.
+* `signal` delivers one signal to the group; a throw from it propagates. */
+async function termThenKill(signal) {
+	signal("SIGTERM");
+	await setTimeout$1(200);
+	signal("SIGKILL");
+}
+/** kill process and its entire process group */
+async function killProcessGroup(proc) {
+	const pid = proc.pid;
+	if (!pid) return;
+	try {
+		await termThenKill((sig) => process.kill(-pid, sig));
+	} catch {
+		try {
+			proc.kill("SIGKILL");
+		} catch {}
+	}
+}
+/** A string accumulator bounded to ~`limit` chars, keeping the TAIL. The trim is
+* amortized (the buffer is allowed to reach 2× before slicing back) so steady-state
+* appends stay O(1). `droppedChars()` reports how much of the head was discarded. */
+function createCappedBuffer(limit) {
+	let buf = "";
+	let dropped = 0;
+	const slack = limit * 2;
+	const trim = () => {
+		if (buf.length > limit) {
+			const cut = buf.length - limit;
+			buf = buf.slice(cut);
+			dropped += cut;
+		}
+	};
+	return {
+		push(chunk) {
+			buf += chunk;
+			if (buf.length > slack) trim();
+		},
+		value() {
+			trim();
+			return buf;
+		},
+		droppedChars() {
+			trim();
+			return dropped;
+		}
+	};
+}
+/**
+* run one foreground command in the shell's sandbox and collect its
+* bounded output. every caller (a shell tool, lifecycle hooks) gets the same
+* namespace, mounts and timeout enforcement. `exitCode` is 124 on
+* a timeout, 128+signo when a signal ended it (the shell's own convention), and
+* -1 only when the process never started — `spawnError` then says why. throws
+* when CI offers no PID-namespace isolation (see `spawnShell`), or no network
+* namespace to hold the shell to the allow-list (see `prepareShellNetwork`).
+*/
+async function runSandboxed(params) {
+	const offline = params.network === "none";
+	const networkReady = prepareShellNetwork(offline, params.egressHosts);
+	if (networkReady) await networkReady;
+	const proc = spawnShell({
+		command: params.command,
+		env: params.env,
+		cwd: params.cwd,
+		stdio: [
+			params.input === void 0 ? "ignore" : "pipe",
+			"pipe",
+			"pipe"
+		],
+		...params.input === void 0 ? {} : { input: params.input },
+		timeoutMs: params.timeout,
+		offline,
+		...params.egressHosts === void 0 ? {} : { egressHosts: params.egressHosts },
+		...params.privateHome === void 0 ? {} : { privateHome: params.privateHome }
+	});
+	if (params.input !== void 0) {
+		proc.stdin?.on("error", () => {});
+		proc.stdin?.end(params.input);
+	}
+	const limit = params.captureLimit ?? 5e6;
+	const stdoutBuf = createCappedBuffer(limit);
+	const stderrBuf = createCappedBuffer(limit);
+	let timedOut = false, exited = false;
+	proc.stdout?.on("data", (chunk) => {
+		const text = chunk.toString();
+		stdoutBuf.push(text);
+		params.onStdout?.(text);
+	});
+	proc.stderr?.on("data", (chunk) => {
+		const text = chunk.toString();
+		stderrBuf.push(text);
+		params.onStderr?.(text);
+	});
+	const timeoutId = setTimeout(() => {
+		if (exited) return;
+		timedOut = true;
+		killProcessGroup(proc).catch((err) => {
+			log$1.warning(`shell timeout: failed to kill process group: ${errorMessage(err)}`);
+		});
+	}, params.timeout);
+	const ended = await new Promise((resolve) => {
+		const done = (r) => {
+			exited = true;
+			clearTimeout(timeoutId);
+			resolve(r);
+		};
+		proc.on("exit", (code, signal) => done({
+			code,
+			signal
+		}));
+		proc.on("error", (err) => {
+			if (proc.pid === void 0) done({
+				code: null,
+				signal: null,
+				spawnError: errorMessage(err)
+			});
+			else log$1.warning(`shell: ${errorMessage(err)}`);
+		});
+	});
+	const stdout = stdoutBuf.value();
+	const stderr = stderrBuf.value();
+	let output = stderr ? stdout ? `${stdout}\n${stderr}` : stderr : stdout;
+	const droppedChars = stdoutBuf.droppedChars() + stderrBuf.droppedChars();
+	if (droppedChars > 0) output = `${output}\n[${droppedChars} chars of earlier output dropped to bound runner memory]`;
+	if (timedOut) output = output ? `${output}\n[timed out after ${params.timeout}ms]` : `[timed out after ${params.timeout}ms]`;
+	let exitCode = ended.code ?? (timedOut ? 124 : -1);
+	if (ended.code === null && !timedOut && ended.signal) {
+		exitCode = 128 + (constants$1.signals[ended.signal] ?? 0);
+		output = output ? `${output}\n[killed by ${ended.signal}]` : `[killed by ${ended.signal}]`;
+	}
+	return {
+		output,
+		stdout,
+		stderr,
+		droppedChars,
+		exitCode,
+		timedOut,
+		...ended.spawnError === void 0 ? {} : { spawnError: ended.spawnError }
+	};
+}
+/**
+* How a command that has to be sandboxed (it runs code the agent can write) is to be run:
+* `sandboxed` where this runner can give it the namespaces and seals of the shell,
+* `unavailable` where CI cannot (the shell refuses there too: never a fall back to the
+* host), and `unsandboxed` outside CI, where the shell itself runs plain `bash`.
+*/
+function sandboxMode() {
+	if (detectSandboxMethod() !== "none") return "sandboxed";
+	return isCiRun() || sandboxRequired() ? "unavailable" : "unsandboxed";
+}
+/**
+* `runSandboxed`, blocking, for the callers that are synchronous and need no network: the
+* command runs in the shell's PID and mount namespaces, with its seals and home, and in a
+* network namespace with no route out. Throws when the sandbox or the namespace is not
+* available (see {@link sandboxMode}); a command that failed comes back as a status.
+*/
+function runSandboxedOfflineSync(params) {
+	const method = detectSandboxMethod();
+	if (method === "none") throw new Error("no sandbox on this runner: unshare and sudo unshare are both unavailable");
+	prepareShellNetwork(true);
+	const invocation = sandboxInvocation(method, {
+		command: params.command,
+		env: params.env,
+		repoDir: resolveRepoRoot(),
+		cwd: params.cwd,
+		timeoutMs: params.timeout,
+		offline: true
+	});
+	const run = (stdin) => spawnSync(invocation.cmd, invocation.args, {
+		cwd: params.cwd,
+		env: invocation.env,
+		encoding: "utf-8",
+		stdio: [
+			stdin,
+			"pipe",
+			"pipe"
+		],
+		timeout: params.timeout + 1e4,
+		maxBuffer: params.maxBuffer
+	});
+	const result = invocation.stdin ? withStdinFile(invocation.stdin, run) : run("ignore");
+	return {
+		status: result.status,
+		stdout: result.stdout ?? "",
+		stderr: result.stderr ?? "",
+		...result.error ? { error: result.error.message } : {}
+	};
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shellEnv.js
+/**
+* The environment of the sandboxed shell and of the lifecycle hooks that run in it.
+*
+* The shell's network allow-list limits WHERE it can connect, not what it can
+* do there: with an authenticated client, an allowed host still takes an upload
+* (a `git push`, a GitHub API write, an `npm publish`, a `twine upload`). So the
+* environment must carry no token that authenticates one. `resolveEnv` already
+* drops secret-bearing names (`*_TOKEN`, `*_PASSWORD`, ...) from both modes, and
+* the restricted mode is an allow-list that never admits them; this is the
+* explicit, tested second layer for the GitHub and package-registry credentials,
+* and it holds even for a name the workflow put on the env allow-list, because
+* such a token and an allowed registry host together are an exfiltration path.
+*
+* Names are matched whole and case-insensitively. Not covered: a credential the
+* agent finds on disk (the runner's `~/.npmrc`, `~/.pypirc`, a git credential
+* helper), which the sandbox's mounts and the file-tool denies are for. The variables that
+* point at such a file (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_SHARED_CREDENTIALS_FILE`, ...)
+* are dropped here too, and the files themselves are hidden (`workspaceCredentials.ts`).
+* The variables the host's own tools authenticate with go the same way (the installed host's
+* `credentialEnv`, see `host.ts`), and so do the host's own names for a CI token or a
+* credential document: the generic list holds only the names a CI host or registry defines.
+*/
+const PUBLISH_CREDENTIAL_NAME = new RegExp(`^(?:${[
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"GH_ENTERPRISE_TOKEN",
+	"GITHUB_ENTERPRISE_TOKEN",
+	"GITHUB_PAT",
+	"SYSTEM_ACCESSTOKEN",
+	"CI_JOB_TOKEN",
+	"NPM_TOKEN",
+	"NODE_AUTH_TOKEN",
+	"YARN_NPM_AUTH_TOKEN",
+	"YARN_NPM_AUTH_IDENT",
+	"NPM_CONFIG_.*AUTH.*",
+	"TWINE_.*",
+	"PYPI_.*",
+	"UV_PUBLISH_.*",
+	"HATCH_INDEX_.*",
+	"POETRY_PYPI_TOKEN_.*",
+	"POETRY_HTTP_BASIC_.*",
+	"CARGO_REGISTRY_TOKEN",
+	"CARGO_REGISTRIES_.*_TOKEN",
+	"GEM_HOST_API_KEY",
+	"RUBYGEMS_API_KEY"
+].join("|")})$`, "i");
+/** Is `name` a CI-host or package-registry credential the shell must never see? */
+function isPublishCredentialName(name) {
+	return PUBLISH_CREDENTIAL_NAME.test(name);
+}
+/**
+* The env for the sandboxed shell and everything run in its sandbox: `resolveEnv(mode)` minus
+* every GitHub and registry credential, every credential pointer (the generic ones and the
+* installed host's), and the host's own credential names. Read from the host set with
+* `setSandboxHost` at each call, so it is the same list the runner's credential cover is made
+* from; throws until a host is set, so no environment is made without the host's names.
+*/
+function shellEnv(mode) {
+	const host = hostCredentialEnv();
+	const { isCredentialPointerName } = credentialCover(host.pointers);
+	const hostNames = new Set(host.names.map((name) => name.toUpperCase()));
+	return Object.fromEntries(Object.entries(resolveEnv(mode)).filter(([name]) => !isPublishCredentialName(name) && !isCredentialPointerName(name) && !hostNames.has(name.toUpperCase())));
+}
+// src/mcp/terraform/localModules.ts
+/**
+* The local `module` calls a Terraform root reaches, followed through every
+* local module it calls in turn, each resolved against the disk.
+*
+* `terraform validate` cannot report a local source that points nowhere: init
+* fails to install the module, and validate's "Module not installed" is
+* indistinguishable from an init that failed for an environmental reason (no
+* network, a private registry), so it is dropped as noise. A local source needs
+* neither — whether `./modules/s3` exists is a fact about the tree — so it is
+* read here instead, and a missing one is reported as the defect it is.
+*/
+const CONFIG_SUFFIXES$2 = [
+	".tf",
+	".tf.json",
+	".tofu"
+];
+/** the configuration files directly in `dir` (not beneath it). */
+function configFilesIn(dir, snap = new TreeSnapshot()) {
+	return snap.filesIn(dir, CONFIG_SUFFIXES$2);
+}
+function callsIn(file, snap) {
+	const text = snap.text(file, Number.POSITIVE_INFINITY);
+	if (text === null) return [];
+	if (file.endsWith(".json")) try {
+		const doc = JSON.parse(text);
+		return Object.entries(doc.module ?? {}).flatMap(([name, block]) => typeof block?.source === "string" && /^\.\.?[\\/]/.test(block.source) ? [{
+			file,
+			line: null,
+			name,
+			source: block.source
+		}] : []);
+	} catch {
+		return [];
+	}
+	return parseModuleBlocks(text).filter((b) => b.kind === "local").map((b) => {
+		const at = text.search(new RegExp(`module\\s+"${RegExp.escape(b.name)}"`));
+		return {
+			file,
+			line: at < 0 ? null : text.slice(0, at).split("\n").length,
+			name: b.name,
+			source: b.source
+		};
+	});
+}
+function localModuleClosure(rootDir, snap = new TreeSnapshot()) {
+	const calls = [];
+	const seen = /* @__PURE__ */ new Set([resolve(rootDir)]);
+	const queue = [resolve(rootDir)];
+	for (let dir = queue.shift(); dir !== void 0; dir = queue.shift()) for (const file of configFilesIn(dir, snap)) for (const call of callsIn(file, snap)) {
+		const target = resolve(dir, call.source);
+		const exists = existsSync(target) && configFilesIn(target, snap).length > 0;
+		calls.push({
+			...call,
+			dir: target,
+			exists
+		});
+		if (exists && !seen.has(target)) {
+			seen.add(target);
+			queue.push(target);
+		}
+	}
+	return {
+		calls,
+		dirs: [...seen]
+	};
+}
+// src/mcp/terraform/egressHosts.ts
+/**
+* The network a sandboxed Terraform command gets (the shell's allow-list, narrowed).
+*
+* `init` and `plan` run what the agent wrote with the job's cloud credentials in the
+* environment. GitHub is on the shell's allow-list for module sources and provider
+* downloads, but it is also the one place an attacker's own token can write to: `data
+* "external"` that POSTs the environment to `api.github.com` with a PAT carried in injected
+* issue text needs nothing the shell holds. So `init` (and `get`, `providers lock`), which
+* download code, get the GitHub hosts the tree's own declared module sources and providers need
+* and no others, and never `api.github.com`; `plan` and every other command that runs the tree
+* get no GitHub host at all, since `init` already fetched what they use:
+*
+*  - a `git::https://github.com/...` or `github.com/org/repo` module source, or a module from
+*    the public registries (which resolves to a GitHub clone): `github.com`, git over https;
+*  - a provider from a namespace other than `hashicorp` (its releases are GitHub release
+*    assets) or any provider under OpenTofu (its registry points at GitHub releases):
+*    `github.com` and the two release-asset hosts;
+*  - a module fetched as an `https://github.com/...` archive: `github.com` and
+*    `codeload.github.com`.
+*
+* It reads the root's own configuration and the local modules it calls. What it cannot see
+* (a module's own `git::` sources, known only once it is downloaded) is not guessed: the host
+* stays refused, and the log says which, so the repo can add it under `shell_network_allow`.
+* Anything it cannot place (a source that is an expression, an unreadable file, an ssh or
+* plain-http URL) adds nothing: when unsure, closed.
+*/
+const GITHUB = "github.com";
+const RELEASE_HOSTS = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+const CODELOAD = "codeload.github.com";
+/** the public registries: their modules resolve to a GitHub clone, their provider listings to GitHub releases. */
+const PUBLIC_REGISTRIES = /* @__PURE__ */ new Set(["registry.terraform.io", "registry.opentofu.org"]);
+/** what one module `source` needs from GitHub. */
+function moduleSourceNeeds(source, kind, needs) {
+	if (kind === "git" || kind === "remote") {
+		const base = splitModuleSource(source).base.trim();
+		if (/^github\.com\//i.test(base)) needs.github = true;
+		else if (/^git::https:\/\//i.test(base)) {
+			if (urlHost(base.slice(5)) === GITHUB) needs.github = true;
+		} else if (/^https:\/\//i.test(base) && urlHost(base) === GITHUB) {
+			needs.github = true;
+			needs.archive = true;
+		}
+		return;
+	}
+	if (kind === "registry") {
+		const segments = splitModuleSource(source).base.split("/");
+		if (segments.length === 3 || PUBLIC_REGISTRIES.has(segments[0]?.toLowerCase() ?? "")) needs.github = true;
+	}
+}
+function urlHost(url) {
+	try {
+		return new URL(url).hostname.toLowerCase();
+	} catch {
+		return;
+	}
+}
+/** does a `required_providers` source come from GitHub releases? Anything but `hashicorp/*` on a public registry does. */
+function providerSourceNeedsGithub(source) {
+	const parts = source.trim().toLowerCase().split("/");
+	if (parts.length === 3) {
+		if (!PUBLIC_REGISTRIES.has(parts[0] ?? "")) return false;
+		return parts[1] !== "hashicorp";
+	}
+	return parts.length === 2 && parts[0] !== "hashicorp";
+}
+function providerSourcesIn(hcl) {
+	const out = [];
+	const header = /required_providers\s*\{/g;
+	while (header.exec(hcl) !== null) {
+		const body = matchBraceBody(hcl, header.lastIndex - 1);
+		if (!body) break;
+		header.lastIndex = body.end + 1;
+		for (const m of body.text.matchAll(/\bsource\s*=\s*"([^"]+)"/g)) out.push(m[1] ?? "");
+	}
+	return out;
+}
+/** modules and providers of a `*.tf.json` file; anything that is not the documented shape adds nothing. */
+function jsonDeclarations(text) {
+	const modules = [];
+	const providers = [];
+	try {
+		const doc = JSON.parse(text);
+		const blocks = (value) => Array.isArray(value) ? value : [value];
+		for (const group of blocks(doc.module)) {
+			if (group === null || typeof group !== "object") continue;
+			for (const call of Object.values(group)) for (const body of blocks(call)) {
+				const source = body?.source;
+				if (typeof source === "string") modules.push(source);
+			}
+		}
+		for (const terraform of blocks(doc.terraform)) for (const required of blocks(terraform?.required_providers)) {
+			if (required === null || typeof required !== "object") continue;
+			for (const entry of Object.values(required)) {
+				const source = entry?.source;
+				if (typeof source === "string") providers.push(source);
+			}
+		}
+	} catch {}
+	return {
+		modules,
+		providers
+	};
+}
+/** the GitHub needs of the configuration in `rootDir` and the local modules it calls. */
+function githubNeedsOf(rootDir, cli) {
+	const needs = {
+		github: false,
+		releases: false,
+		archive: false
+	};
+	if (posix.basename(cli.replaceAll("\\", "/")).startsWith("tofu")) {
+		needs.github = true;
+		needs.releases = true;
+	}
+	const snap = new TreeSnapshot();
+	let dirs;
+	try {
+		dirs = localModuleClosure(rootDir, snap).dirs;
+	} catch {
+		return needs;
+	}
+	for (const dir of dirs) for (const file of configFilesIn(dir, snap)) {
+		const text = snap.text(file);
+		if (text === null) continue;
+		if (file.endsWith(".json")) {
+			const found = jsonDeclarations(text);
+			for (const source of found.modules) moduleSourceNeeds(source, splitModuleSource(source).kind, needs);
+			if (found.providers.some(providerSourceNeedsGithub)) needs.releases = true;
+			continue;
+		}
+		for (const block of parseModuleBlocks(text)) moduleSourceNeeds(block.source, block.kind, needs);
+		if (providerSourcesIn(text).some(providerSourceNeedsGithub)) needs.releases = true;
+	}
+	if (needs.releases) needs.github = true;
+	return needs;
+}
+/** the GitHub hosts a Terraform run in `rootDir` is to reach, derived from its configuration. */
+function terraformGithubHosts(rootDir, cli) {
+	const needs = githubNeedsOf(rootDir, cli);
+	const hosts = [];
+	if (needs.github) hosts.push(GITHUB);
+	if (needs.releases) hosts.push(...RELEASE_HOSTS);
+	if (needs.archive) hosts.push(CODELOAD);
+	return hosts;
+}
+/** a host on GitHub's own domains, whether or not it is one of the defaults. */
+function isGithubHost(host) {
+	const h = host.toLowerCase();
+	return GITHUB_SHELL_NETWORK_HOSTS.includes(h) || h === GITHUB || h.endsWith(".github.com") || h === "githubusercontent.com" || h.endsWith(".githubusercontent.com");
+}
+/**
+* A host a run of the tree's code must not reach whatever the repo listed: the GitHub domains
+* and the other places a token takes publishes (container images, pages, package indexes).
+* `init` downloads from a repo-listed one; `plan` runs the code with the cloud credentials.
+*/
+function isPublishHost(host) {
+	const h = host.toLowerCase();
+	return isGithubHost(h) || h === "ghcr.io" || h === "github.io" || h.endsWith(".github.io") || h === "registry.npmjs.org" || h === "registry.yarnpkg.com" || h === "upload.pypi.org";
+}
+/** the Terraform subcommands that download code (providers, modules); every other one runs it. */
+function terraformFetchesCode(args) {
+	const [sub, second] = args.filter((a) => !a.startsWith("-"));
+	if (sub === "providers") return second === "lock" || second === "mirror";
+	return sub === "init" || sub === "get";
+}
+/**
+* The allow-list for a sandboxed Terraform command in `rootDir`.
+*
+* A command that downloads code (`init`, `get`, `providers lock`) gets the shell's list less
+* the GitHub defaults, plus the GitHub hosts its configuration needs; a GitHub host the repo
+* itself put in `shell_network_allow` stays. Any other command (`plan` above all) runs the
+* tree's code while it holds the cloud credentials, and everything it needs was fetched by
+* `init`, so it gets no GitHub host at all, not even one the repo listed, and no other host that
+* takes publishes (`ghcr.io`, `*.github.io`, the npm and PyPI upload hosts): a `data "external"`
+* or a provider could otherwise write there with a token of the attacker's.
+*/
+function terraformEgressHosts(policy, rootDir, cli, args = ["init"]) {
+	const withheld = new Set(GITHUB_SHELL_NETWORK_HOSTS);
+	if (!terraformFetchesCode(args)) return policy.hosts.filter((h) => !isPublishHost(h));
+	const hosts = policy.hosts.filter((h) => !withheld.has(h) || (policy.extra ?? []).includes(h));
+	for (const host of terraformGithubHosts(rootDir, cli)) if (!hosts.includes(host)) hosts.push(host);
+	return hosts;
+}
+// src/mcp/terraform/scannerEgress.ts
+/**
+* Hosts each scanner legitimately needs when its egress is denied. Deliberately
+* MINIMAL — every entry is a documented, first-party distribution endpoint, not
+* a convenience:
+*
+*   - trivy: vulnerability-DB / checks-bundle OCI registries (`trivy-db`,
+*     `trivy-checks` live on GHCR with the ECR Public mirror as fallback).
+*   - tflint: ruleset plugins are GitHub release assets, fetched by
+*     `tflint --init`.
+*   - checkov: scans fully offline — needs nothing.
+*   - infracost: its pricing API, the one place the API key is sent. A self-hosted
+*     pricing endpoint is not read, so it is not admitted either.
+*
+* An operator whose runner uses a private mirror adds it via
+* `tools_network: "deny,allow=<host>"`.
+*/
+const SCANNER_EGRESS_ALLOWLIST = {
+	trivy: ["ghcr.io", "public.ecr.aws"],
+	tflint: [
+		"github.com",
+		"api.github.com",
+		"objects.githubusercontent.com"
+	],
+	checkov: [],
+	infracost: ["pricing.api.infracost.io"]
+};
+/**
+* Parse the `tools_network` input (comma- or newline-separated). Grammar
+* mirrors `tools_enabled`:
+*
+*   - `allowlist` / `open` — base policy for every tool (default allowlist; `deny` is
+*     the same as `allowlist`);
+*   - `<tool>=allowlist|open` — per-tool override (`trivy=open`, `terraform=open`);
+*   - `allow=<host>`       — extra NO_PROXY host admitted for every denied tool
+*     (private DB mirrors).
+*
+* Unrecognised tokens are collected, never fatal — a typo must not silently
+* change a security posture NOR fail the run.
+*/
+function parseToolsNetwork(raw) {
+	const directive = {
+		base: "deny",
+		perTool: /* @__PURE__ */ new Map(),
+		unknown: [],
+		extraAllowedHosts: []
+	};
+	for (const token of (raw ?? "").split(/[\n,]/)) {
+		const t = token.trim().toLowerCase();
+		if (!t) continue;
+		if (t === "deny" || t === "allowlist" || t === "open") {
+			directive.base = t === "open" ? "open" : "deny";
+			continue;
+		}
+		const eq = t.indexOf("=");
+		if (eq > 0) {
+			const key = t.slice(0, eq).trim();
+			const value = t.slice(eq + 1).trim();
+			if (key === "allow" && value) {
+				directive.extraAllowedHosts.push(value);
+				continue;
+			}
+			if (value === "deny" || value === "allowlist" || value === "open") {
+				directive.perTool.set(key, value === "open" ? "open" : "deny");
+				continue;
+			}
+		}
+		directive.unknown.push(token.trim());
+	}
+	return directive;
+}
+/** The effective policy for one tool under a directive. */
+function egressPolicyFor(tool, directive) {
+	if (!directive) return "open";
+	return directive.perTool.get(tool) ?? directive.base;
+}
+const BLACKHOLE_PROXY = "http://127.0.0.1:9";
+/**
+* The env overlay that denies a tool's egress, or null when its policy is open.
+* Both case spellings are set — Go reads either, Python's requests prefers
+* lowercase. `NO_PROXY` admits the tool's documented endpoints (plus loopback,
+* which is never egress) so the tool keeps working while everything else dies
+* at the blackhole.
+*/
+function egressEnvFor(tool, directive, extraHosts = []) {
+	if (egressPolicyFor(tool, directive) !== "deny") return null;
+	const allowed = [
+		"127.0.0.1",
+		"localhost",
+		...SCANNER_EGRESS_ALLOWLIST[tool] ?? [],
+		...extraHosts,
+		...directive?.extraAllowedHosts ?? []
+	].join(",");
+	return {
+		HTTP_PROXY: BLACKHOLE_PROXY,
+		HTTPS_PROXY: BLACKHOLE_PROXY,
+		http_proxy: BLACKHOLE_PROXY,
+		https_proxy: BLACKHOLE_PROXY,
+		NO_PROXY: allowed,
+		no_proxy: allowed
+	};
+}
+// src/mcp/workspaceTool.ts
+/**
+* The absolute path of a tool the workflow installs (terraform, conftest), for the engine's
+* own unsandboxed spawns: found on `PATH` but never in an entry inside the checkout or the
+* run's temp dir, which the agent's shell can write (`node_modules/.bin` put on PATH through
+* `$GITHUB_PATH` is the usual way in). Undefined means "not installed" to the caller, the
+* same as a bare name that PATH does not resolve.
+*/
+function workspaceToolBinary(name) {
+	const roots = [];
+	try {
+		roots.push(resolveRepoRoot());
+	} catch {
+		roots.push(process.cwd());
+	}
+	const temp = readTempDir();
+	if (temp) roots.push(temp);
+	return findBinaryOutsideRoots(name, runnerEnv.PATH, roots);
+}
+// src/mcp/terraform/toolIsolation.ts
+/** the result of a run that was not started because its isolation could not be made. */
+function isolationRefusal(cmd, why) {
+	return {
+		status: -1,
+		stdout: "",
+		stderr: `not run: \`${cmd}\` holds a credential and reads code from the checked-out tree, and ${why}, so it was not run with the shell's home. This is neither a pass nor a failure.`,
+		missing: false,
+		refused: true
+	};
+}
+/** a name that points git or ssh at configuration, a program or an agent of the runner's. */
+const INHERITED_NAME = /^(GIT_|SSH_)/i;
+/**
+* `base` with every `GIT_*` and `SSH_*` variable removed, then git's own isolation set (no user
+* or system configuration, https only, no terminal prompt, the program-naming keys pinned on the
+* command-line scope where they win over a repository's `.git/config`) and the isolation's PATH.
+* `HOME`, the XDG directories and `TMPDIR` are set by the sandbox (see `privateHome`).
+*/
+function isolatedToolEnv(base, isolation) {
+	const kept = Object.entries(base).filter(([name]) => !INHERITED_NAME.test(name));
+	return {
+		...Object.fromEntries(kept),
+		...isolatedGitEnv({
+			env: {
+				...GIT_TRANSPORT_ENV,
+				GIT_TERMINAL_PROMPT: "0"
+			},
+			config: GIT_PROGRAM_CONFIG
+		}),
+		PATH: isolation.path
+	};
+}
+// src/mcp/terraform/treeTrust.ts
+/**
+* Whether the checked-out Terraform may be executed.
+*
+* `terraform init`, `validate`, `plan` and `show` are plugin loaders: `validate`
+* starts every provider binary the tree's `required_providers` names, and `plan`
+* evaluates `data "external"`, which runs any program. On a tree an outsider
+* wrote (a fork's pull request) that is code execution as the runner user, with
+* the job's environment one `/proc/<pid>/environ` read away. So when the tree is
+* untrusted only the static scanners read it, and the tools that would execute
+* it report "not run" — never a pass.
+*
+* Process-wide on purpose: one run is one process, the scanners take only a
+* directory, and a tree that was untrusted once stays untrusted (a later
+* `checkout_pr` of a same-repo PR does not scrub what a fork left on disk).
+*/
+let untrustedReason$1;
+/** Record that this run's tree came from somewhere that must not be executed. */
+function markTreeUntrusted(reason) {
+	if (untrustedReason$1 !== void 0) return;
+	untrustedReason$1 = reason;
+	log.warning(`» ${reason} — terraform init/validate/plan will not run on it; static scanners only`);
+}
+/** Why the tree must not be executed, or undefined when it may be. */
+function untrustedTreeReason() {
+	return untrustedReason$1;
+}
+/**
+* Terraform subcommands that never load a provider or evaluate configuration:
+* formatting is a pure parse, and the version probe reads no tree at all. Every
+* other subcommand is refused on an untrusted tree — an allow-list, so a
+* subcommand added later is refused until someone decides it is safe.
+*/
+const STATIC_SUBCOMMANDS = /* @__PURE__ */ new Set([
+	"fmt",
+	"version",
+	"-version",
+	"-help",
+	"--help"
+]);
+/** True when `args` (a terraform/tofu argv) would execute the tree's providers or data sources. */
+function executesTree(args) {
+	const sub = args.find((a) => !a.startsWith("-")) ?? args[0];
+	return sub === void 0 || !STATIC_SUBCOMMANDS.has(sub);
+}
+/**
+* The sentence every "not run" outcome carries, so a reader of the job log, the
+* tool result or the summary sees the same words and cannot take absence for success.
+*/
+function notRunReason(what, why = untrustedReason$1) {
+	return `not run: ${what} executes provider plugins from the checked-out code, which is untrusted (${why ?? "unknown origin"}). Only static scanners ran; this is neither a pass nor a failure.`;
+}
+// src/mcp/terraform/tfSandbox.ts
+/**
+* Terraform and OpenTofu run in the shell's sandbox.
+*
+* `terraform init` downloads provider binaries named by the tree's `required_providers`
+* (any author can publish one) and `validate`, `plan`, `show` and `providers schema`
+* start them; `init` also resolves module sources (`git::https://...`) and `plan`
+* evaluates `data "external"`. The agent writes `*.tf` files, so on the engine's own host
+* that is agent-chosen code running as the runner user, with the job's environment one
+* `/proc/<pid>/environ` read away and an open network to send it over.
+*
+* So the engine runs them where the agent's shell runs: its own PID and mount
+* namespaces, the read-only seals over `.git`, the hook scripts and the runner's home, a
+* throwaway home, and a network namespace whose only way out is the shell's egress proxy
+* and its allow-list (the registries by default, `shell_network_allow` for more), narrowed
+* for Terraform: `init` reaches GitHub only at the hosts the tree's own `git::` module sources
+* and providers name, and `api.github.com` never, and `plan` reaches no GitHub host at all (see
+* `egressHosts.ts`: they run code the agent wrote, `plan` with cloud credentials in the
+* environment, and GitHub is where an attacker's own token can write). The commands that need no network at all (`validate`, `show`, `providers schema`) get a
+* namespace with no route. The environment is the restricted one plus what the caller named
+* (a registry token, module credentials, the cloud credentials of a plan), never the
+* runner's secrets and never a GitHub or registry publish token it did not name.
+*
+* Where a CI runner cannot give the sandbox (no `unshare`), the shell refuses to start and
+* so does this: a result that says why, never a run on the host. Outside CI there is no
+* sandbox for the shell either (see `sandboxMode`), and a developer's own machine runs
+* the command directly.
+*
+* `--tools-network terraform=open` (or `open` for everything) turns it off for a run of the
+* `arkwarden-scan` command. The Action has no such input: its sandbox is not optional.
+*/
+let sandboxOn = true;
+/** set from the run's `tools_network` input, before any Terraform runs. */
+function configureTerraformSandbox(directive) {
+	sandboxOn = directive === void 0 ? true : egressPolicyFor("terraform", directive) !== "open";
+}
+/** subcommands that fetch from the network: providers, modules, backends, cloud APIs. */
+const ONLINE_SUBCOMMANDS = /* @__PURE__ */ new Set([
+	"init",
+	"get",
+	"plan",
+	"apply",
+	"refresh",
+	"import",
+	"destroy",
+	"test",
+	"console",
+	"login"
+]);
+/**
+* The network a Terraform argv needs in the sandbox: `shell` (the shell's allow-list), `none`
+* (a namespace with no route), or undefined for a subcommand that never executes the tree
+* (`fmt`, `version`), which runs on the host as before.
+*
+* @public Reached by tfSandbox.test.ts through a dynamic import, which knip cannot follow.
+*/
+function sandboxNetworkFor(args) {
+	if (!executesTree(args)) return void 0;
+	const [sub, second] = args.filter((a) => !a.startsWith("-"));
+	if (sub === "providers") return second === "lock" || second === "mirror" ? "shell" : "none";
+	return sub !== void 0 && ONLINE_SUBCOMMANDS.has(sub) ? "shell" : "none";
+}
+/** why a command was not started where no sandbox exists; the same words everywhere. */
+function sandboxUnavailableReason(args) {
+	return `not run: \`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\` executes provider plugins and module code from the checked-out tree, and this runner cannot sandbox it (it needs \`unshare\` and \`setpriv\`, or passwordless \`sudo\` for them), so it was not run on the host. Run the scan on a Linux runner that provides them (GitHub-hosted \`ubuntu-*\` runners do); the \`arkwarden-scan\` command can also run it unsandboxed with \`--tools-network terraform=open\`. This is neither a pass nor a failure.`;
+}
+/** the result of a command that was not started because no sandbox exists. */
+function sandboxUnavailableRun(args) {
+	return {
+		status: -1,
+		stdout: "",
+		stderr: sandboxUnavailableReason(args),
+		missing: false,
+		refused: true
+	};
+}
+function onPath(cmd, path) {
+	const candidates = isAbsolute(cmd) ? [cmd] : (path ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, cmd));
+	for (const candidate of candidates) try {
+		if (statSync(candidate).isFile()) {
+			accessSync(candidate, constants.X_OK);
+			return true;
+		}
+	} catch {}
+	return false;
+}
+/**
+* The environment a sandboxed Terraform gets: the shell's (restricted, no publish
+* credentials), then `extraEnv` over it, then a plugin cache of its own. The runner's
+* `TF_PLUGIN_CACHE_DIR` is dropped: it lives in the runner's home, which the sandbox
+* mounts read-only, and a provider an agent wrote must not be left in a cache a later
+* step trusts.
+*/
+function sandboxEnv(extraEnv, terraform = true, isolation) {
+	const merged = {
+		...shellEnv("restricted"),
+		...extraEnv
+	};
+	if (terraform) {
+		const home = shellHomeEnv();
+		const cache = join(home.XDG_CACHE_HOME ?? home.HOME ?? "", "terraform-plugins");
+		mkdirSync(cache, {
+			recursive: true,
+			mode: 448
+		});
+		merged.TF_PLUGIN_CACHE_DIR = cache;
+		merged.TF_IN_AUTOMATION = "1";
+	}
+	const env = Object.fromEntries(Object.entries(merged).filter((entry) => entry[1] !== void 0));
+	return isolation === void 0 ? env : isolatedToolEnv(env, isolation);
+}
+/**
+* Run one Terraform/OpenTofu command in the sandbox, with the `RunResult` contract of the
+* unsandboxed runner: `missing` for a binary that is not installed, status -1 for a command
+* that timed out, overran the output cap or never started.
+*/
+function runTerraformSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs) {
+	return runToolSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs, true);
+}
+/**
+* `runTerraformSandboxed` for any other tool that reads code or configuration out of the
+* checked-out tree (a scanner, a policy engine): the same sandbox, the same env rules,
+* the same `RunResult` contract. `terraform` adds the plugin-cache variables. `hosts`, for a
+* tool that is given a route, is the allow-list it gets in place of the shell's. `isolation`, for a
+* tool that holds a credential, is its own home and PATH and a git that reads no configuration
+* (see `toolIsolation.ts`): the tool is not started without them.
+*/
+async function runToolSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs, terraform = false, input, hosts, isolation) {
+	if (isolation !== void 0 && sandboxMode() !== "sandboxed") return isolationRefusal(cmd, "this runner cannot sandbox it");
+	const env = sandboxEnv(extraEnv, terraform, isolation);
+	if (!onPath(cmd, env.PATH)) return {
+		status: -1,
+		stdout: "",
+		stderr: `${cmd}: not found on PATH`,
+		missing: true
+	};
+	const command = [cmd, ...args].map(shSingleQuote).join(" ");
+	try {
+		const policy = shellNetworkPolicy();
+		const egressHosts = network === "shell" && policy.mode === "allowlist" ? hosts ?? (terraform ? terraformEgressHosts(policy, cwd, cmd, args) : void 0) : void 0;
+		const result = await runSandboxed({
+			command,
+			env,
+			cwd,
+			timeout: timeoutMs,
+			network,
+			...egressHosts === void 0 ? {} : { egressHosts },
+			...input === void 0 ? {} : { input },
+			...isolation === void 0 ? {} : { privateHome: isolation.home },
+			captureLimit: DEFAULT_MAX_BUFFER
+		});
+		if (isolation !== void 0 && result.exitCode === 125) return isolationRefusal(cmd, "the sandbox could not give it a home of its own");
+		if (result.spawnError !== void 0) return {
+			status: -1,
+			stdout: "",
+			stderr: result.spawnError,
+			missing: false
+		};
+		if (result.timedOut) return {
+			status: -1,
+			stdout: result.stdout ?? "",
+			stderr: `${cmd} timed out`,
+			missing: false
+		};
+		if ((result.droppedChars ?? 0) > 0) return {
+			status: -1,
+			stdout: "",
+			stderr: `${cmd} exceeded the output cap`,
+			missing: false
+		};
+		return {
+			status: result.exitCode,
+			stdout: result.stdout ?? "",
+			stderr: result.stderr ?? "",
+			missing: false
+		};
+	} catch (error) {
+		return {
+			status: -1,
+			stdout: "",
+			stderr: errorMessage(error),
+			missing: false,
+			refused: true
+		};
+	}
+}
+/**
+* `runTerraformSandboxed` for the synchronous caller that needs no network
+* (`providers schema`). Same contract; the sandbox failing to start is `refused`.
+*/
+function runTerraformSandboxedSync(cmd, args, cwd, timeoutMs, terraform = true) {
+	const env = sandboxEnv(void 0, terraform);
+	if (!onPath(cmd, env.PATH)) return {
+		status: -1,
+		stdout: "",
+		stderr: `${cmd}: not found on PATH`,
+		missing: true
+	};
+	try {
+		const result = runSandboxedOfflineSync({
+			command: [cmd, ...args].map(shSingleQuote).join(" "),
+			env,
+			cwd,
+			timeout: timeoutMs,
+			maxBuffer: 268435456
+		});
+		if (result.error !== void 0) return {
+			status: -1,
+			stdout: "",
+			stderr: result.error,
+			missing: false
+		};
+		return {
+			status: result.status ?? -1,
+			stdout: result.stdout,
+			stderr: result.stderr,
+			missing: false
+		};
+	} catch (error) {
+		return {
+			status: -1,
+			stdout: "",
+			stderr: errorMessage(error),
+			missing: false,
+			refused: true
+		};
+	}
+}
+/** how the engine is to run `args` this run: in the sandbox, on the host, or not at all. */
+function terraformRoute(args) {
+	const network = sandboxNetworkFor(args);
+	if (network === void 0 || !sandboxOn) return { kind: "host" };
+	const mode = sandboxMode();
+	if (mode === "unsandboxed") return { kind: "host" };
+	if (mode === "unavailable") return { kind: "refused" };
+	return {
+		kind: "sandbox",
+		network
+	};
+}
+// src/mcp/terraform/subprocess.ts
+/**
+* The result of a Terraform command the engine declined to start because it
+* would execute an untrusted tree's providers. A distinct, never-zero status:
+* a caller that only checks `status !== 0` already treats it as a failure to
+* produce results, and one that checks `refused` can say "not run".
+*/
+function refusedRun(args) {
+	return {
+		status: -1,
+		stdout: "",
+		stderr: notRunReason(`\`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\``),
+		missing: false,
+		refused: true
+	};
+}
+/** The refusal for `args`, when the tree is untrusted and the command would execute it. */
+function refusal(args) {
+	return untrustedTreeReason() !== void 0 && executesTree(args) ? refusedRun(args) : void 0;
+}
+/**
+* The environment a scanner or git child runs with: the restricted one, `extraEnv` over it
+* when given. A `git` child also reads no user or system git configuration (see
+* `@arkwarden/sandbox/gitExec`): the engine spawns it outside the sandbox.
+*/
+function childEnv(cmd, extraEnv) {
+	return resolveEnv((cmd === "git" ? isolatedGitEnv(extraEnv ? { env: extraEnv } : {}) : extraEnv) ?? "restricted");
+}
+/**
+* Hard wall-clock cap on any single scanner/terraform invocation. Bounds a hung
+* subprocess (e.g. `terraform init`/`plan` stalling on a private registry, a
+* tflint plugin fetch that never returns) so it can't block the run forever.
+* Generous (5 min) so it only ever fires on a genuine hang, never a slow-but-
+* progressing plan. A timeout surfaces as a non-zero/`-1` status the caller
+* already treats as "this scanner did not produce results".
+*/
+const SUBPROCESS_TIMEOUT_MS = 3e5;
+/**
+* Run a scanner without throwing. Terraform tools exit non-zero when they FIND
+* issues, so a non-zero status is normal, not an error. `missing` is set when
+* the binary isn't on PATH (ENOENT) — the scanner then degrades to "skipped"
+* rather than failing the run (a tool being absent must not block).
+*
+* `extraEnv` opts a specific command back into a needed credential: the scanners
+* run with a restricted env that strips every `*_KEY`/secret, but infracost
+* legitimately needs its `INFRACOST_API_KEY`. resolveEnv(object) merges the
+* restricted base with the explicit vars, so only the named keys get through.
+*/
+function run(cmd, args, cwd, extraEnv, input) {
+	const result = spawnSync(cmd, args, {
+		...input ? { input } : {},
+		cwd,
+		encoding: "utf-8",
+		env: childEnv(cmd, extraEnv),
+		stdio: [
+			input ? "pipe" : "ignore",
+			"pipe",
+			"pipe"
+		],
+		maxBuffer: DEFAULT_MAX_BUFFER,
+		timeout: SUBPROCESS_TIMEOUT_MS
+	});
+	if (result.error) {
+		const missing = result.error.code === "ENOENT";
+		return {
+			status: -1,
+			stdout: "",
+			stderr: result.error.message,
+			missing
+		};
+	}
+	return {
+		status: result.status ?? -1,
+		stdout: result.stdout ?? "",
+		stderr: result.stderr ?? "",
+		missing: false
+	};
+}
+/**
+* A counting limiter: at most `max` calls to `fn` are in flight, and the rest
+* wait their turn in arrival order. A freed slot is handed straight to the next
+* waiter, so a caller arriving at that moment cannot overtake it.
+*/
+function createSlotLimiter(max) {
+	let active = 0;
+	const waiters = [];
+	return async (fn) => {
+		if (active < max) active++;
+		else await new Promise((resolve) => waiters.push(resolve));
+		try {
+			return await fn();
+		} finally {
+			const next = waiters.shift();
+			if (next) next();
+			else active--;
+		}
+	};
+}
+/**
+* Every scanner and Terraform process goes through this one limiter. A review
+* scans base and head together, each running fmt, tflint, Trivy, Checkov and
+* several `terraform validate` processes (each loading provider plugins), which
+* on a standard runner is enough to run it out of memory — and a process killed
+* for memory reads as a scanner that found nothing. Sized from the cores, with a
+* floor of two so a one-core host still overlaps a slow process with a fast one.
+*/
+const processSlot = createSlotLimiter(Math.max(2, availableParallelism()));
+/**
+* `run`, without blocking the event loop — the ONLY difference. Same restricted
+* env, same output cap, same timeout, and the same `missing` contract, because
+* every caller's degrade-to-"skipped" path keys on it.
+*
+* Deliberately not `@arkwarden/sandbox`'s `spawn`, which is the right tool
+* for agent subprocesses and the wrong one here: it collapses ENOENT into
+* `exitCode: 1` (losing the missing/failed distinction a scanner's "skipped"
+* depends on), logs every absent binary to stderr though a missing scanner is a
+* NORMAL degraded state here, retains the output TAIL (a head-truncated JSON
+* document parses as garbage rather than failing cleanly), and applies an
+* activity timeout that would kill a legitimately quiet `terraform init`.
+*/
+function runAsync(cmd, args, cwd, extraEnv) {
+	return processSlot(() => spawnAsync(cmd, args, cwd, extraEnv));
+}
+/**
+* Kill `child` and everything it started. A scanner runs plugins and helper
+* processes (tflint plugins, Terraform providers), and killing only the direct
+* child leaves those behind. The child leads its own process group (`detached`),
+* so the group is signalled; when the group cannot be signalled (a root-owned one
+* under `sudo`, where the in-namespace `timeout` does the killing) the direct
+* child is killed instead.
+*/
+function killProcessTree(child) {
+	const pid = child.pid;
+	if (pid !== void 0 && pid > 1) try {
+		process.kill(-pid, "SIGKILL");
+		return;
+	} catch {}
+	child.kill("SIGKILL");
+}
+function spawnAsync(cmd, args, cwd, extraEnv) {
+	return new Promise((resolve) => {
+		const child = spawn(cmd, args, {
+			cwd,
+			env: childEnv(cmd, extraEnv),
+			stdio: [
+				"ignore",
+				"pipe",
+				"pipe"
+			],
+			detached: true
+		});
+		let stdout = "";
+		let stderr = "";
+		let settled = false;
+		const finish = (r) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(r);
+		};
+		const overflow = (stream) => stream.length > DEFAULT_MAX_BUFFER;
+		const timer = setTimeout(() => {
+			killProcessTree(child);
+			finish({
+				status: -1,
+				stdout,
+				stderr: `${cmd} timed out`,
+				missing: false
+			});
+		}, SUBPROCESS_TIMEOUT_MS);
+		child.stdout?.setEncoding("utf-8");
+		child.stderr?.setEncoding("utf-8");
+		child.stdout?.on("data", (chunk) => {
+			stdout += chunk;
+			if (overflow(stdout)) {
+				killProcessTree(child);
+				finish({
+					status: -1,
+					stdout: "",
+					stderr: `${cmd} exceeded the output cap`,
+					missing: false
+				});
+			}
+		});
+		child.stderr?.on("data", (chunk) => {
+			stderr += chunk;
+			if (overflow(stderr)) {
+				killProcessTree(child);
+				finish({
+					status: -1,
+					stdout: "",
+					stderr: `${cmd} exceeded the output cap`,
+					missing: false
+				});
+			}
+		});
+		child.on("error", (error) => {
+			finish({
+				status: -1,
+				stdout: "",
+				stderr: error.message,
+				missing: error.code === "ENOENT"
+			});
+		});
+		child.on("close", (code) => {
+			finish({
+				status: code ?? -1,
+				stdout,
+				stderr,
+				missing: false
+			});
+		});
+	});
+}
+let resolvedTfCli;
+/**
+* The runner `runTfAsync` uses unless a test injects one: the command goes through the
+* sandbox when it executes the tree's code (see tfSandbox.ts), on the host when it does
+* not (`fmt`, a version probe) or the run set `tools_network: terraform=open`, and is
+* not started where a CI runner has no sandbox to give.
+*/
+const sandboxedRunAsync = (cmd, args, cwd, extraEnv) => {
+	const route = terraformRoute(args);
+	if (route.kind === "host") return runAsync(cmd, args, cwd, extraEnv);
+	if (route.kind === "refused") return Promise.resolve(sandboxUnavailableRun(args));
+	return processSlot(() => runTerraformSandboxed(cmd, args, cwd, extraEnv, route.network, SUBPROCESS_TIMEOUT_MS));
+};
+/**
+* `runTf`, without blocking the event loop. Shares `resolvedTfCli` with the sync
+* path, so whichever resolves first settles the choice for the process.
+*
+* The CLI probe is not serialised across concurrent callers: two racing to
+* resolve both spend an extra spawn on a tofu-only runner, and then agree —
+* `terraform` either is on PATH or is not, so the probe is idempotent and the
+* memo can only ever be written with the same answer. Serialising it would buy
+* nothing and add a lock to the scan path.
+*/
+async function runTfAsync(args, cwd, extraEnv, runner = sandboxedRunAsync) {
+	const refused = refusal(args);
+	if (refused) return refused;
+	if (resolvedTfCli) return runner(resolvedTfCli, args, cwd, extraEnv);
+	const tf = await runner("terraform", args, cwd, extraEnv);
+	if (!tf.missing) {
+		resolvedTfCli = "terraform";
+		return tf;
+	}
+	const tofu = await runner("tofu", args, cwd, extraEnv);
+	if (!tofu.missing) {
+		resolvedTfCli = "tofu";
+		log.info("» terraform not found on PATH — using OpenTofu (tofu) for fmt/validate/plan");
+		return tofu;
+	}
+	return tf;
+}
+// src/mcp/terraform/paths.ts
+/**
+* Normalize a scanner-reported path to a repo-relative POSIX path. Each scanner
+* reports the file differently — tflint gives `main.tf` (relative), trivy a
+* scan-dir-relative `Target`, terraform an absolute path (`/repo/main.tf` or
+* `D:\repo\main.tf`), checkov a leading-slash path (`/main.tf`). Left
+* unnormalized, these leak into `location.file` AND the
+* content-derived `concernId`, making the id (and the `remediate/<id>` branch)
+* machine-dependent and breaking the ✗→✓ re-scan id match across environments.
+* So normalize BEFORE building any Concern.
+*/
+function toRepoRelative(raw, cwd) {
+	if (!raw) return "(unknown)";
+	const posix = raw.replace(/\\/g, "/");
+	const cwdPosix = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+	let rel = posix;
+	if (cwdPosix && posix.toLowerCase().startsWith(`${cwdPosix.toLowerCase()}/`)) rel = posix.slice(cwdPosix.length + 1);
+	rel = rel.replace(/^(?:\.\/|\/)+/, "");
+	return rel || "(unknown)";
+}
+/**
+* The Terraform root modules to operate on under `cwd`. A repo can hold several
+* roots (e.g. `terraform/` + `terraform/core/`); `terraform validate` /
+* `plan` are per-root, so they must run in EACH. Falls back to `cwd` itself as a
+* single root when none is detected — so a normal single-root repo behaves
+* exactly as before (no rebasing, one iteration).
+*/
+function resolveRoots(cwd, snap) {
+	const discovered = discoverTerraformRoots(cwd, snap);
+	if (discovered.length === 0) return [{
+		absDir: cwd,
+		relDir: ""
+	}];
+	return discovered.map((r) => ({
+		absDir: r.dir ? join(cwd, r.dir) : cwd,
+		relDir: r.dir
+	}));
+}
+/** the repo's base ref for diff-scope, or null when one can't be determined. */
+function resolveBaseRef(cwd) {
+	const head = run("git", [
+		"rev-parse",
+		"--abbrev-ref",
+		"origin/HEAD"
+	], cwd);
+	if (head.status === 0 && head.stdout.trim()) return head.stdout.trim();
+	for (const ref of ["origin/main", "origin/master"]) {
+		const verify = run("git", [
+			"rev-parse",
+			"--verify",
+			"--quiet",
+			ref
+		], cwd);
+		if (verify.status === 0 && verify.stdout.trim()) return ref;
+	}
+	return null;
+}
+// src/mcp/terraform/treeLayout.ts
+/**
+* Which root module each directory and variable file belongs to.
+*
+* Two jobs need it. trivy and checkov evaluate variables, so a value set in a
+* `.tfvars` file — an open CIDR, a public flag — is a finding only when the
+* scan loads that file, and loads it for the root that uses it rather than for
+* every root in the tree. And a pull-request review only needs to scan the
+* roots a change can reach: a root none of whose files, local modules or
+* variable files changed has the same findings on both sides of the PR.
+*
+* Terraform loads `terraform.tfvars` and `*.auto.tfvars` from the root module's
+* own directory by itself. Any other variable file — `prod.tfvars` next to the
+* root, `envs/prod/vars/prod.tfvars`, `config/staging.tfvars` — is passed with
+* `-var-file`, so its root is not written anywhere a scan can read. It is
+* matched by the variables it sets, then by where it lives; a file that could
+* belong to several roots is left out and reported rather than guessed, and
+* `var_files` names its root explicitly.
+*/
+/** The variable files Terraform loads by itself in a root module, in its order. */
+const AUTO_TFVARS = /^(?:terraform\.tfvars|.+\.auto\.tfvars)(?:\.json)?$/;
+const CONFIG_SUFFIXES$1 = [
+	".tf",
+	".tf.json",
+	".tofu"
+];
+function dirOf$4(file) {
+	const d = posix.dirname(file);
+	return d === "." ? "" : d;
+}
+/** `dir/rel` resolved; null when it climbs out of the scan directory. */
+function joinRel(dir, rel) {
+	const joined = posix.normalize(dir ? `${dir}/${rel}` : rel);
+	if (joined === "." || joined === "./") return "";
+	if (joined === ".." || joined.startsWith("../")) return null;
+	return joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+/**
+* A local module's directory from the directory that calls it, both relative to the scan
+* directory. Unlike {@link joinRel} it may climb out of it (`../../modules/sg`): a scanner
+* follows the source there, and names the module's files that way.
+*/
+function moduleDir(dir, source) {
+	const joined = posix.normalize(dir ? `${dir}/${source}` : source);
+	return joined === "." ? "" : joined.replace(/^\.\//, "").replace(/\/$/, "");
+}
+/** True when a scan-directory-relative path lies outside the scan directory. */
+function isOutsideScanDir(path) {
+	return path === ".." || path.startsWith("../");
+}
+function read(snap, cwd, rel) {
+	return snap.text(join(cwd, rel)) ?? "";
+}
+/** True when `dir` is `ancestor` or lies beneath it. */
+function isWithin(dir, ancestor) {
+	return ancestor === "" || dir === ancestor || dir.startsWith(`${ancestor}/`);
+}
+/** Local module sources and declared variable names of one directory's configuration. */
+function dirFacts(snap, cwd, files) {
+	const modules = [];
+	const variables = /* @__PURE__ */ new Set();
+	for (const file of files) {
+		const text = read(snap, cwd, file);
+		if (file.endsWith(".json")) {
+			try {
+				const doc = JSON.parse(text);
+				for (const name of Object.keys(doc.variable ?? {})) variables.add(name);
+				for (const block of Object.values(doc.module ?? {})) {
+					const source = block.source;
+					if (typeof source === "string" && /^\.\.?\//.test(source)) modules.push(source);
+				}
+			} catch {}
+			continue;
+		}
+		for (const block of parseModuleBlocks(text)) if (block.kind === "local") modules.push(block.source);
+		for (const m of text.matchAll(/(?:^|\n)\s*variable\s+"?([A-Za-z0-9_-]+)"?/g)) if (m[1]) variables.add(m[1]);
+	}
+	return {
+		modules,
+		variables
+	};
+}
+/** The names a variable file assigns at its top level. */
+function varFileKeys(text, json) {
+	if (json) try {
+		const doc = JSON.parse(text);
+		return doc && typeof doc === "object" && !Array.isArray(doc) ? Object.keys(doc) : [];
+	} catch {
+		return [];
+	}
+	const keys = [];
+	let depth = 0;
+	for (let i = 0; i < text.length; i++) {
+		const skip = skipNonCode(text, i);
+		if (skip) {
+			i = skip.end;
+			continue;
+		}
+		const ch = text[i];
+		if ("{[(".includes(ch)) depth++;
+		else if ("}])".includes(ch)) depth = Math.max(0, depth - 1);
+		else if (depth === 0 && /[A-Za-z_]/.test(ch) && !/[\w-]/.test(text[i - 1] ?? "")) {
+			const m = /^([A-Za-z_][\w-]*)[ \t]*=(?!=)/.exec(text.slice(i, i + 200));
+			if (m?.[1]) {
+				keys.push(m[1]);
+				i += m[0].length - 1;
+			}
+		}
+	}
+	return keys;
+}
+const tokens = (path) => path.replace(/\.auto\.tfvars(?:\.json)?$|\.tfvars(?:\.json)?$/, "").toLowerCase().split(/[-_./]+/).filter(Boolean);
+/**
+* The root a `-var-file` file belongs to, or why none could be chosen. A
+* candidate declares at least half of the variables the file sets. Among
+* several, the deepest one the file lives inside wins, then the one whose path
+* shares the most words with the file's (`config/staging.tfvars` and
+* `envs/staging`), then a root at the top of the tree.
+*/
+function matchRoot(file, keys, roots) {
+	if (keys.length === 0) return { reason: "it sets no variables" };
+	const candidates = roots.filter((r) => {
+		const declared = keys.filter((k) => r.variables.has(k)).length;
+		return declared > 0 && declared * 2 >= keys.length;
+	});
+	if (candidates.length === 0) return { reason: "no root module declares its variables" };
+	if (candidates.length === 1) return { root: candidates[0].dir };
+	const dir = dirOf$4(file);
+	const inside = candidates.filter((r) => r.dir !== "" && isWithin(dir, r.dir)).sort((a, b) => b.dir.length - a.dir.length);
+	if (inside[0]) return { root: inside[0].dir };
+	const words = new Set(tokens(file));
+	const scored = candidates.map((r) => ({
+		dir: r.dir,
+		score: tokens(r.dir).filter((t) => words.has(t)).length
+	})).sort((a, b) => b.score - a.score);
+	if (scored[0] && scored[0].score > 0 && scored[0].score !== scored[1]?.score) return { root: scored[0].dir };
+	if (candidates.find((r) => r.dir === "")) return { root: "" };
+	return { reason: `it fits several root modules (${candidates.map((r) => r.dir).join(", ")}) — name its root in var_files` };
+}
+/** Terraform's load order: terraform.tfvars, terraform.tfvars.json, then *.auto.tfvars by name. */
+function autoOrder(files) {
+	const first = files.filter((f) => posix.basename(f).startsWith("terraform.tfvars")).sort();
+	const rest = files.filter((f) => !posix.basename(f).startsWith("terraform.tfvars"));
+	return [...first, ...rest.sort((a, b) => compareText(posix.basename(a), posix.basename(b)))];
+}
+/** The tree's root modules, what each reaches, and the variable files each loads. */
+function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
+	const filesByDir = /* @__PURE__ */ new Map();
+	for (const suffix of CONFIG_SUFFIXES$1) for (const file of snap.walk(cwd, suffix).files) {
+		const dir = dirOf$4(file);
+		filesByDir.set(dir, [...filesByDir.get(dir) ?? [], file]);
+	}
+	const tfDirs = [...filesByDir.keys()].sort();
+	const facts = new Map(tfDirs.map((d) => [d, dirFacts(snap, cwd, filesByDir.get(d) ?? [])]));
+	const outsideFacts = /* @__PURE__ */ new Map();
+	const unresolved = /* @__PURE__ */ new Map();
+	const outsideDir = (dir, from) => {
+		let hit = outsideFacts.get(dir);
+		if (!hit) {
+			const files = snap.filesIn(join(cwd, dir), CONFIG_SUFFIXES$1).map((f) => posix.join(dir, f.split(/[\\/]/).pop()));
+			if (files.length === 0) {
+				if (!unresolved.has(dir)) unresolved.set(dir, from);
+				return;
+			}
+			hit = {
+				files,
+				facts: dirFacts(snap, cwd, files)
+			};
+			outsideFacts.set(dir, hit);
+		}
+		return hit;
+	};
+	const filesOf = (dir) => isOutsideScanDir(dir) ? outsideFacts.get(dir)?.files ?? [] : filesByDir.get(dir) ?? [];
+	const modulesOf = (dir) => {
+		const modules = isOutsideScanDir(dir) ? outsideFacts.get(dir)?.facts.modules ?? [] : facts.get(dir)?.modules ?? [];
+		const found = [];
+		for (const source of modules) {
+			const d = moduleDir(dir, source);
+			if (isOutsideScanDir(d) ? outsideDir(d, dir) : facts.has(d)) found.push(d);
+		}
+		return found;
+	};
+	const rootDirs = resolveRoots(cwd, snap).map((r) => r.relDir);
+	const closures = /* @__PURE__ */ new Map();
+	for (const root of rootDirs) {
+		const seen = /* @__PURE__ */ new Set([root]);
+		const queue = [root];
+		for (let dir = queue.shift(); dir !== void 0; dir = queue.shift()) for (const next of modulesOf(dir)) if (!seen.has(next)) {
+			seen.add(next);
+			queue.push(next);
+		}
+		closures.set(root, [...seen].sort());
+	}
+	const rootSet = new Set(rootDirs);
+	const moduleDirs = new Set([...closures.values()].flat().filter((d) => !rootSet.has(d)));
+	const varFiles = [...snap.walk(cwd, ".tfvars").files, ...snap.walk(cwd, ".tfvars.json").files].sort();
+	const auto = /* @__PURE__ */ new Map();
+	const passed = /* @__PURE__ */ new Map();
+	const unmatched = [];
+	const add = (m, root, file) => {
+		const list = m.get(root) ?? [];
+		if (!list.includes(file)) m.set(root, [...list, file]);
+	};
+	const named = /* @__PURE__ */ new Set();
+	for (const { root, file } of explicit) {
+		const r = joinRel("", root);
+		const f = joinRel("", file);
+		if (r === null || f === null || !rootSet.has(r)) {
+			unmatched.push({
+				file,
+				reason: `var_files names ${root || "."}, which is not a root module`
+			});
+			continue;
+		}
+		named.add(f);
+		add(passed, r, f);
+	}
+	const variablesOf = rootDirs.map((dir) => ({
+		dir,
+		variables: facts.get(dir)?.variables ?? /* @__PURE__ */ new Set()
+	}));
+	for (const file of varFiles) {
+		if (named.has(file)) continue;
+		const dir = dirOf$4(file);
+		if (rootSet.has(dir) && AUTO_TFVARS.test(posix.basename(file))) {
+			add(auto, dir, file);
+			continue;
+		}
+		if (moduleDirs.has(dir)) continue;
+		const match = matchRoot(file, varFileKeys(read(snap, cwd, file), file.endsWith(".json")), variablesOf);
+		if ("root" in match) add(passed, match.root, file);
+		else unmatched.push({
+			file,
+			reason: match.reason
+		});
+	}
+	return {
+		roots: rootDirs.map((dir) => {
+			const closure = closures.get(dir) ?? [dir];
+			return {
+				dir,
+				closure,
+				autoVarFiles: autoOrder(auto.get(dir) ?? []),
+				varFiles: passed.get(dir) ?? [],
+				source: closure.flatMap((d) => filesOf(d)).map((f) => read(snap, cwd, f)).join("\n")
+			};
+		}),
+		tfDirs,
+		unmatched,
+		unresolvedModules: [...unresolved].map(([dir, from]) => ({
+			dir,
+			from
+		})).sort((x, y) => compareText(x.dir, y.dir))
+	};
+}
+/** `root=file` lines (the `var_files` setting) as mappings; malformed lines are reported. */
+function parseVarFileMappings(raw) {
+	const mappings = [];
+	const invalid = [];
+	for (const entry of (raw ?? "").split(/[\n,]/)) {
+		const line = entry.trim();
+		if (!line) continue;
+		const eq = line.indexOf("=");
+		const root = line.slice(0, eq).trim();
+		const file = line.slice(eq + 1).trim();
+		if (eq === -1 || !file) invalid.push(line);
+		else mappings.push({
+			root: root === "." ? "" : root,
+			file
+		});
+	}
+	return {
+		mappings,
+		invalid
+	};
+}
+/** Settings files that can change any finding in the tree. */
+const SCANNER_SETTINGS = /^(?:\.checkov\.ya?ml|\.trivyignore(?:\.yaml)?|trivy\.ya?ml|\.tflint\.hcl|\.arkwarden(?:\.baseline)?\.(?:ya?ml|json)|\.terraformrc|terraform\.rc)$/;
+/**
+* The directories a pull request's scan must cover, from the layouts of both
+* sides and the files it changed (relative to the scan directory). A root is
+* reached when a changed file lies in a directory of its closure, is one of
+* its variable files, or is named in its configuration (a policy read with
+* `file()`, wherever it lives); every directory of a reached root's closure is kept.
+* A changed configuration file no root reaches keeps its own directory, as a
+* whole-tree scan would have scanned it. A changed file outside the scan directory
+* (`../../modules/sg/main.tf`) reaches the roots whose closure holds its directory.
+* Null — scan everything — when a scanner or ArkWarden settings file changed.
+*/
+function scopeFor(layouts, changed) {
+	const keep = /* @__PURE__ */ new Set();
+	const tfDirs = new Set(layouts.flatMap((l) => l.tfDirs));
+	for (const raw of changed) {
+		const file = raw.replace(/\\/g, "/");
+		const dir = dirOf$4(file);
+		const name = posix.basename(file);
+		const isConfig = CONFIG_SUFFIXES$1.some((s) => name.endsWith(s));
+		let reached = false;
+		for (const layout of layouts) for (const root of layout.roots) if (root.closure.includes(dir) || root.autoVarFiles.includes(file) || root.varFiles.includes(file) || !isConfig && root.source.includes(name)) {
+			for (const d of root.closure) keep.add(d);
+			reached = true;
+		}
+		if (reached) continue;
+		if (isConfig && tfDirs.has(dir)) keep.add(dir);
+		else if (!isOutsideScanDir(file) && SCANNER_SETTINGS.test(name)) return null;
+	}
+	return [...keep].sort();
+}
+/**
+* The directories to leave out of a scan that should cover only `keep`: every
+* configuration directory that is neither kept nor above a kept one, and only
+* the topmost of those, since skipping a directory skips what is beneath it.
+*/
+function skipDirsFor(tfDirs, keep) {
+	const kept = new Set(keep);
+	const skip = tfDirs.filter((d) => d !== "" && !kept.has(d) && !keep.some((k) => isWithin(k, d)));
+	return skip.filter((d) => !skip.some((o) => o !== d && isWithin(d, o))).sort();
+}
+// src/action/cloudReport.ts
+/**
+* The Action's report to ArkWarden Cloud, sent only when the workflow sets `cloud: true`.
+*
+* What is sent is the scan's findings and the gate's verdict, never the Terraform itself: each
+* finding's rule, severity, file and line, the scanner's message (secrets redacted) and its
+* suppression, but no source lines. The report is a full snapshot of the repository's default
+* branch (of `working-directory`, when one is set), so only a `push`, `schedule` or `workflow_dispatch` run on that branch reports; a pull
+* request, a merge group or any other event reports nothing, and so a fork can never send one.
+*
+* The credential is the workflow's GitHub Actions OIDC token (`permissions: id-token: write`,
+* with the ArkWarden GitHub App installed on the repository), or an ArkWarden organisation token
+* given as `api-token`. A report that cannot be sent is a warning, never a failed step: the
+* verdict and the outputs are the scan's, whatever the Cloud says.
+*/
+/** The events whose run is a scan of the branch it ran on, rather than of someone's change. */
+const REPORTED_EVENTS = [
+	"push",
+	"schedule",
+	"workflow_dispatch"
+];
+/** The Cloud takes at most this many bytes as sent (gzipped), and this many once decompressed. */
+const MAX_REPORT_BYTES = 4e6;
+const MAX_REPORT_JSON_BYTES = 16e6;
+const obj$4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+/**
+* Why this run must not report, or undefined when it may. Only a run that scanned the default
+* branch on its own account reports: its findings replace the repository's in the Cloud, so a scan
+* that left something unchecked (an inconclusive verdict) does not.
+*/
+function cloudReportSkip(env, payload, run) {
+	const event = env.GITHUB_EVENT_NAME ?? "";
+	if (!REPORTED_EVENTS.includes(event)) return `only push, schedule and workflow_dispatch runs are reported, and this is ${event ? `a ${event} run` : "not a workflow run"}`;
+	if (!/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY ?? "")) return "the repository is unknown (GITHUB_REPOSITORY)";
+	const defaultBranch = obj$4(payload?.repository)?.default_branch;
+	if (typeof defaultBranch === "string" && env.GITHUB_REF !== `refs/heads/${defaultBranch}`) return `only the default branch (${defaultBranch}) is reported`;
+	if (!run.scanned) return "there was no Terraform to scan";
+	if (run.failed) return "the scan failed, and an empty report would clear the repository's findings";
+	if (run.gaps.length > 0) {
+		const n = run.gaps.length;
+		return `the scan did not cover everything (${n} coverage gap${n === 1 ? "" : "s"}), and a partial snapshot would replace the findings held in ${PRODUCT_NAME} Cloud`;
+	}
+}
+/** One finding as the report carries it: no source lines, the message with secrets redacted. */
+function findingOf(c) {
+	const hint = c.remediation_hint?.trim();
+	const doc = ruleDocUrl(c);
+	const description = c.description?.trim();
+	return {
+		concern_id: capWire(c.id, WIRE_LIMITS.concern_id),
+		concern_key: concernKeyOf(c),
+		source: clipField("finding", "source", c.source),
+		rule_id: clipField("finding", "rule_id", c.rule_id),
+		severity: c.severity,
+		category: c.category,
+		assessability: "fail",
+		evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
+		...description ? { description: clipField("finding", "description", redactSecrets(description)) } : {},
+		file: clipField("finding", "file", c.location.file),
+		...c.location.line ? { line: c.location.line } : {},
+		...hint && !/^https?:\/\//i.test(hint) ? { remediation_hint: clipField("finding", "remediation_hint", redactSecrets(hint)) } : {},
+		...doc && doc.length <= WIRE_LIMITS.doc_url ? { doc_url: doc } : {},
+		...c.suppression ? {
+			suppressed: true,
+			suppression_reason: clipField("finding", "suppression_reason", redactSecrets(c.suppression.reason)),
+			suppression_source: c.suppression.source,
+			...c.suppression.expires ? { suppression_expires: clipField("finding", "suppression_expires", c.suppression.expires) } : {}
+		} : {}
+	};
+}
+/**
+* The gate's verdict as a `run.review` block of a run that belongs to no pull request: there is
+* no base, so `base_sha` repeats the head, the new findings are those not in the baseline, and
+* nothing was posted.
+*/
+function gateBlock(run, sha, rebase) {
+	if (!run.verdict) return void 0;
+	return {
+		base_sha: capWire(sha, WIRE_LIMITS.review_sha),
+		head_sha: capWire(sha, WIRE_LIMITS.review_sha),
+		introduced: run.newConcerns.length,
+		resolved: 0,
+		unchanged: Math.max(0, run.judged.length - run.newConcerns.length),
+		gate: run.verdict,
+		comments_posted: 0,
+		comments_withheld: 0,
+		suggestions_proven: 0,
+		suggestions_unproven: 0,
+		introduced_findings: run.newConcerns.slice(0, WIRE_LIMITS.review_findings).map((raw) => {
+			const c = rebase(raw);
+			return {
+				rule_id: clipField("review_finding", "rule_id", c.rule_id),
+				severity: c.severity,
+				file: clipField("review_finding", "file", c.location.file)
+			};
+		})
+	};
+}
+/** The local modules `cwd` calls from outside itself, as paths from the repository root. */
+function outsideModuleDirs(cwd, relDir) {
+	const outside = treeLayout(cwd).roots.flatMap((root) => root.closure).filter(isOutsideScanDir).map((dir) => posix.join(relDir, dir)).filter((dir) => !isOutsideScanDir(dir)).map((dir) => dir === "." ? "" : dir);
+	return [...new Set(outside)].sort();
+}
+/**
+* The `/report` body: a full snapshot of the findings in the scanned directory and the modules it
+* calls, and the gate. Pure.
+*/
+function buildReportBody(run, ctx) {
+	const rebase = (c) => rebaseConcern(c, ctx.relDir);
+	const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
+	const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
+	const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
+	const engine = {
+		name: CLI_BIN,
+		version: ctx.version
+	};
+	const gate = ctx.sha ? gateBlock(run, ctx.sha, rebase) : void 0;
+	return {
+		...ctx.sha ? { commit_sha: capWire(ctx.sha, WIRE_LIMITS.commit_sha) } : {},
+		posture: derivePosture(run.concerns.map((c) => ({
+			severity: c.severity,
+			assessability: "fail",
+			suppressed: c.suppression !== void 0
+		}))),
+		findings: concerns.map(findingOf),
+		run: {
+			...Number.isInteger(runNumber) && runNumber >= 0 ? { run_number: runNumber } : {},
+			...ctx.env.GITHUB_RUN_ID ? { external_run_id: clipField("run", "external_run_id", ctx.env.GITHUB_RUN_ID) } : {},
+			...ctx.env.GITHUB_EVENT_NAME ? { trigger: clipField("run", "trigger", ctx.env.GITHUB_EVENT_NAME) } : {},
+			status: "success",
+			...ctx.relDir ? {
+				scanned_dir: ctx.relDir,
+				scanned_module_dirs: ctx.moduleDirs?.slice(0, 1e3) ?? []
+			} : {},
+			...cut.length > 0 ? { incomplete_sources: cut } : {},
+			...engine.version.length > 0 && engine.version.length <= 64 ? { engine } : {},
+			...gate ? { review: gate } : {}
+		}
+	};
+}
+/** The body as sent: gzipped JSON, or an error naming the size the Cloud would refuse. */
+function encodeReportBody(body) {
+	const json = JSON.stringify(body);
+	const jsonBytes = Buffer.byteLength(json);
+	if (jsonBytes > MAX_REPORT_JSON_BYTES) throw new Error(`the report is ${jsonBytes} bytes of JSON, over the ${MAX_REPORT_JSON_BYTES} the Cloud takes`);
+	const gzipped = gzipSync(json);
+	if (gzipped.length > MAX_REPORT_BYTES) throw new Error(`the report is ${gzipped.length} bytes gzipped, over the ${MAX_REPORT_BYTES} the Cloud takes`);
+	return gzipped;
+}
+/**
+* The job's GitHub Actions OIDC token for the Cloud's audience, or undefined when the job may
+* not mint one (no `permissions: id-token: write`).
+*/
+async function mintOidcToken(env, fetchFn) {
+	const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
+	const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+	if (!url || !requestToken) return void 0;
+	const target = new URL(url);
+	target.searchParams.set("audience", OIDC_AUDIENCE);
+	const response = await fetchFn(target.toString(), {
+		headers: {
+			authorization: `Bearer ${requestToken}`,
+			accept: "application/json"
+		},
+		signal: AbortSignal.timeout(3e4)
+	});
+	if (!response.ok) throw new Error(`the OIDC token request answered ${response.status}`);
+	const value = obj$4(await response.json())?.value;
+	if (typeof value !== "string" || value === "") throw new Error("the OIDC token response held no token");
+	return value;
+}
+/** A Cloud answer worth asking again: the server's trouble, not its verdict. */
+var RetryableStatus = class extends Error {
+	status;
+	constructor(status) {
+		super(`${PRODUCT_NAME} Cloud answered ${status}`);
+		this.status = status;
+	}
+};
+/** Report the run to ArkWarden Cloud. Never throws: every failure is a warning in the log. */
+async function reportToCloud(input, wf) {
+	const skip = cloudReportSkip(input.env, input.payload, input.run);
+	if (skip) {
+		wf.info(`not reported to ${PRODUCT_NAME} Cloud: ${skip}`);
+		return;
+	}
+	const fetchFn = input.fetch ?? ((url, init) => fetch(url, init));
+	const warn = (message) => wf.annotate({
+		level: "warning",
+		message: `${PRODUCT_NAME} Cloud report: ${message}`
+	});
+	try {
+		let credential = input.apiToken;
+		if (credential) registerSecret(credential);
+		else {
+			credential = await mintOidcToken(input.env, fetchFn) ?? "";
+			if (!credential) {
+				warn("not sent: no credential. Grant the job the id-token write permission (with the ArkWarden GitHub App installed), or set api-token");
+				return;
+			}
+			registerSecret(credential);
+		}
+		const relDir = relative(input.workspace, input.cwd).split(sep).join(posix.sep);
+		const body = buildReportBody(input.run, {
+			env: input.env,
+			relDir,
+			moduleDirs: relDir ? outsideModuleDirs(input.cwd, relDir) : [],
+			sha: input.sha,
+			version: input.version
+		});
+		const payload = encodeReportBody(body);
+		const reportKey = randomUUID();
+		const repository = input.env.GITHUB_REPOSITORY;
+		const url = `${CLOUD_URL}/api/repo/${repository}/report`;
+		const response = await retry(async () => {
+			const r = await fetchFn(url, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${credential}`,
+					"idempotency-key": reportKey,
+					"content-type": "application/json",
+					"content-encoding": "gzip"
+				},
+				body: new Uint8Array(payload),
+				redirect: "error",
+				signal: AbortSignal.timeout(3e4)
+			});
+			if (r.status >= 500 || r.status === 429) {
+				await r.body?.cancel();
+				throw new RetryableStatus(r.status);
+			}
+			return r;
+		}, {
+			delaysMs: input.delaysMs ?? [2e3, 4e3],
+			label: "cloud report",
+			shouldRetry: (error) => error instanceof RetryableStatus || error instanceof TypeError
+		});
+		if (!response.ok) {
+			const detail = (await response.text().catch(() => "")).slice(0, 500);
+			warn(`not accepted (${response.status})${detail ? `: ${detail}` : ""}`);
+			return;
+		}
+		wf.info(`reported ${body.findings.length} finding(s) to ${PRODUCT_NAME} Cloud`);
+	} catch (error) {
+		warn(`not sent: ${errorMessage(error)}`);
+	}
+}
+// src/action/event.ts
+/**
+* What the Action reads from the workflow event: the repository's visibility, the pull
+* request a run belongs to, and whether the checked-out tree may be executed.
+*/
+const obj$3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+const str$3 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
+function readPayload(path) {
+	if (!path) return null;
+	try {
+		return obj$3(JSON.parse(readFileSync(path, "utf8"))) ?? null;
+	} catch {
+		return null;
+	}
+}
+/**
+* The repository's visibility as the event states it. One it does not state is `public`:
+* treating an unknown repository as private would publish a public one's weak spots.
+*/
+function visibilityOf(payload) {
+	const repository = obj$3(payload?.repository);
+	const visibility = repository?.visibility;
+	if (visibility === "public" || visibility === "private" || visibility === "internal") return visibility;
+	if (repository?.private === true) return "private";
+	return "public";
+}
+/** The pull request of a `pull_request` run, or null on any other event. */
+function pullRequestOf(eventName, payload) {
+	if (eventName !== "pull_request") return null;
+	const pr = obj$3(payload?.pull_request);
+	const base = obj$3(pr?.base);
+	const head = obj$3(pr?.head);
+	const number = pr?.number;
+	const baseRef = str$3(base?.ref);
+	const baseSha = str$3(base?.sha);
+	if (typeof number !== "number" || !baseRef || !baseSha) return null;
+	const baseRepo = str$3(obj$3(base?.repo)?.full_name);
+	const headRepo = str$3(obj$3(head?.repo)?.full_name);
+	return {
+		number,
+		baseRef,
+		baseSha,
+		headSha: str$3(head?.sha),
+		fromFork: !baseRepo || !headRepo || baseRepo !== headRepo
+	};
+}
+/**
+* Events that carry no text or code an outsider controls, started by someone the workflow
+* chose. An allow-list: an event GitHub adds later is untrusted until someone decides.
+*/
+const OWN_CODE_EVENTS = /* @__PURE__ */ new Set([
+	"push",
+	"schedule",
+	"workflow_dispatch",
+	"repository_dispatch",
+	"merge_group"
+]);
+/**
+* Why the checked-out tree must not be executed (terraform init and validate start the
+* providers it names), or undefined when it may be. `auto` trusts a run on the repository's
+* own code: the events above, and a pull request from a branch of the same repository.
+*/
+function untrustedReason(trustTree, eventName, payload) {
+	if (trustTree === "true") return void 0;
+	if (trustTree === "false") return "the trust-tree input is false";
+	const pr = pullRequestOf(eventName, payload);
+	if (pr) return pr.fromFork ? `pull request #${pr.number} comes from a fork` : void 0;
+	if (eventName && OWN_CODE_EVENTS.has(eventName)) return void 0;
+	return `the ${eventName ?? "unknown"} event may check out code the repository did not review`;
+}
+// src/action/privacy.ts
+function findingDetail(visibility, details) {
+	if (details === "full") return "all";
+	if (details === "counts") return "none";
+	return visibility === "public" ? "introduced" : "all";
 }
 // src/action/stdio.ts
 /**
@@ -34300,58 +40287,6 @@ var Workflow = class {
 		if (file) this.append(file, `${markdown}\n`);
 	}
 };
-// src/mcp/terraform/treeTrust.ts
-/**
-* Whether the checked-out Terraform may be executed.
-*
-* `terraform init`, `validate`, `plan` and `show` are plugin loaders: `validate`
-* starts every provider binary the tree's `required_providers` names, and `plan`
-* evaluates `data "external"`, which runs any program. On a tree an outsider
-* wrote (a fork's pull request) that is code execution as the runner user, with
-* the job's environment one `/proc/<pid>/environ` read away. So when the tree is
-* untrusted only the static scanners read it, and the tools that would execute
-* it report "not run" — never a pass.
-*
-* Process-wide on purpose: one run is one process, the scanners take only a
-* directory, and a tree that was untrusted once stays untrusted (a later
-* `checkout_pr` of a same-repo PR does not scrub what a fork left on disk).
-*/
-let untrustedReason;
-/** Record that this run's tree came from somewhere that must not be executed. */
-function markTreeUntrusted(reason) {
-	if (untrustedReason !== void 0) return;
-	untrustedReason = reason;
-	log.warning(`» ${reason} — terraform init/validate/plan will not run on it; static scanners only`);
-}
-/** Why the tree must not be executed, or undefined when it may be. */
-function untrustedTreeReason() {
-	return untrustedReason;
-}
-/**
-* Terraform subcommands that never load a provider or evaluate configuration:
-* formatting is a pure parse, and the version probe reads no tree at all. Every
-* other subcommand is refused on an untrusted tree — an allow-list, so a
-* subcommand added later is refused until someone decides it is safe.
-*/
-const STATIC_SUBCOMMANDS = /* @__PURE__ */ new Set([
-	"fmt",
-	"version",
-	"-version",
-	"-help",
-	"--help"
-]);
-/** True when `args` (a terraform/tofu argv) would execute the tree's providers or data sources. */
-function executesTree(args) {
-	const sub = args.find((a) => !a.startsWith("-")) ?? args[0];
-	return sub === void 0 || !STATIC_SUBCOMMANDS.has(sub);
-}
-/**
-* The sentence every "not run" outcome carries, so a reader of the job log, the
-* tool result or the summary sees the same words and cannot take absence for success.
-*/
-function notRunReason(what, why = untrustedReason) {
-	return `not run: ${what} executes provider plugins from the checked-out code, which is untrusted (${why ?? "unknown origin"}). Only static scanners ran; this is neither a pass nor a failure.`;
-}
 // node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/nodes/identity.js
 var require_identity = /* @__PURE__ */ __commonJSMin(((exports) => {
 	const ALIAS = Symbol.for("yaml.alias");
@@ -41189,5421 +47124,6 @@ function loadArkwardenConfig(cwd) {
 function invalidConfigError(name, warnings) {
 	return /* @__PURE__ */ new Error(`${name} is invalid, so the run stops instead of falling back to defaults that would switch gate settings off: ${warnings.join("; ")}`);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/exitHandler.js
-/** How long the exit handlers get to finish before the process exits anyway. */
-const HANDLER_DEADLINE_MS = 1e4;
-const handlers = /* @__PURE__ */ new Set();
-let installed = false;
-/**
-* Register a handler to run when the process receives SIGINT or SIGTERM.
-* Returns a dispose function that removes the handler.
-*/
-function onExitSignal(handler) {
-	installSignalHandlers();
-	handlers.add(handler);
-	return () => {
-		handlers.delete(handler);
-	};
-}
-function installSignalHandlers() {
-	if (installed) return;
-	installed = true;
-	async function handleSignal(signal) {
-		let timer;
-		const deadline = new Promise((resolve) => {
-			timer = setTimeout(resolve, HANDLER_DEADLINE_MS);
-			timer.unref();
-		});
-		await Promise.race([Promise.allSettled([...handlers].map((h) => Promise.try(h, signal))), deadline]);
-		clearTimeout(timer);
-		exitWithSignal(signal);
-	}
-	process.on("SIGINT", handleSignal);
-	process.on("SIGTERM", handleSignal);
-}
-function exitWithSignal(signal) {
-	process.exit(128 + os$1.constants.signals[signal]);
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/subprocess.js
-const activeChildren = /* @__PURE__ */ new Map();
-function trackChild(options) {
-	installSignalHandler();
-	activeChildren.set(options.child, {
-		killGroup: options.killGroup ?? false,
-		...options.signalGroup ? { signalGroup: options.signalGroup } : {}
-	});
-}
-function untrackChild(child) {
-	activeChildren.delete(child);
-}
-/** Whether anything is still running in the process group led by `pid`. */
-function groupIsAlive(pid) {
-	try {
-		process.kill(-pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-}
-function killTrackedChildren() {
-	for (const [child, { killGroup, signalGroup }] of activeChildren) {
-		if (signalGroup) try {
-			signalGroup("SIGKILL");
-			continue;
-		} catch {}
-		if (killGroup && child.pid) try {
-			process.kill(-child.pid, "SIGKILL");
-			continue;
-		} catch {}
-		child.kill("SIGKILL");
-	}
-}
-let handlersInstalled = false;
-function installSignalHandler() {
-	if (handlersInstalled) return;
-	handlersInstalled = true;
-	process.once("exit", killTrackedChildren);
-	onExitSignal(async (signal) => {
-		const count = activeChildren.size;
-		if (count > 0) log$1.info(`» received ${signal}, stopping ${count} subprocess(es)...`);
-		await terminateTrackedChildren(SIGNAL_GRACE_MS);
-	});
-}
-/**
-* How long tracked children get to act on SIGTERM when the host itself is signalled, before
-* the SIGKILL. Inside the exit handler's own 10 s deadline, so a child that ignores it still
-* costs the caller no more than this.
-*/
-const SIGNAL_GRACE_MS = 3e3;
-const SIGNAL_POLL_MS = 50;
-/**
-* Stop every tracked child the way a CI runner cancelling a job expects: SIGTERM first, so a
-* terraform holding a state lock can release it, then SIGKILL for whatever is still there after
-* `graceMs`. A group is only done when every member has gone, not when its leader has.
-*/
-async function terminateTrackedChildren(graceMs) {
-	const pending = [...activeChildren].map(([child, { killGroup, signalGroup }]) => ({
-		child,
-		killGroup,
-		signalGroup
-	}));
-	const signalAll = (signal) => {
-		for (const { child, killGroup, signalGroup } of pending) {
-			if (signalGroup) try {
-				signalGroup(signal);
-				continue;
-			} catch {}
-			if (killGroup && child.pid) try {
-				process.kill(-child.pid, signal);
-				continue;
-			} catch {}
-			try {
-				child.kill(signal);
-			} catch {}
-		}
-	};
-	const sweep = () => {
-		for (let i = pending.length - 1; i >= 0; i--) {
-			const { child, killGroup, signalGroup } = pending[i];
-			if (!(killGroup && child.pid && !signalGroup ? groupIsAlive(child.pid) : child.exitCode === null && child.signalCode === null)) pending.splice(i, 1);
-		}
-		return pending.length > 0;
-	};
-	signalAll("SIGTERM");
-	const deadline = Date.now() + graceMs;
-	while (sweep() && Date.now() < deadline) await new Promise((done) => setTimeout(done, SIGNAL_POLL_MS));
-	if (sweep()) signalAll("SIGKILL");
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shell.js
-/** big-PR `git diff` output can far exceed node's 1 MiB default. */
-const DEFAULT_MAX_BUFFER = 67108864;
-/**
-* Environment that makes git read no user or system configuration.
-*
-* `HOME` and `XDG_CONFIG_HOME` are in the default safe list, so a bare git child reads
-* `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, and the system file. Any of them can
-* run a program (`core.fsmonitor`, `core.gitProxy`, `gpg.program`) or move a credential
-* (`url.<base>.insteadOf`, `http.proxy`, `http.sslVerify`, `include.path`), and whatever
-* can write one of them as the same user has made the call do its bidding.
-* `GIT_CONFIG_GLOBAL` replaces BOTH the home and the XDG file, `GIT_CONFIG_NOSYSTEM`
-* drops the system one, and the next two block configuration injected through the
-* environment (the `KEY_n`/`VALUE_n` form and the legacy quoted list). `GIT_PROXY_COMMAND`
-* empty stops `core.gitProxy` from any file running a program for a `git://` remote. The
-* repository's own `.git/config` is still read: pass `-c` overrides, as `gitExec` does for
-* `safe.directory`, for anything that must not come from there.
-*/
-const GIT_CONFIG_ISOLATION_ENV = Object.freeze({
-	GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-	GIT_CONFIG_NOSYSTEM: "1",
-	GIT_CONFIG_COUNT: "0",
-	GIT_CONFIG_PARAMETERS: "",
-	GIT_PROXY_COMMAND: ""
-});
-/**
-* Repository-config keys that make git run a program, pinned on the command line, which
-* wins over anything in the repository's `.git/config`. A workspace an agent can write to
-* can hold `core.fsmonitor`, a hook (`core.hooksPath` or `.git/hooks`), `core.sshCommand`, a
-* `credential.helper`, a signing program (`gpg.program` with `commit.gpgSign`) or an editor, and the next host-side `git status`, `commit` or `fetch` would run
-* it with the host's authority, outside the agent's sandbox. Every key here is
-* single-valued, where the last value wins; `core.gitProxy` is multi-valued and the first
-* wins, so it is handled by the environment instead (see `GIT_CONFIG_ISOLATION_ENV`).
-* This list leaves out `core.hooksPath`, which a caller that opts into hooks must keep
-* out; `gitExec` adds it.
-*
-* Not covered: programs named by a user-chosen section (`filter.<name>.*`,
-* `diff.<name>.command|textconv`, `merge.<name>.driver`) and `diff.external`, which can not
-* be neutralised without knowing the name or breaking the command, so a caller that runs
-* `diff`, `add` or `merge` in a workspace the agent can write to must still deny the writes
-* to `.git/config` and `.gitattributes`.
-*/
-const GIT_PROGRAM_PINS = Object.freeze([
-	"core.fsmonitor=false",
-	"core.sshCommand=ssh",
-	"protocol.git.allow=never",
-	"credential.helper=",
-	"core.askPass=",
-	"core.pager=cat",
-	"protocol.ext.allow=never",
-	"protocol.file.allow=never",
-	"commit.gpgSign=false",
-	"tag.gpgSign=false",
-	"push.gpgSign=false",
-	"tag.forceSignAnnotated=false",
-	"gpg.program=gpg",
-	"gpg.ssh.program=ssh-keygen",
-	"gpg.x509.program=gpgsm",
-	"core.editor=true",
-	"sequence.editor=true",
-	"core.alternateRefsCommand="
-].flatMap((setting) => ["-c", setting]));
-Object.freeze([
-	"-c",
-	`core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
-	...GIT_PROGRAM_PINS
-]);
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/gitExec.js
-/** `GIT_CONFIG_ISOLATION_ENV`'s value for `name`: one list of what isolates git, not two. */
-function isolation(name) {
-	const value = GIT_CONFIG_ISOLATION_ENV[name];
-	if (value === void 0) throw new Error(`GIT_CONFIG_ISOLATION_ENV has no ${name}`);
-	return value;
-}
-/**
-* Environment that makes git read neither the user's nor the system's configuration, nor any
-* handed down through `GIT_CONFIG_PARAMETERS`. `GIT_CONFIG_COUNT` is set by `isolatedGitEnv`,
-* which replaces any count an earlier step exported.
-*/
-const GIT_ISOLATION_ENV = Object.freeze({
-	GIT_CONFIG_GLOBAL: isolation("GIT_CONFIG_GLOBAL"),
-	GIT_CONFIG_NOSYSTEM: isolation("GIT_CONFIG_NOSYSTEM"),
-	GIT_CONFIG_PARAMETERS: isolation("GIT_CONFIG_PARAMETERS")
-});
-/**
-* Keys that make git start a program, as `key: value` for the command-line scope: hooks off,
-* `diff.external` off, then `GIT_PROGRAM_PINS` (fsmonitor, ssh command, credential helper,
-* signing programs, editors, pager), which is a flat `-c key=value` argv list.
-*/
-const GIT_PROGRAM_CONFIG = Object.freeze({
-	"core.hooksPath": "/dev/null",
-	"diff.external": "",
-	...Object.fromEntries(GIT_PROGRAM_PINS.filter((arg) => arg !== "-c").map((pin) => {
-		const at = pin.indexOf("=");
-		return [pin.slice(0, at), pin.slice(at + 1)];
-	}))
-});
-/**
-* Transport and proxy limits for the host's own git: https only (no `file`, `ext`, `ssh` or
-* `git` remote can be reached through a planted URL), and no `core.gitProxy` program, which a
-* `-c` value cannot override because git keeps the first one it reads.
-*/
-const GIT_TRANSPORT_ENV = Object.freeze({
-	GIT_ALLOW_PROTOCOL: "https",
-	GIT_PROXY_COMMAND: ""
-});
-/**
-* The environment for one isolated git call: the isolation set, `safe.directory` and the call's
-* own `config` as `GIT_CONFIG_*` entries, then `env` on top.
-*/
-function isolatedGitEnv(options = {}) {
-	const config = {
-		...options.config,
-		"safe.directory": "*"
-	};
-	const env = {
-		...GIT_ISOLATION_ENV,
-		GIT_CONFIG_COUNT: String(Object.keys(config).length)
-	};
-	Object.entries(config).forEach(([key, value], index) => {
-		env[`GIT_CONFIG_KEY_${index}`] = key;
-		env[`GIT_CONFIG_VALUE_${index}`] = value;
-	});
-	return {
-		...env,
-		...options.env
-	};
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/home.js
-/**
-* The home directory a sandboxed shell runs with.
-*
-* A shell that shares the runner's HOME with the host writes where the host's own spawns
-* read their user configuration from, outside the sandbox: a `~/.gitconfig` with
-* `core.fsmonitor`, a tool's rc file naming a plugin directory or an override. Anything the
-* shell appended there ran later with the run's secrets. So the shell gets a home of its own,
-* in the run's temp dir (the host's `tempDir`, see `host.ts`), with the XDG directories under
-* it, and the runner's real home is mounted read-only in the shell's namespace (see
-* `homeSealCommands` in `seal.ts`). What the shell's tools write to their caches and config
-* stays in this directory.
-*/
-/** The directory under the run's temp dir that holds the shell's home. */
-const SHELL_HOME_DIRNAME = "shell-home";
-/** the names the shell's environment points at the throwaway home, with their sub-paths. */
-const HOME_VARIABLES = {
-	XDG_CONFIG_HOME: [".config"],
-	XDG_DATA_HOME: [".local", "share"],
-	XDG_CACHE_HOME: [".cache"],
-	XDG_STATE_HOME: [".local", "state"],
-	XDG_RUNTIME_DIR: [".run"]
-};
-let fallbackHome;
-/**
-* The shell's home: `<run temp dir>/shell-home`, created when missing. When the host has
-* no temp dir, a private directory under the system temp dir, once per process.
-*/
-function shellHomeDir() {
-	const tempDir = getSandboxHost().tempDir();
-	if (tempDir) {
-		const home = join(tempDir, SHELL_HOME_DIRNAME);
-		mkdirSync(home, {
-			recursive: true,
-			mode: 448
-		});
-		return home;
-	}
-	fallbackHome ??= mkdtempSync(join(tmpdir(), "shell-home-"));
-	return fallbackHome;
-}
-/**
-* `HOME` and the XDG directories for the sandboxed shell, all under its own home and all
-* created. They replace the runner's, which the environment allow-list otherwise passes on.
-*/
-function shellHomeEnv(home = shellHomeDir()) {
-	const env = { HOME: home };
-	for (const [name, parts] of Object.entries(HOME_VARIABLES)) {
-		const dir = join(home, ...parts);
-		mkdirSync(dir, {
-			recursive: true,
-			mode: 448
-		});
-		env[name] = dir;
-	}
-	return env;
-}
-/** the temp directory a tool with a home of its own gets, under that home */
-const PRIVATE_TMP = ".tmp";
-/**
-* The environment for a command whose home is `home` and nothing the shell shares: `HOME`, the
-* XDG directories and `TMPDIR` under it. Nothing is created here (the home is a mount point on
-* the host and a tmpfs only inside the command's namespace); `privateHomeDirs` lists what the
-* command's own start-up creates.
-*/
-function privateHomeEnv(home) {
-	const env = {
-		HOME: home,
-		TMPDIR: join(home, PRIVATE_TMP)
-	};
-	for (const [name, parts] of Object.entries(HOME_VARIABLES)) env[name] = join(home, ...parts);
-	return env;
-}
-/** the directories `privateHomeEnv` points at, each of which must exist before the command starts. */
-function privateHomeDirs(home) {
-	return Object.values(privateHomeEnv(home)).filter((dir) => dir !== home);
-}
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/constants.js
-var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = {
-		MAX_LENGTH: 256,
-		MAX_SAFE_COMPONENT_LENGTH: 16,
-		MAX_SAFE_BUILD_LENGTH: 250,
-		MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER || 
-		/* istanbul ignore next */ 0x1fffffffffffff,
-		WHITESPACE_CHARACTERS: [
-			"	",
-			"\n",
-			"\v",
-			"\f",
-			"\r",
-			" ",
-			"\xA0",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			" ",
-			"\u2028",
-			"\u2029",
-			" ",
-			" ",
-			"　",
-			"﻿"
-		],
-		RELEASE_TYPES: [
-			"major",
-			"premajor",
-			"minor",
-			"preminor",
-			"patch",
-			"prepatch",
-			"prerelease"
-		],
-		SEMVER_SPEC_VERSION: "2.0.0",
-		FLAG_INCLUDE_PRERELEASE: 1,
-		FLAG_LOOSE: 2
-	};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/debug.js
-var require_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = typeof process === "object" && process.env && process.env.NODE_DEBUG && /\bsemver\b/i.test(process.env.NODE_DEBUG) ? (...args) => console.error("SEMVER", ...args) : () => {};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/re.js
-var require_re = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const { MAX_SAFE_COMPONENT_LENGTH, MAX_SAFE_BUILD_LENGTH, MAX_LENGTH } = require_constants();
-	const debug = require_debug();
-	exports = module.exports = {};
-	const re = exports.re = [];
-	const safeRe = exports.safeRe = [];
-	const src = exports.src = [];
-	const safeSrc = exports.safeSrc = [];
-	const t = exports.t = {};
-	let R = 0;
-	const LETTERDASHNUMBER = "[a-zA-Z0-9-]";
-	const safeRegexReplacements = [
-		["\\s", 1],
-		["\\d", MAX_LENGTH],
-		[LETTERDASHNUMBER, MAX_SAFE_BUILD_LENGTH]
-	];
-	const makeSafeRegex = (value) => {
-		for (const [token, max] of safeRegexReplacements) value = value.split(`${token}*`).join(`${token}{0,${max}}`).split(`${token}+`).join(`${token}{1,${max}}`);
-		return value;
-	};
-	const createToken = (name, value, isGlobal) => {
-		const safe = makeSafeRegex(value);
-		const index = R++;
-		debug(name, index, value);
-		t[name] = index;
-		src[index] = value;
-		safeSrc[index] = safe;
-		re[index] = new RegExp(value, isGlobal ? "g" : void 0);
-		safeRe[index] = new RegExp(safe, isGlobal ? "g" : void 0);
-	};
-	createToken("NUMERICIDENTIFIER", "0|[1-9]\\d*");
-	createToken("NUMERICIDENTIFIERLOOSE", "\\d+");
-	createToken("NONNUMERICIDENTIFIER", `\\d*[a-zA-Z-]${LETTERDASHNUMBER}*`);
-	createToken("MAINVERSION", `(${src[t.NUMERICIDENTIFIER]})\\.(${src[t.NUMERICIDENTIFIER]})\\.(${src[t.NUMERICIDENTIFIER]})`);
-	createToken("MAINVERSIONLOOSE", `(${src[t.NUMERICIDENTIFIERLOOSE]})\\.(${src[t.NUMERICIDENTIFIERLOOSE]})\\.(${src[t.NUMERICIDENTIFIERLOOSE]})`);
-	createToken("PRERELEASEIDENTIFIER", `(?:${src[t.NONNUMERICIDENTIFIER]}|${src[t.NUMERICIDENTIFIER]})`);
-	createToken("PRERELEASEIDENTIFIERLOOSE", `(?:${src[t.NONNUMERICIDENTIFIER]}|${src[t.NUMERICIDENTIFIERLOOSE]})`);
-	createToken("PRERELEASE", `(?:-(${src[t.PRERELEASEIDENTIFIER]}(?:\\.${src[t.PRERELEASEIDENTIFIER]})*))`);
-	createToken("PRERELEASELOOSE", `(?:-?(${src[t.PRERELEASEIDENTIFIERLOOSE]}(?:\\.${src[t.PRERELEASEIDENTIFIERLOOSE]})*))`);
-	createToken("BUILDIDENTIFIER", `${LETTERDASHNUMBER}+`);
-	createToken("BUILD", `(?:\\+(${src[t.BUILDIDENTIFIER]}(?:\\.${src[t.BUILDIDENTIFIER]})*))`);
-	createToken("FULLPLAIN", `v?${src[t.MAINVERSION]}${src[t.PRERELEASE]}?${src[t.BUILD]}?`);
-	createToken("FULL", `^${src[t.FULLPLAIN]}$`);
-	createToken("LOOSEPLAIN", `[v=\\s]*${src[t.MAINVERSIONLOOSE]}${src[t.PRERELEASELOOSE]}?${src[t.BUILD]}?`);
-	createToken("LOOSE", `^${src[t.LOOSEPLAIN]}$`);
-	createToken("GTLT", "((?:<|>)?=?)");
-	createToken("XRANGEIDENTIFIERLOOSE", `${src[t.NUMERICIDENTIFIERLOOSE]}|x|X|\\*`);
-	createToken("XRANGEIDENTIFIER", `${src[t.NUMERICIDENTIFIER]}|x|X|\\*`);
-	createToken("XRANGEPLAIN", `[v=\\s]*(${src[t.XRANGEIDENTIFIER]})(?:\\.(${src[t.XRANGEIDENTIFIER]})(?:\\.(${src[t.XRANGEIDENTIFIER]})(?:${src[t.PRERELEASE]})?${src[t.BUILD]}?)?)?`);
-	createToken("XRANGEPLAINLOOSE", `[v=\\s]*(${src[t.XRANGEIDENTIFIERLOOSE]})(?:\\.(${src[t.XRANGEIDENTIFIERLOOSE]})(?:\\.(${src[t.XRANGEIDENTIFIERLOOSE]})(?:${src[t.PRERELEASELOOSE]})?${src[t.BUILD]}?)?)?`);
-	createToken("XRANGE", `^${src[t.GTLT]}\\s*${src[t.XRANGEPLAIN]}$`);
-	createToken("XRANGELOOSE", `^${src[t.GTLT]}\\s*${src[t.XRANGEPLAINLOOSE]}$`);
-	createToken("COERCEPLAIN", `(^|[^\\d])(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}})(?:\\.(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}}))?(?:\\.(\\d{1,${MAX_SAFE_COMPONENT_LENGTH}}))?`);
-	createToken("COERCE", `${src[t.COERCEPLAIN]}(?:$|[^\\d])`);
-	createToken("COERCEFULL", src[t.COERCEPLAIN] + `(?:${src[t.PRERELEASE]})?(?:${src[t.BUILD]})?(?:$|[^\\d])`);
-	createToken("COERCERTL", src[t.COERCE], true);
-	createToken("COERCERTLFULL", src[t.COERCEFULL], true);
-	createToken("LONETILDE", "(?:~>?)");
-	createToken("TILDETRIM", `(\\s*)${src[t.LONETILDE]}\\s+`, true);
-	exports.tildeTrimReplace = "$1~";
-	createToken("TILDE", `^${src[t.LONETILDE]}${src[t.XRANGEPLAIN]}$`);
-	createToken("TILDELOOSE", `^${src[t.LONETILDE]}${src[t.XRANGEPLAINLOOSE]}$`);
-	createToken("LONECARET", "(?:\\^)");
-	createToken("CARETTRIM", `(\\s*)${src[t.LONECARET]}\\s+`, true);
-	exports.caretTrimReplace = "$1^";
-	createToken("CARET", `^${src[t.LONECARET]}${src[t.XRANGEPLAIN]}$`);
-	createToken("CARETLOOSE", `^${src[t.LONECARET]}${src[t.XRANGEPLAINLOOSE]}$`);
-	createToken("COMPARATORLOOSE", `^${src[t.GTLT]}\\s*(${src[t.LOOSEPLAIN]})$|^$`);
-	createToken("COMPARATOR", `^${src[t.GTLT]}\\s*(${src[t.FULLPLAIN]})$|^$`);
-	createToken("COMPARATORTRIM", `(\\s*)${src[t.GTLT]}\\s*(${src[t.LOOSEPLAIN]}|${src[t.XRANGEPLAIN]})`, true);
-	exports.comparatorTrimReplace = "$1$2$3";
-	createToken("HYPHENRANGE", `^\\s*(${src[t.XRANGEPLAIN]})\\s+-\\s+(${src[t.XRANGEPLAIN]})\\s*$`);
-	createToken("HYPHENRANGELOOSE", `^\\s*(${src[t.XRANGEPLAINLOOSE]})\\s+-\\s+(${src[t.XRANGEPLAINLOOSE]})\\s*$`);
-	createToken("STAR", "(<|>)?=?\\s*\\*");
-	createToken("GTE0", "^\\s*>=\\s*0\\.0\\.0\\s*$");
-	createToken("GTE0PRE", "^\\s*>=\\s*0\\.0\\.0-0\\s*$");
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/parse-options.js
-var require_parse_options = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const looseOption = Object.freeze({ loose: true });
-	const emptyOpts = Object.freeze({});
-	const parseOptions = (options) => {
-		if (!options) return emptyOpts;
-		if (typeof options !== "object") return looseOption;
-		return options;
-	};
-	module.exports = parseOptions;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/identifiers.js
-var require_identifiers = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const numeric = /^[0-9]+$/;
-	const compareIdentifiers = (a, b) => {
-		if (typeof a === "number" && typeof b === "number") return a === b ? 0 : a < b ? -1 : 1;
-		const anum = numeric.test(a);
-		const bnum = numeric.test(b);
-		if (anum && bnum) {
-			a = +a;
-			b = +b;
-		}
-		return a === b ? 0 : anum && !bnum ? -1 : bnum && !anum ? 1 : a < b ? -1 : 1;
-	};
-	const rcompareIdentifiers = (a, b) => compareIdentifiers(b, a);
-	module.exports = {
-		compareIdentifiers,
-		rcompareIdentifiers
-	};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/semver.js
-var require_semver$1 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const debug = require_debug();
-	const { MAX_LENGTH, MAX_SAFE_INTEGER } = require_constants();
-	const { safeRe: re, t } = require_re();
-	const parseOptions = require_parse_options();
-	const { compareIdentifiers } = require_identifiers();
-	const isPrereleaseIdentifier = (prerelease, identifier) => {
-		const identifiers = identifier.split(".");
-		if (identifiers.length > prerelease.length) return false;
-		for (let i = 0; i < identifiers.length; i++) if (compareIdentifiers(prerelease[i], identifiers[i]) !== 0) return false;
-		return true;
-	};
-	module.exports = class SemVer {
-		constructor(version, options) {
-			options = parseOptions(options);
-			if (version instanceof SemVer) {
-				if (version.loose === !!options.loose && version.includePrerelease === !!options.includePrerelease) return version;
-				else version = version.version;
-			} else if (typeof version !== "string") throw new TypeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
-			if (version.length > MAX_LENGTH) throw new TypeError(`version is longer than ${MAX_LENGTH} characters`);
-			debug("SemVer", version, options);
-			this.options = options;
-			this.loose = !!options.loose;
-			this.includePrerelease = !!options.includePrerelease;
-			const m = version.trim().match(options.loose ? re[t.LOOSE] : re[t.FULL]);
-			if (!m) throw new TypeError(`Invalid Version: ${version}`);
-			this.raw = version;
-			this.major = +m[1];
-			this.minor = +m[2];
-			this.patch = +m[3];
-			if (this.major > MAX_SAFE_INTEGER || this.major < 0) throw new TypeError("Invalid major version");
-			if (this.minor > MAX_SAFE_INTEGER || this.minor < 0) throw new TypeError("Invalid minor version");
-			if (this.patch > MAX_SAFE_INTEGER || this.patch < 0) throw new TypeError("Invalid patch version");
-			if (!m[4]) this.prerelease = [];
-			else this.prerelease = m[4].split(".").map((id) => {
-				if (/^[0-9]+$/.test(id)) {
-					const num = +id;
-					if (num >= 0 && num < MAX_SAFE_INTEGER) return num;
-				}
-				return id;
-			});
-			this.build = m[5] ? m[5].split(".") : [];
-			this.format();
-		}
-		format() {
-			this.version = `${this.major}.${this.minor}.${this.patch}`;
-			if (this.prerelease.length) this.version += `-${this.prerelease.join(".")}`;
-			return this.version;
-		}
-		toString() {
-			return this.version;
-		}
-		compare(other) {
-			debug("SemVer.compare", this.version, this.options, other);
-			if (!(other instanceof SemVer)) {
-				if (typeof other === "string" && other === this.version) return 0;
-				other = new SemVer(other, this.options);
-			}
-			if (other.version === this.version) return 0;
-			return this.compareMain(other) || this.comparePre(other);
-		}
-		compareMain(other) {
-			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
-			if (this.major < other.major) return -1;
-			if (this.major > other.major) return 1;
-			if (this.minor < other.minor) return -1;
-			if (this.minor > other.minor) return 1;
-			if (this.patch < other.patch) return -1;
-			if (this.patch > other.patch) return 1;
-			return 0;
-		}
-		comparePre(other) {
-			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
-			if (this.prerelease.length && !other.prerelease.length) return -1;
-			else if (!this.prerelease.length && other.prerelease.length) return 1;
-			else if (!this.prerelease.length && !other.prerelease.length) return 0;
-			let i = 0;
-			do {
-				const a = this.prerelease[i];
-				const b = other.prerelease[i];
-				debug("prerelease compare", i, a, b);
-				if (a === void 0 && b === void 0) return 0;
-				else if (b === void 0) return 1;
-				else if (a === void 0) return -1;
-				else if (a === b) continue;
-				else return compareIdentifiers(a, b);
-			} while (++i);
-		}
-		compareBuild(other) {
-			if (!(other instanceof SemVer)) other = new SemVer(other, this.options);
-			let i = 0;
-			do {
-				const a = this.build[i];
-				const b = other.build[i];
-				debug("build compare", i, a, b);
-				if (a === void 0 && b === void 0) return 0;
-				else if (b === void 0) return 1;
-				else if (a === void 0) return -1;
-				else if (a === b) continue;
-				else return compareIdentifiers(a, b);
-			} while (++i);
-		}
-		inc(release, identifier, identifierBase) {
-			if (release.startsWith("pre")) {
-				if (!identifier && identifierBase === false) throw new Error("invalid increment argument: identifier is empty");
-				if (identifier) {
-					const match = `-${identifier}`.match(this.options.loose ? re[t.PRERELEASELOOSE] : re[t.PRERELEASE]);
-					if (!match || match[1] !== identifier) throw new Error(`invalid identifier: ${identifier}`);
-				}
-			}
-			switch (release) {
-				case "premajor":
-					this.prerelease.length = 0;
-					this.patch = 0;
-					this.minor = 0;
-					this.major++;
-					this.inc("pre", identifier, identifierBase);
-					break;
-				case "preminor":
-					this.prerelease.length = 0;
-					this.patch = 0;
-					this.minor++;
-					this.inc("pre", identifier, identifierBase);
-					break;
-				case "prepatch":
-					this.prerelease.length = 0;
-					this.inc("patch", identifier, identifierBase);
-					this.inc("pre", identifier, identifierBase);
-					break;
-				case "prerelease":
-					if (this.prerelease.length === 0) this.inc("patch", identifier, identifierBase);
-					this.inc("pre", identifier, identifierBase);
-					break;
-				case "release":
-					if (this.prerelease.length === 0) throw new Error(`version ${this.raw} is not a prerelease`);
-					this.prerelease.length = 0;
-					break;
-				case "major":
-					if (this.minor !== 0 || this.patch !== 0 || this.prerelease.length === 0) this.major++;
-					this.minor = 0;
-					this.patch = 0;
-					this.prerelease = [];
-					break;
-				case "minor":
-					if (this.patch !== 0 || this.prerelease.length === 0) this.minor++;
-					this.patch = 0;
-					this.prerelease = [];
-					break;
-				case "patch":
-					if (this.prerelease.length === 0) this.patch++;
-					this.prerelease = [];
-					break;
-				case "pre": {
-					const base = Number(identifierBase) ? 1 : 0;
-					if (this.prerelease.length === 0) this.prerelease = [base];
-					else {
-						let i = this.prerelease.length;
-						while (--i >= 0) if (typeof this.prerelease[i] === "number") {
-							this.prerelease[i]++;
-							i = -2;
-						}
-						if (i === -1) {
-							if (identifier === this.prerelease.join(".") && identifierBase === false) throw new Error("invalid increment argument: identifier already exists");
-							this.prerelease.push(base);
-						}
-					}
-					if (identifier) {
-						let prerelease = [identifier, base];
-						if (identifierBase === false) prerelease = [identifier];
-						if (isPrereleaseIdentifier(this.prerelease, identifier)) {
-							const prereleaseBase = this.prerelease[identifier.split(".").length];
-							if (isNaN(prereleaseBase)) this.prerelease = prerelease;
-						} else this.prerelease = prerelease;
-					}
-					break;
-				}
-				default: throw new Error(`invalid increment argument: ${release}`);
-			}
-			this.raw = this.format();
-			if (this.build.length) this.raw += `+${this.build.join(".")}`;
-			return this;
-		}
-	};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/parse.js
-var require_parse = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const parse = (version, options, throwErrors = false) => {
-		if (version instanceof SemVer) return version;
-		try {
-			return new SemVer(version, options);
-		} catch (er) {
-			if (!throwErrors) return null;
-			throw er;
-		}
-	};
-	module.exports = parse;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/valid.js
-var require_valid$1 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const parse = require_parse();
-	const valid = (version, options) => {
-		const v = parse(version, options);
-		return v ? v.version : null;
-	};
-	module.exports = valid;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/clean.js
-var require_clean = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const parse = require_parse();
-	const clean = (version, options) => {
-		const s = parse(version.trim().replace(/^[=v]+/, ""), options);
-		return s ? s.version : null;
-	};
-	module.exports = clean;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/inc.js
-var require_inc = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const inc = (version, release, options, identifier, identifierBase) => {
-		if (typeof options === "string") {
-			identifierBase = identifier;
-			identifier = options;
-			options = void 0;
-		}
-		try {
-			return new SemVer(version instanceof SemVer ? version.version : version, options).inc(release, identifier, identifierBase).version;
-		} catch (er) {
-			return null;
-		}
-	};
-	module.exports = inc;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/diff.js
-var require_diff = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const parse = require_parse();
-	const diff = (version1, version2) => {
-		const v1 = parse(version1, null, true);
-		const v2 = parse(version2, null, true);
-		const comparison = v1.compare(v2);
-		if (comparison === 0) return null;
-		const v1Higher = comparison > 0;
-		const highVersion = v1Higher ? v1 : v2;
-		const lowVersion = v1Higher ? v2 : v1;
-		const highHasPre = !!highVersion.prerelease.length;
-		if (!!lowVersion.prerelease.length && !highHasPre) {
-			if (!lowVersion.patch && !lowVersion.minor) return "major";
-			if (lowVersion.compareMain(highVersion) === 0) {
-				if (lowVersion.minor && !lowVersion.patch) return "minor";
-				return "patch";
-			}
-		}
-		const prefix = highHasPre ? "pre" : "";
-		if (v1.major !== v2.major) return prefix + "major";
-		if (v1.minor !== v2.minor) return prefix + "minor";
-		if (v1.patch !== v2.patch) return prefix + "patch";
-		return "prerelease";
-	};
-	module.exports = diff;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/major.js
-var require_major = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const major = (a, loose) => new SemVer(a, loose).major;
-	module.exports = major;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/minor.js
-var require_minor = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const minor = (a, loose) => new SemVer(a, loose).minor;
-	module.exports = minor;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/patch.js
-var require_patch = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const patch = (a, loose) => new SemVer(a, loose).patch;
-	module.exports = patch;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/prerelease.js
-var require_prerelease = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const parse = require_parse();
-	const prerelease = (version, options) => {
-		const parsed = parse(version, options);
-		return parsed && parsed.prerelease.length ? parsed.prerelease : null;
-	};
-	module.exports = prerelease;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare.js
-var require_compare = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const compare = (a, b, loose) => new SemVer(a, loose).compare(new SemVer(b, loose));
-	module.exports = compare;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/rcompare.js
-var require_rcompare = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const rcompare = (a, b, loose) => compare(b, a, loose);
-	module.exports = rcompare;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare-loose.js
-var require_compare_loose = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const compareLoose = (a, b) => compare(a, b, true);
-	module.exports = compareLoose;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/compare-build.js
-var require_compare_build = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const compareBuild = (a, b, loose) => {
-		const versionA = new SemVer(a, loose);
-		const versionB = new SemVer(b, loose);
-		return versionA.compare(versionB) || versionA.compareBuild(versionB);
-	};
-	module.exports = compareBuild;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/sort.js
-var require_sort = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compareBuild = require_compare_build();
-	const sort = (list, loose) => list.sort((a, b) => compareBuild(a, b, loose));
-	module.exports = sort;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/rsort.js
-var require_rsort = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compareBuild = require_compare_build();
-	const rsort = (list, loose) => list.sort((a, b) => compareBuild(b, a, loose));
-	module.exports = rsort;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/gt.js
-var require_gt = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const gt = (a, b, loose) => compare(a, b, loose) > 0;
-	module.exports = gt;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/lt.js
-var require_lt = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const lt = (a, b, loose) => compare(a, b, loose) < 0;
-	module.exports = lt;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/eq.js
-var require_eq = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const eq = (a, b, loose) => compare(a, b, loose) === 0;
-	module.exports = eq;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/neq.js
-var require_neq = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const neq = (a, b, loose) => compare(a, b, loose) !== 0;
-	module.exports = neq;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/gte.js
-var require_gte = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const gte = (a, b, loose) => compare(a, b, loose) >= 0;
-	module.exports = gte;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/lte.js
-var require_lte = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const compare = require_compare();
-	const lte = (a, b, loose) => compare(a, b, loose) <= 0;
-	module.exports = lte;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/cmp.js
-var require_cmp = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const eq = require_eq();
-	const neq = require_neq();
-	const gt = require_gt();
-	const gte = require_gte();
-	const lt = require_lt();
-	const lte = require_lte();
-	const cmp = (a, op, b, loose) => {
-		switch (op) {
-			case "===":
-				if (typeof a === "object") a = a.version;
-				if (typeof b === "object") b = b.version;
-				return a === b;
-			case "!==":
-				if (typeof a === "object") a = a.version;
-				if (typeof b === "object") b = b.version;
-				return a !== b;
-			case "":
-			case "=":
-			case "==": return eq(a, b, loose);
-			case "!=": return neq(a, b, loose);
-			case ">": return gt(a, b, loose);
-			case ">=": return gte(a, b, loose);
-			case "<": return lt(a, b, loose);
-			case "<=": return lte(a, b, loose);
-			default: throw new TypeError(`Invalid operator: ${op}`);
-		}
-	};
-	module.exports = cmp;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/coerce.js
-var require_coerce = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const parse = require_parse();
-	const { safeRe: re, t } = require_re();
-	const coerce = (version, options) => {
-		if (version instanceof SemVer) return version;
-		if (typeof version === "number") version = String(version);
-		if (typeof version !== "string") return null;
-		options = options || {};
-		let match = null;
-		if (!options.rtl) match = version.match(options.includePrerelease ? re[t.COERCEFULL] : re[t.COERCE]);
-		else {
-			const coerceRtlRegex = options.includePrerelease ? re[t.COERCERTLFULL] : re[t.COERCERTL];
-			let next;
-			while ((next = coerceRtlRegex.exec(version)) && (!match || match.index + match[0].length !== version.length)) {
-				if (!match || next.index + next[0].length !== match.index + match[0].length) match = next;
-				coerceRtlRegex.lastIndex = next.index + next[1].length + next[2].length;
-			}
-			coerceRtlRegex.lastIndex = -1;
-		}
-		if (match === null) return null;
-		const major = match[2];
-		const minor = match[3] || "0";
-		const patch = match[4] || "0";
-		const prerelease = options.includePrerelease && match[5] ? `-${match[5]}` : "";
-		const build = options.includePrerelease && match[6] ? `+${match[6]}` : "";
-		return parse(`${major}.${minor}.${patch}${prerelease}${build}`, options);
-	};
-	module.exports = coerce;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/truncate.js
-var require_truncate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const parse = require_parse();
-	const constants = require_constants();
-	const SemVer = require_semver$1();
-	const truncate = (version, truncation, options) => {
-		if (!constants.RELEASE_TYPES.includes(truncation)) return null;
-		const clonedVersion = cloneInputVersion(version, options);
-		return clonedVersion && doTruncation(clonedVersion, truncation);
-	};
-	const cloneInputVersion = (version, options) => {
-		const versionStringToParse = version instanceof SemVer ? version.version : version;
-		return parse(versionStringToParse, options);
-	};
-	const doTruncation = (version, truncation) => {
-		if (isPrerelease(truncation)) return version.version;
-		version.prerelease = [];
-		switch (truncation) {
-			case "major":
-				version.minor = 0;
-				version.patch = 0;
-				break;
-			case "minor": version.patch = 0;
-		}
-		return version.format();
-	};
-	const isPrerelease = (type) => {
-		return type.startsWith("pre");
-	};
-	module.exports = truncate;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/lrucache.js
-var require_lrucache = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	var LRUCache = class {
-		constructor() {
-			this.max = 1e3;
-			this.map = /* @__PURE__ */ new Map();
-		}
-		get(key) {
-			const value = this.map.get(key);
-			if (value === void 0) return;
-			else {
-				this.map.delete(key);
-				this.map.set(key, value);
-				return value;
-			}
-		}
-		delete(key) {
-			return this.map.delete(key);
-		}
-		set(key, value) {
-			if (!this.delete(key) && value !== void 0) {
-				if (this.map.size >= this.max) {
-					const firstKey = this.map.keys().next().value;
-					this.delete(firstKey);
-				}
-				this.map.set(key, value);
-			}
-			return this;
-		}
-	};
-	module.exports = LRUCache;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/internal/trim-comparator-whitespace.js
-var require_trim_comparator_whitespace = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const { MAX_LENGTH, MAX_SAFE_BUILD_LENGTH, WHITESPACE_CHARACTERS } = require_constants();
-	/**
-	* Remembers the last two rows of digits so their characters need not be reread.
-	* Positions start at -1 until a row has been found.
-	*
-	* @typedef {object} DigitRunCache
-	* @property {number} start The first character of the most recently found row.
-	* @property {number} end The position after that row's last character.
-	* @property {number} previousStart The first character of the previous row.
-	* @property {number} previousEnd The position after the previous row.
-	*/
-	const whitespace = /* @__PURE__ */ new Uint8Array(65536);
-	for (const char of WHITESPACE_CHARACTERS) whitespace[char.charCodeAt(0)] = 1;
-	/**
-	* Checks whether a character is whitespace, like a space, tab, or newline.
-	* Looking past the end of the string returns false.
-	*
-	* @param {string|undefined} char One character, or undefined past the string's end.
-	* @returns {boolean} Whether the character is whitespace.
-	* @example isWhitespace(' ') // true
-	* @example isWhitespace('1') // false
-	*/
-	const isWhitespace = (char) => char !== void 0 && whitespace[char.charCodeAt(0)] === 1;
-	/**
-	* Checks for v, =, or whitespace before the version number.
-	* These are historical version prefixes, not range operators:
-	* < and > are handled separately, as are tilde and caret ranges.
-	*
-	* @param {string|undefined} char One character to check.
-	* @returns {boolean} Whether the character can belong to a version prefix.
-	* @example isVersionPrefix('=') // true
-	* @example isVersionPrefix('>') // false
-	*/
-	const isVersionPrefix = (char) => char === "v" || char === "=" || isWhitespace(char);
-	/**
-	* Checks whether a character is one of the digits 0 through 9.
-	*
-	* @param {string|undefined} char One character to check.
-	* @returns {boolean} Whether the character is an ASCII digit.
-	* @example isDigit('7') // true
-	* @example isDigit('.') // false
-	*/
-	const isDigit = (char) => char !== void 0 && char >= "0" && char <= "9";
-	/**
-	* Checks whether a character is an English letter, uppercase or lowercase.
-	*
-	* @param {string|undefined} char One character to check.
-	* @returns {boolean} Whether the character is an ASCII letter.
-	* @example isLetter('b') // true
-	* @example isLetter('7') // false
-	*/
-	const isLetter = (char) => char !== void 0 && (char >= "a" && char <= "z" || char >= "A" && char <= "Z");
-	/**
-	* Checks for a letter, digit, or hyphen: the characters allowed inside
-	* prerelease and build names such as beta-1.
-	*
-	* @param {string|undefined} char One character to check.
-	* @returns {boolean} Whether the character can be part of an identifier.
-	* @example isIdentifierCharacter('-') // true
-	* @example isIdentifierCharacter('.') // false; dots separate identifiers
-	*/
-	const isIdentifierCharacter = (char) => isDigit(char) || isLetter(char) || char === "-";
-	/**
-	* Checks whether a version component can begin here: with a digit or
-	* a wildcard such as x, X, or *.
-	*
-	* @param {string|undefined} char One character to check.
-	* @returns {boolean} Whether a number or wildcard can start with this character.
-	* @example isVersionStart('x') // true
-	* @example isVersionStart('v') // false; v belongs to the prefix
-	*/
-	const isVersionStart = (char) => isDigit(char) || char === "x" || char === "X" || char === "*";
-	/**
-	* Finds the end of a row of digits, but returns no more than limit digits.
-	* Remembers the last two rows so looking at them again does not reread them.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position of the first character to check.
-	* @param {number} limit The most digit characters the returned match can include.
-	* @param {DigitRunCache} digitRuns Shared cache of digit-run positions, updated in place.
-	* @returns {number} The position after the matched digits, or start if none match.
-	* @example findDigitsEndIndex('123abc', 0, 10, digitRuns) // 3, pointing at a
-	* @example findDigitsEndIndex('123abc', 0, 2, digitRuns) // 2, pointing at the unread 3
-	*/
-	const findDigitsEndIndex = (range, start, limit, digitRuns) => {
-		if (!isDigit(range[start])) return start;
-		if (start >= digitRuns.start && start < digitRuns.end) return Math.min(start + limit, digitRuns.end);
-		if (start >= digitRuns.previousStart && start < digitRuns.previousEnd) return Math.min(start + limit, digitRuns.previousEnd);
-		let end = start + 1;
-		while (isDigit(range[end])) end++;
-		digitRuns.previousStart = digitRuns.start;
-		digitRuns.previousEnd = digitRuns.end;
-		digitRuns.start = start;
-		digitRuns.end = end;
-		return Math.min(start + limit, end);
-	};
-	/**
-	* Reads a number using the old regex's length and leading-zero rules.
-	* Strict mode reads just the first zero in 012; loose mode can read all three.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the number should begin.
-	* @param {boolean} loose Whether to allow leading zeros.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the matched digits, not their numeric value.
-	* @example findVersionNumberEndIndex('012', 0, false, digitRuns) // 1
-	* @example findVersionNumberEndIndex('012', 0, true, digitRuns) // 3
-	*/
-	const findVersionNumberEndIndex = (range, start, loose, digitRuns) => {
-		if (!loose && range[start] === "0") return start + 1;
-		return findDigitsEndIndex(range, start, loose ? MAX_LENGTH : MAX_LENGTH + 1, digitRuns);
-	};
-	/**
-	* Reads one piece of a prerelease name, such as beta or 1 in beta.1.
-	* Tries the letter-or-hyphen form first, then the number-only form.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the identifier should begin.
-	* @param {boolean} loose Whether numeric identifiers may have leading zeros.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the identifier, or start if none matches.
-	* @example findPrereleaseIdentifierEndIndex('beta.1', 0, false, digitRuns) // 4, at the dot
-	* @example findPrereleaseIdentifierEndIndex('001beta', 0, false, digitRuns) // 7
-	*/
-	const findPrereleaseIdentifierEndIndex = (range, start, loose, digitRuns) => {
-		const digitsEnd = findDigitsEndIndex(range, start, MAX_LENGTH, digitRuns);
-		if (isLetter(range[digitsEnd]) || range[digitsEnd] === "-") {
-			let end = digitsEnd + 1;
-			const limit = end + MAX_SAFE_BUILD_LENGTH;
-			while (end < limit && isIdentifierCharacter(range[end])) end++;
-			return end;
-		}
-		return findVersionNumberEndIndex(range, start, loose, digitRuns);
-	};
-	/**
-	* Reads a prerelease suffix such as -beta.1, one dot-separated piece at a time.
-	* Loose mode also allows the name without its opening hyphen.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the suffix should begin, including -.
-	* @param {boolean} loose Whether the opening hyphen is optional and zeros allowed.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the matched suffix, or start if absent.
-	* @example findPrereleaseEndIndex('-beta.1+sha', 0, false, digitRuns) // 7, at the plus
-	* @example findPrereleaseEndIndex('beta', 0, false, digitRuns) // 0; no opening hyphen
-	*/
-	const findPrereleaseEndIndex = (range, start, loose, digitRuns) => {
-		const hyphen = range[start] === "-";
-		if (!loose && !hyphen) return start;
-		const identifierStart = start + (hyphen ? 1 : 0);
-		let end = findPrereleaseIdentifierEndIndex(range, identifierStart, loose, digitRuns);
-		if (end === identifierStart) {
-			if (!loose || !hyphen) return start;
-			end = findPrereleaseIdentifierEndIndex(range, start, loose, digitRuns);
-		}
-		while (range[end] === ".") {
-			const next = findPrereleaseIdentifierEndIndex(range, end + 1, loose, digitRuns);
-			if (next === end + 1) break;
-			end = next;
-		}
-		return end;
-	};
-	/**
-	* Reads one build-name piece, such as sha or 123 in +sha.123.
-	* Stops at a disallowed character or the old regex's length limit.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the identifier should begin.
-	* @returns {number} The position after the identifier, or start if none matches.
-	* @example findBuildIdentifierEndIndex('sha.123', 0) // 3, at the dot
-	* @example findBuildIdentifierEndIndex('001', 0) // 3; leading zeros are allowed
-	*/
-	const findBuildIdentifierEndIndex = (range, start) => {
-		let end = start;
-		while (end - start < MAX_SAFE_BUILD_LENGTH && isIdentifierCharacter(range[end])) end++;
-		return end;
-	};
-	/**
-	* Reads optional build metadata such as +sha.123.
-	* Leaves the position unchanged if there is no plus sign followed by a name.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the opening + should be.
-	* @returns {number} The position after the matched metadata, or start if absent.
-	* @example findBuildEndIndex('+sha.123 <2', 0) // 8, at the space
-	* @example findBuildEndIndex('+', 0) // 0; a plus sign alone is not a match
-	*/
-	const findBuildEndIndex = (range, start) => {
-		if (range[start] !== "+") return start;
-		let end = findBuildIdentifierEndIndex(range, start + 1);
-		if (end === start + 1) return start;
-		while (range[end] === ".") {
-			const next = findBuildIdentifierEndIndex(range, end + 1);
-			if (next === end + 1) break;
-			end = next;
-		}
-		return end;
-	};
-	/**
-	* Reads three numbers separated by dots, then any prerelease and build suffixes.
-	* Uses loose rules, so forms such as 01.02.03beta can match here.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position of the first number, after any prefix.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the version match, or start if none matches.
-	* @example findLooseFullVersionEndIndex('1.2.3-beta+sha <2', 0, digitRuns) // 14
-	* @example findLooseFullVersionEndIndex('1.2', 0, digitRuns) // 0; needs three numbers
-	*/
-	const findLooseFullVersionEndIndex = (range, start, digitRuns) => {
-		let end = start;
-		for (let component = 0; component < 3; component++) {
-			const next = findVersionNumberEndIndex(range, end, true, digitRuns);
-			if (next === end) return start;
-			end = next;
-			if (component < 2) {
-				if (range[end] !== ".") return start;
-				end++;
-			}
-		}
-		const prereleaseEnd = findPrereleaseEndIndex(range, end, true, digitRuns);
-		return findBuildEndIndex(range, prereleaseEnd);
-	};
-	/**
-	* Reads one component of a partial or wildcard version, such as 2 or x in 2.x.
-	* Numbers use strict leading-zero rules; wildcards take up one character.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position where the component should begin.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the component, or start if none matches.
-	* @example findPartialVersionComponentEndIndex('2.x', 0, digitRuns) // 1, at the dot
-	* @example findPartialVersionComponentEndIndex('2.x', 2, digitRuns) // 3, after x
-	*/
-	const findPartialVersionComponentEndIndex = (range, start, digitRuns) => {
-		if (isDigit(range[start])) return findVersionNumberEndIndex(range, start, false, digitRuns);
-		return isVersionStart(range[start]) ? start + 1 : start;
-	};
-	/**
-	* Reads up to three components, allowing forms such as 1, 1.2, or 1.x.
-	* After the third component, also reads any strict prerelease and build suffixes.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position of a number or wildcard, after any prefix.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position after the matched version text.
-	* @example findPartialVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
-	* @example findPartialVersionEndIndex('1.', 0, digitRuns) // 1; the trailing dot is unread
-	*/
-	const findPartialVersionEndIndex = (range, start, digitRuns) => {
-		let end = findPartialVersionComponentEndIndex(range, start, digitRuns);
-		for (let component = 0; component < 2; component++) {
-			if (range[end] !== ".") return end;
-			const next = findPartialVersionComponentEndIndex(range, end + 1, digitRuns);
-			if (next === end + 1) return end;
-			end = next;
-		}
-		const prereleaseEnd = findPrereleaseEndIndex(range, end, false, digitRuns);
-		return findBuildEndIndex(range, prereleaseEnd);
-	};
-	/**
-	* Finds where a version match ends, without deciding whether the range is valid.
-	* Tries a loose full version first, then a partial or wildcard version, just
-	* like the old regex's LOOSEPLAIN and XRANGEPLAIN alternatives.
-	*
-	* @param {string} range The text to read; it is not changed.
-	* @param {number} start The position of a number or wildcard, after any prefix.
-	* @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
-	* @returns {number} The position where scanning the next candidate can resume.
-	* @example findVersionEndIndex('1.2.3 <2', 0, digitRuns) // 5, at the space
-	* @example findVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
-	*/
-	const findVersionEndIndex = (range, start, digitRuns) => {
-		const fullVersionEnd = findLooseFullVersionEndIndex(range, start, digitRuns);
-		return fullVersionEnd !== start ? fullVersionEnd : findPartialVersionEndIndex(range, start, digitRuns);
-	};
-	/**
-	* Finds the one whitespace character the old replacement would remove.
-	* Keeps leading whitespace, skips an optional operator, and checks immediately
-	* after it. Returns -1 if there is nothing to remove.
-	*
-	* @param {string} range The text containing a candidate already found by the caller.
-	* @param {number} matchStart The candidate's position, including leading whitespace.
-	* @returns {number} The position of the removable whitespace, or -1 if absent.
-	* @example findRemovableWhitespaceIndex(' > 1', 0) // 2; keep the space at position 0
-	* @example findRemovableWhitespaceIndex('>1', 0) // -1
-	*/
-	const findRemovableWhitespaceIndex = (range, matchStart) => {
-		let position = matchStart;
-		if (isWhitespace(range[position])) position++;
-		if (range[position] === "<" || range[position] === ">") position++;
-		if (range[position] === "=") position++;
-		return isWhitespace(range[position]) ? position : -1;
-	};
-	/**
-	* Joins an operator to its version, turning > 1.2.3 into >1.2.3.
-	* Copies everything else according to the old regex's matching rules.
-	* Moves forward through prefixes and whole versions to avoid repeatedly
-	* searching the same characters on long inputs.
-	*
-	* @param {string} range The range text to process; the original string is unchanged.
-	* @returns {string} The range with matched operator whitespace removed.
-	* @example trimComparatorWhitespace('> 1.2.3 < 2') // '>1.2.3 <2'
-	* @example trimComparatorWhitespace('> invalid') // '> invalid'
-	*/
-	const trimComparatorWhitespace = (range) => {
-		let result = "";
-		let copyFrom = 0;
-		let cursor = 0;
-		const digitRuns = {
-			start: -1,
-			end: -1,
-			previousStart: -1,
-			previousEnd: -1
-		};
-		while (cursor < range.length) {
-			const matchStart = cursor;
-			if (range[cursor] === "<" || range[cursor] === ">") cursor++;
-			else if (!isVersionPrefix(range[cursor]) && !isVersionStart(range[cursor])) {
-				cursor++;
-				continue;
-			}
-			while (cursor < range.length && isVersionPrefix(range[cursor])) cursor++;
-			if (!isVersionStart(range[cursor])) continue;
-			const whitespacePosition = findRemovableWhitespaceIndex(range, matchStart);
-			if (whitespacePosition !== -1) {
-				result += range.slice(copyFrom, whitespacePosition);
-				copyFrom = whitespacePosition + 1;
-			}
-			cursor = findVersionEndIndex(range, cursor, digitRuns);
-		}
-		return result + range.slice(copyFrom);
-	};
-	module.exports = trimComparatorWhitespace;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/range.js
-var require_range = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SPACE_CHARACTERS = /\s+/g;
-	module.exports = class Range {
-		constructor(range, options) {
-			options = parseOptions(options);
-			if (range instanceof Range) {
-				if (range.loose === !!options.loose && range.includePrerelease === !!options.includePrerelease) return range;
-				else return new Range(range.raw, options);
-			}
-			if (range instanceof Comparator) {
-				this.raw = range.value;
-				this.set = [[range]];
-				this.formatted = void 0;
-				return this;
-			}
-			this.options = options;
-			this.loose = !!options.loose;
-			this.includePrerelease = !!options.includePrerelease;
-			this.raw = range.trim().replace(SPACE_CHARACTERS, " ");
-			this.set = this.raw.split("||").map((r) => this.parseRange(r.trim())).filter((c) => c.length);
-			if (!this.set.length) throw new TypeError(`Invalid SemVer Range: ${this.raw}`);
-			if (this.set.length > 1) {
-				const first = this.set[0];
-				this.set = this.set.filter((c) => !isNullSet(c[0]));
-				if (this.set.length === 0) this.set = [first];
-				else if (this.set.length > 1) {
-					for (const c of this.set) if (c.length === 1 && isAny(c[0])) {
-						this.set = [c];
-						break;
-					}
-				}
-			}
-			this.formatted = void 0;
-		}
-		get range() {
-			if (this.formatted === void 0) {
-				this.formatted = "";
-				for (let i = 0; i < this.set.length; i++) {
-					if (i > 0) this.formatted += "||";
-					const comps = this.set[i];
-					for (let k = 0; k < comps.length; k++) {
-						if (k > 0) this.formatted += " ";
-						this.formatted += comps[k].toString().trim();
-					}
-				}
-			}
-			return this.formatted;
-		}
-		format() {
-			return this.range;
-		}
-		toString() {
-			return this.range;
-		}
-		parseRange(range) {
-			range = range.replace(BUILDSTRIPRE, "");
-			const memoKey = ((this.options.includePrerelease && FLAG_INCLUDE_PRERELEASE) | (this.options.loose && FLAG_LOOSE)) + ":" + range;
-			const cached = cache.get(memoKey);
-			if (cached) return cached;
-			const loose = this.options.loose;
-			const hr = loose ? re[t.HYPHENRANGELOOSE] : re[t.HYPHENRANGE];
-			range = range.replace(hr, hyphenReplace(this.options.includePrerelease));
-			debug("hyphen replace", range);
-			range = trimComparatorWhitespace(range);
-			debug("comparator trim", range);
-			range = range.replace(re[t.TILDETRIM], tildeTrimReplace);
-			debug("tilde trim", range);
-			range = range.replace(re[t.CARETTRIM], caretTrimReplace);
-			debug("caret trim", range);
-			let rangeList = range.split(" ").map((comp) => parseComparator(comp, this.options)).join(" ").split(/\s+/).map((comp) => replaceGTE0(comp, this.options));
-			if (loose) rangeList = rangeList.filter((comp) => {
-				debug("loose invalid filter", comp, this.options);
-				return !!comp.match(re[t.COMPARATORLOOSE]);
-			});
-			debug("range list", rangeList);
-			const rangeMap = /* @__PURE__ */ new Map();
-			const comparators = rangeList.map((comp) => new Comparator(comp, this.options));
-			for (const comp of comparators) {
-				if (isNullSet(comp)) return [comp];
-				rangeMap.set(comp.value, comp);
-			}
-			if (rangeMap.size > 1 && rangeMap.has("")) rangeMap.delete("");
-			const result = [...rangeMap.values()];
-			cache.set(memoKey, result);
-			return result;
-		}
-		intersects(range, options) {
-			if (!(range instanceof Range)) throw new TypeError("a Range is required");
-			return this.set.some((thisComparators) => {
-				return isSatisfiable(thisComparators, options) && range.set.some((rangeComparators) => {
-					return isSatisfiable(rangeComparators, options) && thisComparators.every((thisComparator) => {
-						return rangeComparators.every((rangeComparator) => {
-							return thisComparator.intersects(rangeComparator, options);
-						});
-					});
-				});
-			});
-		}
-		test(version) {
-			if (!version) return false;
-			if (typeof version === "string") try {
-				version = new SemVer(version, this.options);
-			} catch (er) {
-				return false;
-			}
-			for (let i = 0; i < this.set.length; i++) if (testSet(this.set[i], version, this.options)) return true;
-			return false;
-		}
-	};
-	const cache = new (require_lrucache())();
-	const parseOptions = require_parse_options();
-	const Comparator = require_comparator();
-	const debug = require_debug();
-	const SemVer = require_semver$1();
-	const trimComparatorWhitespace = require_trim_comparator_whitespace();
-	const { safeRe: re, src, t, tildeTrimReplace, caretTrimReplace } = require_re();
-	const { FLAG_INCLUDE_PRERELEASE, FLAG_LOOSE } = require_constants();
-	const BUILDSTRIPRE = new RegExp(src[t.BUILD], "g");
-	const isNullSet = (c) => c.value === "<0.0.0-0";
-	const isAny = (c) => c.value === "";
-	const isSatisfiable = (comparators, options) => {
-		let result = true;
-		const remainingComparators = comparators.slice();
-		let testComparator = remainingComparators.pop();
-		while (result && remainingComparators.length) {
-			result = remainingComparators.every((otherComparator) => {
-				return testComparator.intersects(otherComparator, options);
-			});
-			testComparator = remainingComparators.pop();
-		}
-		return result;
-	};
-	const parseComparator = (comp, options) => {
-		comp = comp.replace(re[t.BUILD], "");
-		debug("comp", comp, options);
-		comp = replaceCarets(comp, options);
-		debug("caret", comp);
-		comp = replaceTildes(comp, options);
-		debug("tildes", comp);
-		comp = replaceXRanges(comp, options);
-		debug("xrange", comp);
-		comp = replaceStars(comp, options);
-		debug("stars", comp);
-		return comp;
-	};
-	const isX = (id) => !id || id.toLowerCase() === "x" || id === "*";
-	const invalidXRangeOrder = (M, m, p) => isX(M) && !isX(m) || isX(m) && p && !isX(p);
-	const replaceTildes = (comp, options) => {
-		return comp.trim().split(/\s+/).map((c) => replaceTilde(c, options)).join(" ");
-	};
-	const replaceTilde = (comp, options) => {
-		const r = options.loose ? re[t.TILDELOOSE] : re[t.TILDE];
-		const z = options.includePrerelease ? "-0" : "";
-		return comp.replace(r, (_, M, m, p, pr) => {
-			debug("tilde", comp, _, M, m, p, pr);
-			let ret;
-			if (isX(M)) ret = "";
-			else if (isX(m)) ret = `>=${M}.0.0${z} <${+M + 1}.0.0-0`;
-			else if (isX(p)) ret = `>=${M}.${m}.0${z} <${M}.${+m + 1}.0-0`;
-			else if (pr) {
-				debug("replaceTilde pr", pr);
-				ret = `>=${M}.${m}.${p}-${pr} <${M}.${+m + 1}.0-0`;
-			} else ret = `>=${M}.${m}.${p} <${M}.${+m + 1}.0-0`;
-			debug("tilde return", ret);
-			return ret;
-		});
-	};
-	const replaceCarets = (comp, options) => {
-		return comp.trim().split(/\s+/).map((c) => replaceCaret(c, options)).join(" ");
-	};
-	const replaceCaret = (comp, options) => {
-		debug("caret", comp, options);
-		const r = options.loose ? re[t.CARETLOOSE] : re[t.CARET];
-		const z = options.includePrerelease ? "-0" : "";
-		return comp.replace(r, (_, M, m, p, pr) => {
-			debug("caret", comp, _, M, m, p, pr);
-			let ret;
-			if (isX(M)) ret = "";
-			else if (isX(m)) ret = `>=${M}.0.0${z} <${+M + 1}.0.0-0`;
-			else if (isX(p)) {
-				if (M === "0") ret = `>=${M}.${m}.0${z} <${M}.${+m + 1}.0-0`;
-				else ret = `>=${M}.${m}.0${z} <${+M + 1}.0.0-0`;
-			} else if (pr) {
-				debug("replaceCaret pr", pr);
-				if (M === "0") {
-					if (m === "0") ret = `>=${M}.${m}.${p}-${pr} <${M}.${m}.${+p + 1}-0`;
-					else ret = `>=${M}.${m}.${p}-${pr} <${M}.${+m + 1}.0-0`;
-				} else ret = `>=${M}.${m}.${p}-${pr} <${+M + 1}.0.0-0`;
-			} else {
-				debug("no pr");
-				if (M === "0") {
-					if (m === "0") ret = `>=${M}.${m}.${p} <${M}.${m}.${+p + 1}-0`;
-					else ret = `>=${M}.${m}.${p} <${M}.${+m + 1}.0-0`;
-				} else ret = `>=${M}.${m}.${p} <${+M + 1}.0.0-0`;
-			}
-			debug("caret return", ret);
-			return ret;
-		});
-	};
-	const replaceXRanges = (comp, options) => {
-		debug("replaceXRanges", comp, options);
-		return comp.split(/\s+/).map((c) => replaceXRange(c, options)).join(" ");
-	};
-	const replaceXRange = (comp, options) => {
-		comp = comp.trim();
-		const r = options.loose ? re[t.XRANGELOOSE] : re[t.XRANGE];
-		return comp.replace(r, (ret, gtlt, M, m, p, pr) => {
-			debug("xRange", comp, ret, gtlt, M, m, p, pr);
-			if (invalidXRangeOrder(M, m, p)) return comp;
-			const xM = isX(M);
-			const xm = xM || isX(m);
-			const xp = xm || isX(p);
-			const anyX = xp;
-			if (gtlt === "=" && anyX) gtlt = "";
-			pr = options.includePrerelease ? "-0" : "";
-			if (xM) {
-				if (gtlt === ">" || gtlt === "<") ret = "<0.0.0-0";
-				else ret = "*";
-			} else if (gtlt && anyX) {
-				if (xm) m = 0;
-				p = 0;
-				if (gtlt === ">") {
-					gtlt = ">=";
-					if (xm) {
-						M = +M + 1;
-						m = 0;
-						p = 0;
-					} else {
-						m = +m + 1;
-						p = 0;
-					}
-				} else if (gtlt === "<=") {
-					gtlt = "<";
-					if (xm) M = +M + 1;
-					else m = +m + 1;
-				}
-				if (gtlt === "<") pr = "-0";
-				ret = `${gtlt + M}.${m}.${p}${pr}`;
-			} else if (xm) ret = `>=${M}.0.0${pr} <${+M + 1}.0.0-0`;
-			else if (xp) ret = `>=${M}.${m}.0${pr} <${M}.${+m + 1}.0-0`;
-			debug("xRange return", ret);
-			return ret;
-		});
-	};
-	const replaceStars = (comp, options) => {
-		debug("replaceStars", comp, options);
-		return comp.trim().replace(re[t.STAR], "");
-	};
-	const replaceGTE0 = (comp, options) => {
-		debug("replaceGTE0", comp, options);
-		return comp.trim().replace(re[options.includePrerelease ? t.GTE0PRE : t.GTE0], "");
-	};
-	const hyphenReplace = (incPr) => ($0, from, fM, fm, fp, fpr, fb, to, tM, tm, tp, tpr) => {
-		if (isX(fM)) from = "";
-		else if (isX(fm)) from = `>=${fM}.0.0${incPr ? "-0" : ""}`;
-		else if (isX(fp)) from = `>=${fM}.${fm}.0${incPr ? "-0" : ""}`;
-		else if (fpr) from = `>=${from}`;
-		else from = `>=${from}${incPr ? "-0" : ""}`;
-		if (isX(tM)) to = "";
-		else if (isX(tm)) to = `<${+tM + 1}.0.0-0`;
-		else if (isX(tp)) to = `<${tM}.${+tm + 1}.0-0`;
-		else if (tpr) to = `<=${tM}.${tm}.${tp}-${tpr}`;
-		else if (incPr) to = `<${tM}.${tm}.${+tp + 1}-0`;
-		else to = `<=${to}`;
-		return `${from} ${to}`.trim();
-	};
-	const testSet = (set, version, options) => {
-		for (let i = 0; i < set.length; i++) if (!set[i].test(version)) return false;
-		if (version.prerelease.length && !options.includePrerelease) {
-			for (let i = 0; i < set.length; i++) {
-				debug(set[i].semver);
-				if (set[i].semver === Comparator.ANY) continue;
-				if (set[i].semver.prerelease.length > 0) {
-					const allowed = set[i].semver;
-					if (allowed.major === version.major && allowed.minor === version.minor && allowed.patch === version.patch) return true;
-				}
-			}
-			return false;
-		}
-		return true;
-	};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/classes/comparator.js
-var require_comparator = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const ANY = Symbol("SemVer ANY");
-	module.exports = class Comparator {
-		static get ANY() {
-			return ANY;
-		}
-		constructor(comp, options) {
-			options = parseOptions(options);
-			if (comp instanceof Comparator) {
-				if (comp.loose === !!options.loose) return comp;
-				else comp = comp.value;
-			}
-			comp = comp.trim().split(/\s+/).join(" ");
-			debug("comparator", comp, options);
-			this.options = options;
-			this.loose = !!options.loose;
-			this.parse(comp);
-			if (this.semver === ANY) this.value = "";
-			else this.value = this.operator + this.semver.version;
-			debug("comp", this);
-		}
-		parse(comp) {
-			const r = this.options.loose ? re[t.COMPARATORLOOSE] : re[t.COMPARATOR];
-			const m = comp.match(r);
-			if (!m) throw new TypeError(`Invalid comparator: ${comp}`);
-			this.operator = m[1] !== void 0 ? m[1] : "";
-			if (this.operator === "=") this.operator = "";
-			if (!m[2]) this.semver = ANY;
-			else this.semver = new SemVer(m[2], this.options.loose);
-		}
-		toString() {
-			return this.value;
-		}
-		test(version) {
-			debug("Comparator.test", version, this.options.loose);
-			if (this.semver === ANY || version === ANY) return true;
-			if (typeof version === "string") try {
-				version = new SemVer(version, this.options);
-			} catch (er) {
-				return false;
-			}
-			return cmp(version, this.operator, this.semver, this.options);
-		}
-		intersects(comp, options) {
-			if (!(comp instanceof Comparator)) throw new TypeError("a Comparator is required");
-			if (this.operator === "") {
-				if (this.value === "") return true;
-				return new Range(comp.value, options).test(this.value);
-			} else if (comp.operator === "") {
-				if (comp.value === "") return true;
-				return new Range(this.value, options).test(comp.semver);
-			}
-			options = parseOptions(options);
-			if (options.includePrerelease && (this.value === "<0.0.0-0" || comp.value === "<0.0.0-0")) return false;
-			if (!options.includePrerelease && (this.value.startsWith("<0.0.0") || comp.value.startsWith("<0.0.0"))) return false;
-			if (this.operator.startsWith(">") && comp.operator.startsWith(">")) return true;
-			if (this.operator.startsWith("<") && comp.operator.startsWith("<")) return true;
-			if (this.semver.version === comp.semver.version && this.operator.includes("=") && comp.operator.includes("=")) return true;
-			if (cmp(this.semver, "<", comp.semver, options) && this.operator.startsWith(">") && comp.operator.startsWith("<")) return true;
-			if (cmp(this.semver, ">", comp.semver, options) && this.operator.startsWith("<") && comp.operator.startsWith(">")) return true;
-			return false;
-		}
-	};
-	const parseOptions = require_parse_options();
-	const { safeRe: re, t } = require_re();
-	const cmp = require_cmp();
-	const debug = require_debug();
-	const SemVer = require_semver$1();
-	const Range = require_range();
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/functions/satisfies.js
-var require_satisfies = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const Range = require_range();
-	const satisfies = (version, range, options) => {
-		try {
-			range = new Range(range, options);
-		} catch (er) {
-			return false;
-		}
-		return range.test(version);
-	};
-	module.exports = satisfies;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/to-comparators.js
-var require_to_comparators = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const Range = require_range();
-	const toComparators = (range, options) => new Range(range, options).set.map((comp) => comp.map((c) => c.value).join(" ").trim().split(" "));
-	module.exports = toComparators;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/max-satisfying.js
-var require_max_satisfying = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const Range = require_range();
-	const maxSatisfying = (versions, range, options) => {
-		let max = null;
-		let maxSV = null;
-		let rangeObj = null;
-		try {
-			rangeObj = new Range(range, options);
-		} catch (er) {
-			return null;
-		}
-		versions.forEach((v) => {
-			if (rangeObj.test(v)) {
-				if (!max || maxSV.compare(v) === -1) {
-					max = v;
-					maxSV = new SemVer(max, options);
-				}
-			}
-		});
-		return max;
-	};
-	module.exports = maxSatisfying;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/min-satisfying.js
-var require_min_satisfying = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const Range = require_range();
-	const minSatisfying = (versions, range, options) => {
-		let min = null;
-		let minSV = null;
-		let rangeObj = null;
-		try {
-			rangeObj = new Range(range, options);
-		} catch (er) {
-			return null;
-		}
-		versions.forEach((v) => {
-			if (rangeObj.test(v)) {
-				if (!min || minSV.compare(v) === 1) {
-					min = v;
-					minSV = new SemVer(min, options);
-				}
-			}
-		});
-		return min;
-	};
-	module.exports = minSatisfying;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/min-version.js
-var require_min_version = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const Range = require_range();
-	const gt = require_gt();
-	const minVersion = (range, loose) => {
-		range = new Range(range, loose);
-		let minver = new SemVer("0.0.0");
-		if (range.test(minver)) return minver;
-		minver = new SemVer("0.0.0-0");
-		if (range.test(minver)) return minver;
-		minver = null;
-		for (let i = 0; i < range.set.length; ++i) {
-			const comparators = range.set[i];
-			let setMin = null;
-			comparators.forEach((comparator) => {
-				const compver = new SemVer(comparator.semver.version);
-				switch (comparator.operator) {
-					case ">":
-						if (compver.prerelease.length === 0) compver.patch++;
-						else compver.prerelease.push(0);
-						compver.raw = compver.format();
-					case "":
-					case ">=":
-						if (!setMin || gt(compver, setMin)) setMin = compver;
-						break;
-					case "<":
-					case "<=": break;
-					/* istanbul ignore next */
-					default: throw new Error(`Unexpected operation: ${comparator.operator}`);
-				}
-			});
-			if (setMin && (!minver || gt(minver, setMin))) minver = setMin;
-		}
-		if (minver && range.test(minver)) return minver;
-		return null;
-	};
-	module.exports = minVersion;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/valid.js
-var require_valid = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const Range = require_range();
-	const validRange = (range, options) => {
-		try {
-			return new Range(range, options).range || "*";
-		} catch (er) {
-			return null;
-		}
-	};
-	module.exports = validRange;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/outside.js
-var require_outside = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const SemVer = require_semver$1();
-	const Comparator = require_comparator();
-	const { ANY } = Comparator;
-	const Range = require_range();
-	const satisfies = require_satisfies();
-	const gt = require_gt();
-	const lt = require_lt();
-	const lte = require_lte();
-	const gte = require_gte();
-	const outside = (version, range, hilo, options) => {
-		version = new SemVer(version, options);
-		range = new Range(range, options);
-		let gtfn, ltefn, ltfn, comp, ecomp;
-		switch (hilo) {
-			case ">":
-				gtfn = gt;
-				ltefn = lte;
-				ltfn = lt;
-				comp = ">";
-				ecomp = ">=";
-				break;
-			case "<":
-				gtfn = lt;
-				ltefn = gte;
-				ltfn = gt;
-				comp = "<";
-				ecomp = "<=";
-				break;
-			default: throw new TypeError("Must provide a hilo val of \"<\" or \">\"");
-		}
-		if (satisfies(version, range, options)) return false;
-		for (let i = 0; i < range.set.length; ++i) {
-			const comparators = range.set[i];
-			let high = null;
-			let low = null;
-			comparators.forEach((comparator) => {
-				if (comparator.semver === ANY) comparator = new Comparator(">=0.0.0");
-				high = high || comparator;
-				low = low || comparator;
-				if (gtfn(comparator.semver, high.semver, options)) high = comparator;
-				else if (ltfn(comparator.semver, low.semver, options)) low = comparator;
-			});
-			if (high.operator === comp || high.operator === ecomp) return false;
-			if ((!low.operator || low.operator === comp) && ltefn(version, low.semver)) return false;
-			else if (low.operator === ecomp && ltfn(version, low.semver)) return false;
-		}
-		return true;
-	};
-	module.exports = outside;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/gtr.js
-var require_gtr = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const outside = require_outside();
-	const gtr = (version, range, options) => outside(version, range, ">", options);
-	module.exports = gtr;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/ltr.js
-var require_ltr = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const outside = require_outside();
-	const ltr = (version, range, options) => outside(version, range, "<", options);
-	module.exports = ltr;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/intersects.js
-var require_intersects = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const Range = require_range();
-	const intersects = (r1, r2, options) => {
-		r1 = new Range(r1, options);
-		r2 = new Range(r2, options);
-		return r1.intersects(r2, options);
-	};
-	module.exports = intersects;
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/simplify.js
-var require_simplify = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const satisfies = require_satisfies();
-	const compare = require_compare();
-	module.exports = (versions, range, options) => {
-		const set = [];
-		let first = null;
-		let prev = null;
-		const v = versions.sort((a, b) => compare(a, b, options));
-		for (const version of v) if (satisfies(version, range, options)) {
-			prev = version;
-			if (!first) first = version;
-		} else {
-			if (prev) set.push([first, prev]);
-			prev = null;
-			first = null;
-		}
-		if (first) set.push([first, null]);
-		const ranges = [];
-		for (const [min, max] of set) if (min === max) ranges.push(min);
-		else if (!max && min === v[0]) ranges.push("*");
-		else if (!max) ranges.push(`>=${min}`);
-		else if (min === v[0]) ranges.push(`<=${max}`);
-		else ranges.push(`${min} - ${max}`);
-		const simplified = ranges.join(" || ");
-		const original = typeof range.raw === "string" ? range.raw : String(range);
-		return simplified.length < original.length ? simplified : range;
-	};
-}));
-// node_modules/.pnpm/semver@7.8.6/node_modules/semver/ranges/subset.js
-var require_subset = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const Range = require_range();
-	const Comparator = require_comparator();
-	const { ANY } = Comparator;
-	const satisfies = require_satisfies();
-	const compare = require_compare();
-	const subset = (sub, dom, options = {}) => {
-		if (sub === dom) return true;
-		sub = new Range(sub, options);
-		dom = new Range(dom, options);
-		let sawNonNull = false;
-		OUTER: for (const simpleSub of sub.set) {
-			for (const simpleDom of dom.set) {
-				const isSub = simpleSubset(simpleSub, simpleDom, options);
-				sawNonNull = sawNonNull || isSub !== null;
-				if (isSub) continue OUTER;
-			}
-			if (sawNonNull) return false;
-		}
-		return true;
-	};
-	const minimumVersionWithPreRelease = [new Comparator(">=0.0.0-0")];
-	const minimumVersion = [new Comparator(">=0.0.0")];
-	const simpleSubset = (sub, dom, options) => {
-		if (sub === dom) return true;
-		if (sub.length === 1 && sub[0].semver === ANY) {
-			if (dom.length === 1 && dom[0].semver === ANY) return true;
-			else if (options.includePrerelease) sub = minimumVersionWithPreRelease;
-			else sub = minimumVersion;
-		}
-		if (dom.length === 1 && dom[0].semver === ANY) {
-			if (options.includePrerelease) return true;
-			else dom = minimumVersion;
-		}
-		const eqSet = /* @__PURE__ */ new Set();
-		let gt, lt;
-		for (const c of sub) if (c.operator === ">" || c.operator === ">=") gt = higherGT(gt, c, options);
-		else if (c.operator === "<" || c.operator === "<=") lt = lowerLT(lt, c, options);
-		else eqSet.add(c.semver);
-		if (eqSet.size > 1) return null;
-		let gtltComp;
-		if (gt && lt) {
-			gtltComp = compare(gt.semver, lt.semver, options);
-			if (gtltComp > 0) return null;
-			else if (gtltComp === 0 && (gt.operator !== ">=" || lt.operator !== "<=")) return null;
-		}
-		for (const eq of eqSet) {
-			if (gt && !satisfies(eq, String(gt), options)) return null;
-			if (lt && !satisfies(eq, String(lt), options)) return null;
-			for (const c of dom) if (!satisfies(eq, String(c), options)) return false;
-			return true;
-		}
-		let higher, lower;
-		let hasDomLT, hasDomGT;
-		let needDomLTPre = lt && !options.includePrerelease && lt.semver.prerelease.length ? lt.semver : false;
-		let needDomGTPre = gt && !options.includePrerelease && gt.semver.prerelease.length ? gt.semver : false;
-		if (needDomLTPre && needDomLTPre.prerelease.length === 1 && lt.operator === "<" && needDomLTPre.prerelease[0] === 0) needDomLTPre = false;
-		for (const c of dom) {
-			hasDomGT = hasDomGT || c.operator === ">" || c.operator === ">=";
-			hasDomLT = hasDomLT || c.operator === "<" || c.operator === "<=";
-			if (gt) {
-				if (needDomGTPre) {
-					if (c.semver.prerelease && c.semver.prerelease.length && c.semver.major === needDomGTPre.major && c.semver.minor === needDomGTPre.minor && c.semver.patch === needDomGTPre.patch) needDomGTPre = false;
-				}
-				if (c.operator === ">" || c.operator === ">=") {
-					higher = higherGT(gt, c, options);
-					if (higher === c && higher !== gt) return false;
-				} else if (gt.operator === ">=" && !c.test(gt.semver)) return false;
-			}
-			if (lt) {
-				if (needDomLTPre) {
-					if (c.semver.prerelease && c.semver.prerelease.length && c.semver.major === needDomLTPre.major && c.semver.minor === needDomLTPre.minor && c.semver.patch === needDomLTPre.patch) needDomLTPre = false;
-				}
-				if (c.operator === "<" || c.operator === "<=") {
-					lower = lowerLT(lt, c, options);
-					if (lower === c && lower !== lt) return false;
-				} else if (lt.operator === "<=" && !c.test(lt.semver)) return false;
-			}
-			if (!c.operator && (lt || gt) && gtltComp !== 0) return false;
-		}
-		if (gt && hasDomLT && !lt && gtltComp !== 0) return false;
-		if (lt && hasDomGT && !gt && gtltComp !== 0) return false;
-		if (needDomGTPre || needDomLTPre) return false;
-		return true;
-	};
-	const higherGT = (a, b, options) => {
-		if (!a) return b;
-		const comp = compare(a.semver, b.semver, options);
-		return comp > 0 ? a : comp < 0 ? b : b.operator === ">" && a.operator === ">=" ? b : a;
-	};
-	const lowerLT = (a, b, options) => {
-		if (!a) return b;
-		const comp = compare(a.semver, b.semver, options);
-		return comp < 0 ? a : comp > 0 ? b : b.operator === "<" && a.operator === "<=" ? b : a;
-	};
-	module.exports = subset;
-}));
-(/* @__PURE__ */ __commonJSMin(((exports, module) => {
-	const internalRe = require_re();
-	const constants = require_constants();
-	const SemVer = require_semver$1();
-	const identifiers = require_identifiers();
-	module.exports = {
-		parse: require_parse(),
-		valid: require_valid$1(),
-		clean: require_clean(),
-		inc: require_inc(),
-		diff: require_diff(),
-		major: require_major(),
-		minor: require_minor(),
-		patch: require_patch(),
-		prerelease: require_prerelease(),
-		compare: require_compare(),
-		rcompare: require_rcompare(),
-		compareLoose: require_compare_loose(),
-		compareBuild: require_compare_build(),
-		sort: require_sort(),
-		rsort: require_rsort(),
-		gt: require_gt(),
-		lt: require_lt(),
-		eq: require_eq(),
-		neq: require_neq(),
-		gte: require_gte(),
-		lte: require_lte(),
-		cmp: require_cmp(),
-		coerce: require_coerce(),
-		truncate: require_truncate(),
-		Comparator: require_comparator(),
-		Range: require_range(),
-		satisfies: require_satisfies(),
-		toComparators: require_to_comparators(),
-		maxSatisfying: require_max_satisfying(),
-		minSatisfying: require_min_satisfying(),
-		minVersion: require_min_version(),
-		validRange: require_valid(),
-		outside: require_outside(),
-		gtr: require_gtr(),
-		ltr: require_ltr(),
-		intersects: require_intersects(),
-		simplifyRange: require_simplify(),
-		subset: require_subset(),
-		SemVer,
-		re: internalRe.re,
-		src: internalRe.src,
-		tokens: internalRe.t,
-		SEMVER_SPEC_VERSION: constants.SEMVER_SPEC_VERSION,
-		RELEASE_TYPES: constants.RELEASE_TYPES,
-		compareIdentifiers: identifiers.compareIdentifiers,
-		rcompareIdentifiers: identifiers.rcompareIdentifiers
-	};
-})))();
-/** the per-run directory the corepack shim is installed into. deliberately
-* NOT the node bin dir: that's npm's `-g` target, and a corepack shim sitting
-* there makes a customer setup script's `npm i -g pnpm` abort with EEXIST
-* (npm refuses to clobber a binary it doesn't own). lives under the run
-* tmpdir so it's cleaned up with everything else. */
-function packageManagerBinDir(tmpdir) {
-	return join(tmpdir, "pm-bin");
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
-/**
-* Credential files a workflow step left in the workspace or the runner's temp dir, hidden from
-* the sandboxed shell the same way `homeSealCommands` hides the ones under the runner's home.
-*
-* WHY. The shell may reach github.com (git module sources need it), and the allow-list limits
-* destinations, not what is sent there: a steered shell that can read a credential file could
-* `git push` it to a repository of the attacker's, with a token of the attacker's own. The
-* shell's environment carries no token (`shellEnv`), but earlier steps leave files behind:
-* `google-github-actions/auth` writes `gha-creds-<random>.json` into the workspace and points
-* `GOOGLE_APPLICATION_CREDENTIALS` at it, `aws-actions/configure-aws-credentials` and
-* `azure/login` leave web-identity token files and config directories, `actions/setup-node`
-* writes an `.npmrc` with its token under the temp dir. Two sources are covered:
-*
-*   1. files and directories the environment points at (`CREDENTIAL_POINTER_VARS`),
-*   2. files in the workspaces that carry a credential's well-known name
-*      (`CREDENTIAL_FILE_NAMES`), looked for a few levels down, and
-*   3. the runner's own registration files (`RUNNER_REGISTRATION_FILES`: the RSA key it signs in
-*      with and the registration it holds), which sit in its install directory, found from what
-*      the sandbox can see of it (see `runnerInstallDirs`) and added to by the host.
-*
-* A file is covered with `/dev/null`, a directory with an empty read-only tmpfs, both in the
-* shell's mount namespace only: the host and the next step still see the real ones. A path
-* that exists and cannot be covered ends the launch (status 125), as for the home. The
-* pointer variables are dropped from the shell's environment too (`shellEnv`).
-*
-* A COVERED FILE CANNOT BE MOVED. Looking for a name a few levels down would let a steered
-* shell move a file deeper (or into `node_modules`) between two launches and so out of the
-* next one's sight. Three things close that: the names are looked for at any depth (only
-* `.git`, which is sealed read-only, is not entered); the credential files that exist at the
-* FIRST launch, before any command the agent ran, are recorded with their device and inode
-* and every later launch covers them again and fails when one is gone or was replaced; and
-* every directory above a covered path is bound onto itself, which makes a mount point of
-* it, so neither the covered file nor a directory holding it can be renamed or removed from
-* inside the namespace (EBUSY), the same way `sealCommands` keeps its assets in place.
-*
-* Not covered: `.git/config` and `git-credentials-*.config`, which `actions/checkout` fills
-* with the job token. The host removes the header and the include before the shell exists,
-* and wipes the runner's credential files from the temp dir.
-*/
-/**
-* Environment variables that hold the path of a credential file or directory. A host adds the
-* ones its own tools read (`SandboxHost.credentialEnv.pointers`); it cannot take one away.
-*/
-const CREDENTIAL_POINTER_VARS = [
-	"GOOGLE_APPLICATION_CREDENTIALS",
-	"GOOGLE_GHA_CREDS_PATH",
-	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
-	"CLOUDSDK_CONFIG",
-	"AWS_SHARED_CREDENTIALS_FILE",
-	"AWS_CONFIG_FILE",
-	"AWS_WEB_IDENTITY_TOKEN_FILE",
-	"AZURE_CONFIG_DIR",
-	"AZURE_FEDERATED_TOKEN_FILE",
-	"ARM_OIDC_TOKEN_FILE_PATH",
-	"KUBECONFIG",
-	"DOCKER_CONFIG",
-	"GH_CONFIG_DIR",
-	"NPM_CONFIG_USERCONFIG",
-	"NPM_CONFIG_GLOBALCONFIG",
-	"TF_CLI_CONFIG_FILE"
-];
-/** Base names of credential files, wherever in a workspace they sit. */
-const CREDENTIAL_FILE_NAMES = [
-	/^gha-creds-.+\.json$/,
-	/^application_default_credentials\.json$/,
-	/^\.git-credentials$/,
-	/^git-credentials-.+\.config$/
-];
-/** The one directory never entered: git's own store, which the sandbox makes read-only. */
-const SKIPPED_DIRS = /* @__PURE__ */ new Set([".git"]);
-/**
-* The GitHub Actions runner's registration files, by name, in its install directory: the OAuth
-* client it signs in as (`.credentials`), the RSA private key that proves it (`.credentials_rsaparams`)
-* and the agent registration (`.runner`). A step that reads them can act as the runner.
-*/
-const RUNNER_REGISTRATION_FILES = [
-	".runner",
-	".credentials",
-	".credentials_rsaparams"
-];
-const diskReaddir = (path) => readdirSync(path, { withFileTypes: true });
-/**
-* Files under `roots`, at any depth and with no symlink followed, whose name is one of
-* `CREDENTIAL_FILE_NAMES`. Only names are looked at, so a tree with a large `node_modules`
-* costs a directory listing per directory. A directory that exists but cannot be listed
-* throws: a credential file in it could not be hidden, so the shell is not started.
-*/
-function findCredentialFiles(roots, probe = {}) {
-	const readdir = probe.readdir ?? diskReaddir;
-	const found = /* @__PURE__ */ new Set();
-	const pending = [...new Set(roots.filter((r) => r && isAbsolute(r)).map(normalize$2))];
-	for (let dir = pending.pop(); dir !== void 0; dir = pending.pop()) {
-		let entries;
-		try {
-			entries = readdir(dir);
-		} catch (error) {
-			const code = error.code;
-			if (code === "ENOENT" || code === "ENOTDIR") continue;
-			throw new Error(`cannot list ${dir} to hide credential files from the shell (${error.message}); refusing to start it`);
-		}
-		for (const entry of entries) {
-			const path = join(dir, entry.name);
-			if (entry.isDirectory()) {
-				if (!SKIPPED_DIRS.has(entry.name)) pending.push(path);
-			} else if (CREDENTIAL_FILE_NAMES.some((re) => re.test(entry.name))) found.add(path);
-		}
-	}
-	return [...found];
-}
-/** The paths the environment points at: each variable's value, `KUBECONFIG` as a `:` list. */
-function pointerPaths(env, pointers) {
-	const out = /* @__PURE__ */ new Set();
-	for (const name of pointers) {
-		const value = env[name];
-		if (!value) continue;
-		for (const part of name === "KUBECONFIG" ? value.split(":") : [value]) if (isAbsolute(part) && normalize$2(part) !== "/") out.add(normalize$2(part));
-	}
-	return [...out];
-}
-/** The directories that may hold a runner's registration files, as far as the sandbox can tell. */
-function runnerInstallDirs(env, probe) {
-	const dirs = /* @__PURE__ */ new Set();
-	const add = (dir) => {
-		if (dir && isAbsolute(dir) && normalize$2(dir) !== "/") dirs.add(normalize$2(dir));
-	};
-	for (const name of [
-		"RUNNER_TEMP",
-		"RUNNER_WORKSPACE",
-		"RUNNER_TOOL_CACHE",
-		"GITHUB_WORKSPACE"
-	]) {
-		const value = env[name];
-		if (!value || !isAbsolute(value)) continue;
-		let workRoot;
-		if (basename(value) === "_temp" || basename(value) === "_tool") workRoot = dirname(value);
-		else for (let dir = normalize$2(value); dir !== dirname(dir); dir = dirname(dir)) if (basename(dir) === "_work" || basename(dir) === "work") {
-			workRoot = dir;
-			break;
-		}
-		if (workRoot) {
-			add(workRoot);
-			add(dirname(workRoot));
-		}
-	}
-	const execPath = probe.execPath ?? process.execPath;
-	const externals = execPath.indexOf("/externals/");
-	if (externals > 0) add(execPath.slice(0, externals));
-	const home = env.HOME;
-	if (home && isAbsolute(home) && normalize$2(home) !== "/") {
-		const list = (dir) => {
-			try {
-				return (probe.readdir ?? diskReaddir)(dir);
-			} catch (error) {
-				const code = error.code;
-				if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return [];
-				throw error;
-			}
-		};
-		for (const entry of list(home)) {
-			if (!entry.isDirectory()) continue;
-			if (/^(actions[-_.]?)?runner/i.test(entry.name)) add(join(home, entry.name));
-			if (entry.name === "runners") {
-				for (const version of list(join(home, entry.name))) if (version.isDirectory()) add(join(home, entry.name, version.name));
-			}
-		}
-	}
-	return [...dirs];
-}
-/** The runner's registration files that exist in `runnerInstallDirs`, never one inside a workspace. */
-function runnerRegistrationPaths(env, workspaces, probe) {
-	const spaces = workspaces.filter((ws) => ws && isAbsolute(ws)).map(normalize$2);
-	return runnerInstallDirs(env, probe).flatMap((dir) => RUNNER_REGISTRATION_FILES.map((name) => join(dir, name))).filter((path) => !spaces.some((ws) => within$1(path, ws)));
-}
-/** What `path` is, once symlinks are followed; `undefined` when it does not exist. */
-function inspect(path) {
-	try {
-		const real = realpathSync(path);
-		const stat = statSync(real);
-		return {
-			real,
-			kind: stat.isDirectory() ? "dir" : "file",
-			id: `${stat.dev}:${stat.ino}`
-		};
-	} catch (error) {
-		const code = error.code;
-		if (code === "ENOENT" || code === "ENOTDIR") return void 0;
-		throw new Error(`cannot tell what ${path} is to hide it from the shell (${error.message}); refusing to start it`);
-	}
-}
-/** The credential files and directories that existed at the first launch: real path to `dev:ino`. */
-let recorded;
-/** `CredentialCover.credentialHideCommands` over `pointers`. */
-function hideCommands(pointers, hostFiles, env, workspaces, mount, probe) {
-	const roots = [...workspaces, ...env.RUNNER_TEMP ? [env.RUNNER_TEMP] : []];
-	const spaces = workspaces.filter((ws) => ws && isAbsolute(ws)).map(normalize$2);
-	const targets = /* @__PURE__ */ new Map();
-	for (const path of [...pointerPaths(env, pointers), ...findCredentialFiles(roots, probe)]) {
-		const found = inspect(path);
-		if (!found) continue;
-		if (found.kind === "dir" && spaces.some((ws) => within$1(ws, found.real))) continue;
-		targets.set(found.real, {
-			kind: found.kind,
-			id: found.id
-		});
-	}
-	for (const path of runnerRegistrationPaths(env, workspaces, probe)) {
-		let found;
-		try {
-			found = inspect(path);
-		} catch {
-			continue;
-		}
-		if (found?.kind === "file") targets.set(found.real, {
-			kind: found.kind,
-			id: found.id
-		});
-	}
-	for (const path of hostFiles) {
-		const found = inspect(path);
-		if (found) targets.set(found.real, {
-			kind: found.kind,
-			id: found.id
-		});
-	}
-	if (recorded === void 0) recorded = new Map([...targets].map(([path, { id }]) => [path, id]));
-	else {
-		const covered = new Set([...targets.values()].map((t) => t.id));
-		for (const [path, id] of recorded) {
-			if (covered.has(id)) continue;
-			const found = inspect(path);
-			if (found?.id !== id) throw new Error(`the credential file ${path} is ${found ? "no longer the file it was" : "gone"}; refusing to start the shell with it unaccounted for`);
-			targets.set(found.real, {
-				kind: found.kind,
-				id: found.id
-			});
-		}
-	}
-	const m = shSingleQuote(mount);
-	const paths = [...targets.keys()].sort();
-	const lineage = [...new Set(paths.flatMap(ancestorsOf))].sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0)).map((dir) => {
-		const q = shSingleQuote(dir);
-		return `[ -d ${q} ] && ${m} --rbind ${q} ${q} 2>/dev/null;`;
-	});
-	const covers = paths.map((path) => {
-		const p = shSingleQuote(path);
-		const failed = shSingleQuote(`the sandbox could not hide ${path} from the shell, so the shell was not started`);
-		return `[ ! -e ${p} ] || ${targets.get(path)?.kind === "dir" ? `${m} -t tmpfs -o ro tmpfs ${p} 2>/dev/null` : `${m} --bind /dev/null ${p} 2>/dev/null`} || { echo ${failed} >&2; exit 125; };`;
-	});
-	return [...lineage, ...covers].join(" ");
-}
-/**
-* The credential cover of a sandbox whose host adds `hostPointers`: the variables its own tools
-* read a credential file's path from, which no generic list can know. They are read and hidden
-* like `CREDENTIAL_POINTER_VARS`, after them, never in place of them. The runner and `shellEnv`
-* build it from the installed host's `credentialEnv.pointers`, so a host does not call it; the
-* list is copied, so a later change to the caller's array changes nothing. `hostFiles` are
-* absolute paths of credential files that sit where no variable points and no name is found by
-* (the host's own runner or agent registration), covered on top of what is found; one that is
-* not absolute throws.
-*/
-function credentialCover(hostPointers, hostFiles = []) {
-	const pointers = [...CREDENTIAL_POINTER_VARS, ...hostPointers];
-	const files = hostFiles.map((path) => {
-		if (!isAbsolute(path) || normalize$2(path) === "/") throw new Error(`the sandbox host's credential file ${JSON.stringify(path)} is not an absolute path; refusing to start the shell`);
-		return normalize$2(path);
-	});
-	const pointerNames = new Set(pointers.map((name) => name.toUpperCase()));
-	return {
-		isCredentialPointerName: (name) => pointerNames.has(name.toUpperCase()),
-		credentialPointerPaths: (env) => pointerPaths(env, pointers),
-		credentialHideCommands: (env, workspaces, mount, probe = {}) => hideCommands(pointers, files, env, workspaces, mount, probe)
-	};
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/runner.js
-/**
-* The namespace runner: how a sandboxed command is started.
-*
-* In CI every command runs in its own PID and mount namespaces (`unshare`, or `sudo unshare`
-* with a privilege drop back to the host's user), with the host's process table out of
-* reach, container and host-daemon sockets covered, `.git`, the PATH directories and the
-* host's own code sealed read-only (`seal.ts`), the runner's home made read-only with its
-* credentials hidden, credential files covered (`workspaceCredentials.ts`), a home of its own
-* (`home.ts`) and, unless the policy is `open`, a network namespace whose one route out is
-* the egress proxy (`network.ts`). Where CI cannot give it that, the command is refused,
-* never run on the host. Outside CI the command runs as plain `bash`.
-*
-* The runner needs a host (`setSandboxHost`, `host.ts`) before it starts anything. The
-* parameters that replaced product constants are its fields: `label` (the relay's start-up
-* error), `tempDir` / `requireTempDir` (the run's temp dir, which held the product's own
-* environment variable), `dataDirs` (the product's on-disk secret store, covered with a tmpfs),
-* `sealedPaths` and `hiddenPaths` (the agent harness's files and private directories),
-* `credentialEnv` (the product's credential pointers, hidden on top of the generic ones, which
-* the runner always hides itself) and `networkOptOutHint` (how a product's users opt out of
-* the allow-list, added to the refusal).
-*/
-/**
-* Is this a CI run (GitHub Actions, Azure Pipelines, GitLab CI, or any runner that sets
-* `CI=true`)? The sandbox is enforced only there: outside CI a command runs as plain `bash`.
-*/
-function isCiRun() {
-	return process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true" || process.env.TF_BUILD?.toLowerCase() === "true" || process.env.GITLAB_CI === "true";
-}
-/**
-* Has the host asked that no command run unsandboxed (`SandboxHost.requireSandbox`)? False until
-* a host is set: nothing is started without one.
-*/
-function sandboxRequired() {
-	try {
-		return getSandboxHost().requireSandbox === true;
-	} catch {
-		return false;
-	}
-}
-/** why a command was refused where the host requires the sandbox and the runner has none. */
-const SANDBOX_REQUIRED_MESSAGE = "the sandbox is required (the host's requireSandbox) but this runner cannot give one (neither unshare nor sudo unshare works for this user, or the user is root), so the command was not run unsandboxed";
-/** variables other CI services set that `isCiRun` does not look at, named in the warning when the sandbox is off. */
-const UNRECOGNISED_CI_MARKERS = [
-	"JENKINS_URL",
-	"CODEBUILD_BUILD_ID",
-	"TEAMCITY_VERSION",
-	"BITBUCKET_BUILD_NUMBER",
-	"bamboo_buildKey",
-	"GO_PIPELINE_NAME"
-];
-/** cached result of sandbox capability check */
-let detectedSandboxMethod;
-/** detect which sandbox method is available on this system */
-function detectSandboxMethod() {
-	if (detectedSandboxMethod !== void 0) return detectedSandboxMethod;
-	if (!isCiRun() && !sandboxRequired()) {
-		detectedSandboxMethod = "none";
-		const other = UNRECOGNISED_CI_MARKERS.filter((name) => process.env[name]);
-		if (other.length > 0) log$1.warning(`sandbox disabled: this looks like a CI run (${other.join(", ")} is set) but not one the sandbox recognises (CI=true, GITHUB_ACTIONS, TF_BUILD or GITLAB_CI), so commands run unsandboxed; set CI=true to turn the sandbox on, or have the host set requireSandbox to refuse any command it cannot sandbox`);
-		else log$1.debug("sandbox disabled (not a CI run)");
-		return "none";
-	}
-	const plain = launcherPrograms(UNSHARE_PROGRAMS);
-	const privileged = launcherPrograms(SUDO_UNSHARE_PROGRAMS);
-	if (userInfo().uid === 0) {
-		detectedSandboxMethod = "none";
-		log$1.info("sandbox: not available as root (there is no unprivileged user to drop to that can still write the checkout, so the seals could be undone from inside); run the job as a non-root user");
-		return "none";
-	}
-	if (privileged) try {
-		if (spawnSync(privileged.sudo, [
-			privileged.unshare,
-			"--pid",
-			"--fork",
-			"--mount-proc",
-			privileged.setpriv,
-			...dropPrivilegesArgs(userInfo().uid, userInfo().gid),
-			"true"
-		], {
-			timeout: 5e3,
-			stdio: "ignore",
-			env: {}
-		}).status === 0) {
-			detectedSandboxMethod = "sudo-unshare";
-			log$1.debug("PID namespace isolation enabled (sudo unshare)");
-			return "sudo-unshare";
-		}
-	} catch {}
-	if (plain) try {
-		if (spawnSync(plain.unshare, [
-			"--pid",
-			"--fork",
-			"--mount-proc",
-			"true"
-		], {
-			timeout: 5e3,
-			stdio: "ignore",
-			env: { PATH: TRUSTED_PATH }
-		}).status === 0) {
-			detectedSandboxMethod = "unshare";
-			log$1.warning("sandbox: using unprivileged unshare because sudo unshare is not available; it has no privilege drop, so a command keeps CAP_SYS_ADMIN in its namespace and can undo the read-only seals. Run the job where `sudo unshare` works to have them hold");
-			return "unshare";
-		}
-	} catch {}
-	detectedSandboxMethod = "none";
-	log$1.info("PID namespace isolation not available");
-	return "none";
-}
-/**
-* What the dropped shell runs first under `sudo unshare`: it reads the command's environment from
-* its stdin and exports it. Entries are `NAME=value` each ended by a NUL, which neither a name nor
-* a value can hold, and the list ends with an empty entry, so a stream that was cut short is told
-* from a complete one and the command is not started with part of its environment. `read` leaves
-* the offset of a file just past what it took, so what follows the terminator is the command's own
-* stdin; with none (`keepStdin` false) stdin is closed over to `/dev/null` once the environment
-* is read, as it was before the environment came this way. The loop variables are unset again
-* before the command runs.
-*/
-function envReader(keepStdin) {
-	return "__sbx_env_done=; while IFS= read -r -d '' __sbx_env_entry; do [ -n \"$__sbx_env_entry\" ] || { __sbx_env_done=1; break; }; export -- \"$__sbx_env_entry\" 2>/dev/null; done; [ -n \"$__sbx_env_done\" ] || { echo \"the sandbox could not read the environment of the command, so it was not started\" >&2; exit 125; }; unset __sbx_env_entry __sbx_env_done; " + (keepStdin ? "" : "exec 0</dev/null; ");
-}
-/**
-* A file holding `data`, opened for reading from its start and already unlinked, so the data is
-* reachable only through the descriptor: no path is left for another process to open, and nothing
-* remains if the host dies. The caller closes it. It is handed to the launcher as its stdin in
-* place of the pipe node would make, which is a socket pair, and `bash` takes a socket on stdin
-* for a remote shell daemon's and then reads `~/.bashrc`, as whoever it runs as.
-*/
-function openUnlinkedFile(data) {
-	const dir = mkdtempSync(join(tmpdir(), "sbx-stdin-"));
-	try {
-		const path = join(dir, "stdin");
-		writeFileSync(path, data, {
-			flag: "wx",
-			mode: 384
-		});
-		return openSync(path, "r");
-	} finally {
-		rmSync(dir, {
-			recursive: true,
-			force: true
-		});
-	}
-}
-/** `use` with a descriptor over `data` (see {@link openUnlinkedFile}), closed after. */
-function withStdinFile(data, use) {
-	const fd = openUnlinkedFile(data);
-	try {
-		return use(fd);
-	} finally {
-		closeSync(fd);
-	}
-}
-/** names already warned about, so a variable the shell cannot carry is named once. */
-const uncarriedNames = /* @__PURE__ */ new Set();
-/**
-* The command's environment as the stream `envReader` reads. A name that is not a shell
-* identifier (`INPUT_MAX-ITERATIONS`) cannot be exported by a shell, and a value with a NUL
-* cannot be an environment value at all: both are left out, and the name (never the value) is
-* logged once.
-*/
-function environmentStream(env) {
-	const entries = [];
-	const left = [];
-	for (const [name, value] of Object.entries(env)) {
-		if (value === void 0) continue;
-		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.includes("\0")) {
-			if (!uncarriedNames.has(name)) {
-				uncarriedNames.add(name);
-				left.push(name);
-			}
-			continue;
-		}
-		entries.push(`${name}=${value}\0`);
-	}
-	if (left.length > 0) log$1.warning(`sandbox: not passed to the sandboxed command, because a shell cannot export a variable of that name or value: ${left.join(", ")}`);
-	return Buffer.from(`${entries.join("")}\0`, "utf8");
-}
-/** the programs each sandbox method is made of. */
-const UNSHARE_PROGRAMS = [
-	"unshare",
-	"bash",
-	"mount",
-	"umount",
-	"stat"
-];
-const SUDO_UNSHARE_PROGRAMS = [
-	"sudo",
-	"env",
-	"unshare",
-	"bash",
-	"setpriv",
-	"timeout",
-	"mount",
-	"umount",
-	"stat"
-];
-/**
-* The absolute paths of `names`, each from a root-controlled directory, or undefined when
-* one is missing (named in the log once). Resolved once per process.
-*/
-function launcherPrograms(names) {
-	const found = {};
-	const missing = [];
-	for (const name of names) {
-		const path = trustedBinary(name);
-		if (path) found[name] = path;
-		else missing.push(name);
-	}
-	if (missing.length > 0) {
-		log$1.debug(`sandbox method unavailable: ${missing.join(", ")} not found in a root-owned directory (${TRUSTED_PATH})`);
-		return;
-	}
-	return found;
-}
-function procCleanup(bins) {
-	return `for _ in 1 2 3 4 5 6 7 8; do ${shSingleQuote(bins.umount)} -R /proc 2>/dev/null || break; done; ${shSingleQuote(bins.mount)} -t proc proc /proc 2>/dev/null;`;
-}
-const CONTAINER_SOCKETS = [
-	"/var/run/docker.sock",
-	"/run/docker.sock",
-	"/var/run/podman/podman.sock",
-	"/run/podman/podman.sock",
-	"/run/containerd/containerd.sock",
-	"/var/run/crio/crio.sock"
-];
-/**
-* Hide every egress proxy's socket from a sandboxed command except its own. A unix socket
-* crosses network namespaces and all of the run's proxies listen in one directory, as the
-* user the commands run as, so a command with a narrow allow-list could otherwise connect
-* to the socket of a proxy with a wider one. Inside the command's mount namespace this
-* binds `socketPath` (the one proxy it was given, if any) onto the mountpoint the relay
-* connects to, then covers the whole directory with an empty tmpfs. The bind comes
-* first, while the socket is still visible, and survives the cover. A proxy started later is in a
-* directory the command no longer sees. The launch fails (status 125, as a seal that did not
-* take does) when a check or either mount could not be made.
-*/
-function proxySocketCover(bins, socketPath) {
-	const dir = shSingleQuote(egressSocketDir());
-	const cover = `${shSingleQuote(bins.mount)} -t tmpfs tmpfs ${dir} || exit 125;`;
-	if (socketPath === void 0) return cover;
-	return `${egressBindScript(bins, egressBoundSocketPath(), egressBoundIdentity(), socketPath)}${cover}`;
-}
-/**
-* The root-side steps that bind `socketPath` onto `bound`.
-*
-* Both paths sit where the sandboxed command's own user can write, and no directory is out
-* of that user's reach: the command runs as the host's uid under both launch methods, so
-* a file cannot be made safe by where it is, only by being checked as the very file the
-* host made. Any process of that user outside this namespace (one an earlier command or
-* step left behind) can swap either path at any moment, so nothing is trusted by name:
-*
-*  - The mountpoint is looked up exactly once. It is opened read-only (`<` never creates or
-*    truncates, so a link swapped in before the open cannot make root create or change a
-*    file; a FIFO swapped in can only stall this one command until its step times out, which
-*    its own user could do anyway), and the handle is then checked: it is a regular file,
-*    the path is not a link and still names it, and it is `mountpointId`, the file the run
-*    made. A path swapped before the open, or one swapped for any other file at all (even a
-*    regular one the swapper owns), leaves the handle on a file that is not the run's, and
-*    the launch fails. The bind is made onto the handle (`-c`: mount must not resolve it
-*    back to a path), so a swap after the open moves nothing.
-*  - The socket is a source that `mount` can only resolve by name, so it is checked on both
-*    sides of the mount: it is not a link and is the file the host recorded for it (see
-*    `recordEgressSocket`) before, and what the mountpoint serves afterwards is that same
-*    file. A swap that lands in between binds the wrong socket, and the second check fails
-*    the launch rather than leaving it there.
-*
-* "The file the run made" is `device:inode` (`stat -c %d:%i`) and the type the host saw (a
-* socket for a proxy; a regular file for the capability probe's stand-in). A freed inode
-* number can be handed to the next file made, so the host keeps each recorded inode from
-* being freed for the run: it holds the mountpoint open, and a proxy's listening socket pins
-* its own, so a path unlinked and made again is a new inode, never the recorded one. (Neither
-* file sits where the host's user cannot change it; the open files are what protect them.)
-* Where `stat` cannot print it, nothing matches and the launch fails.
-*/
-function egressBindScript(bins, boundPath, mountpointId, socketPath) {
-	const recorded = egressSocketIdentity(socketPath);
-	if (!mountpointId || recorded === void 0) throw new Error("the shell's network proxy socket was not made by this run; refusing to bind it");
-	const socketId = recorded.identity;
-	const typeTest = recorded.socket ? "-S" : "-f";
-	const mount = shSingleQuote(bins.mount);
-	const idOf = (path, follow) => `"$(${shSingleQuote(bins.stat)} ${follow ? "-L " : ""}-c %d:%i ${path})"`;
-	const bound = shSingleQuote(boundPath);
-	const socket = shSingleQuote(socketPath);
-	return [
-		`[ -f ${bound} ] && [ ! -L ${bound} ] || exit 125;`,
-		`exec 9<${bound} || exit 125;`,
-		`[ ! -L ${bound} ] && [ ${bound} -ef /dev/fd/9 ] && [ -f /dev/fd/9 ] || exit 125;`,
-		`[ ${idOf("/dev/fd/9", true)} = ${shSingleQuote(mountpointId)} ] || exit 125;`,
-		`[ ! -L ${socket} ] && [ ${typeTest} ${socket} ] && [ ${idOf(socket, false)} = ${shSingleQuote(socketId)} ] || exit 125;`,
-		`${mount} -c --bind ${socket} /dev/fd/9 || exit 125;`,
-		`[ ${idOf(bound, true)} = ${shSingleQuote(socketId)} ] || exit 125;`,
-		"exec 9<&-; "
-	].join(" ");
-}
-function socketCleanup(bins) {
-	const mount = shSingleQuote(bins.mount);
-	return [...CONTAINER_SOCKETS.map((path) => `${mount} --bind /dev/null ${path} 2>/dev/null;`), hostDaemonSocketCleanup(mount)].join(" ");
-}
-const HOST_DAEMON_SOCKET_DIRS = [
-	"/run/systemd",
-	"/run/dbus",
-	"/run/nscd",
-	"/var/run/nscd",
-	"/run/user"
-];
-function hostDaemonSocketCleanup(mount) {
-	return `shopt -s nullglob globstar; for s in ${HOST_DAEMON_SOCKET_DIRS.map((dir) => `${dir}/**`).join(" ")}; do [ -S "$s" ] && ${mount} --bind /dev/null "$s" 2>/dev/null; done; shopt -u nullglob globstar;`;
-}
-function buildFsMounts(repoDir, bins) {
-	const mount = shSingleQuote(bins.mount);
-	const host = getSandboxHost();
-	const tempDir = host.tempDir();
-	const workspaces = [repoDir, ...tempDir ? [tempDir] : []];
-	const hostSealed = tempDir ? [...host.sealedPaths?.(tempDir) ?? []] : [];
-	const sealed = [
-		`${repoDir}/.git`,
-		...hostGitPaths(),
-		...tempDir ? [
-			packageManagerBinDir(tempDir),
-			...hostSealed,
-			...tempDirPathEntries(process.env.PATH, tempDir)
-		] : [],
-		...writablePathDirs(process.env.PATH, workspaces),
-		...toolInstallDirs({
-			PIPX_HOME: process.env.PIPX_HOME,
-			PIPX_BIN_DIR: process.env.PIPX_BIN_DIR
-		}, workspaces),
-		...actionRootDirs(process.env.GITHUB_ACTION_PATH, process.argv[1], workspaces)
-	];
-	return [
-		...(host.dataDirs ?? []).flatMap((dir) => {
-			const q = shSingleQuote(dir);
-			return [`mkdir -p ${q} 2>/dev/null;`, `${mount} -t tmpfs tmpfs ${q} 2>/dev/null;`];
-		}),
-		`[ -n "$RUNNER_TEMP" ] && [ -d "$RUNNER_TEMP/_runner_file_commands" ] && ${mount} -t tmpfs tmpfs "$RUNNER_TEMP/_runner_file_commands" 2>/dev/null;`,
-		sealCommands(sealed, bins.mount),
-		tempDir ? hideCommands$1(host.hiddenPaths?.(tempDir) ?? [], bins.mount) : "",
-		homeSealCommands(process.env.HOME, workspaces, bins.mount, host.homeCredentialPaths),
-		credentialCover(hostCredentialEnv().pointers, host.runnerCredentialFiles).credentialHideCommands(process.env, workspaces, bins.mount)
-	].filter(Boolean).join(" ");
-}
-/**
-* Every repository from `start` up to the file system root, nearest first, found WITHOUT
-* running git: a `.git` directory is itself the git directory; a `.git` file (a worktree, a
-* submodule) names it on a `gitdir:` line, relative to the file, and that directory's
-* `commondir` file, if any, names the repository it shares its config and hooks with.
-* A `.git` that exists but cannot be followed throws: sealing nothing there would leave its
-* config and hooks writable from the shell.
-*/
-function findRepositories(start) {
-	const found = [];
-	let dir = resolve(start);
-	for (;;) {
-		const dotGit = join(dir, ".git");
-		const stat = statOrUndefined(dotGit);
-		if (stat?.isDirectory()) found.push({
-			top: dir,
-			gitPaths: [dotGit]
-		});
-		else if (stat) {
-			const gitDir = readGitFile(dotGit);
-			const gitPaths = [dotGit, gitDir];
-			const common = readOptionalFile(join(gitDir, "commondir"))?.trim();
-			if (common) gitPaths.push(resolve(gitDir, common));
-			found.push({
-				top: dir,
-				gitPaths
-			});
-		}
-		const parent = dirname(dir);
-		if (parent === dir) return found;
-		dir = parent;
-	}
-}
-function statOrUndefined(path) {
-	try {
-		return statSync(path);
-	} catch (error) {
-		const code = error.code;
-		if (code === "ENOENT" || code === "ENOTDIR") return void 0;
-		throw new Error(`cannot tell whether ${path} is a git directory (${errorMessage(error)}); refusing to start the shell with it unsealed`);
-	}
-}
-function readOptionalFile(path) {
-	try {
-		return readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-}
-/** the directory a `.git` file points at; throws when it names none that exists. */
-function readGitFile(dotGit) {
-	const target = (readOptionalFile(dotGit)?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("gitdir:")))?.slice(7).trim();
-	if (!target) throw new Error(`${dotGit} is not a git directory or a gitdir file; refusing to start the shell with it unsealed`);
-	const gitDir = resolve(dirname(dotGit), target);
-	if (!statOrUndefined(gitDir)?.isDirectory()) throw new Error(`${dotGit} points at ${gitDir}, which is not a directory; refusing to start the shell with it unsealed`);
-	return gitDir;
-}
-/**
-* The git directories of the repository the HOST works in: where its `git` (run outside
-* the sandbox, reading that repository's own config) finds `.git/config` and the hooks.
-* `repoDir` is `$GITHUB_WORKSPACE`, which is that repository only when it is checked out
-* at the workspace root; with `actions/checkout` `path:` plus a working directory below it
-* the repository sits below it and `${repoDir}/.git` does not exist, so nothing would be
-* sealed. Found by walking up from the directory the host runs in (no program runs for
-* that, so it works with no root-owned git), plus whatever git itself reports when a
-* root-owned git exists. Throws when a `.git` is found that cannot be followed. Empty when
-* that directory is not in a git repository.
-*/
-let _hostGitPaths;
-function hostGitPaths() {
-	if (_hostGitPaths) return _hostGitPaths;
-	const cwd = process.cwd();
-	const paths = findRepositories(cwd).flatMap((repository) => repository.gitPaths);
-	const git = trustedBinary("git");
-	if (git) try {
-		const out = spawnSync(git, [
-			"rev-parse",
-			"--absolute-git-dir",
-			"--git-common-dir",
-			"--show-toplevel"
-		], {
-			cwd,
-			env: {
-				...process.env,
-				...isolatedGitEnv()
-			},
-			stdio: [
-				"ignore",
-				"pipe",
-				"ignore"
-			],
-			encoding: "utf-8"
-		});
-		if (out?.status === 0 && typeof out.stdout === "string") {
-			const [gitDir, commonDir, top] = out.stdout.split("\n").filter(Boolean);
-			for (const path of [
-				gitDir && resolve(cwd, gitDir),
-				commonDir && resolve(cwd, commonDir),
-				top && join(resolve(cwd, top), ".git")
-			]) if (path) paths.push(path);
-		}
-	} catch {}
-	const unique = [...new Set(paths)];
-	if (unique.length > 0) _hostGitPaths = unique;
-	return unique;
-}
-/** locate the repo root once, at the host's first sandboxed command. process.cwd() is
-* unreliable because the host may `process.chdir` into a monorepo subdirectory, and a
-* command's working directory moves the spawn's cwd. we need the actual git working
-* tree root for the .git/* binds. memoized for the lifetime of the host process. Outside GHA it is asked of the root-owned git,
-* else found by walking up for a `.git`; when neither finds one it throws, as a
-* guess at the root would leave the real one unsealed. */
-let _repoRoot;
-function resolveRepoRoot() {
-	if (_repoRoot) return _repoRoot;
-	const fromEnv = process.env.GITHUB_WORKSPACE;
-	if (fromEnv) {
-		_repoRoot = fromEnv;
-		return _repoRoot;
-	}
-	const cwd = process.cwd();
-	const git = trustedBinary("git");
-	let root;
-	if (git) try {
-		root = spawnSync(git, ["rev-parse", "--show-toplevel"], {
-			cwd,
-			env: {
-				...process.env,
-				...isolatedGitEnv()
-			},
-			stdio: [
-				"ignore",
-				"pipe",
-				"ignore"
-			],
-			encoding: "utf-8"
-		}).stdout?.trim();
-	} catch {}
-	root ||= findRepositories(cwd)[0]?.top;
-	if (!root) throw new Error(`cannot find the git repository root from ${cwd}: no root-owned git answered and no .git was found above it`);
-	_repoRoot = root;
-	return _repoRoot;
-}
-/**
-* `setpriv` arguments that turn root inside the namespace into `uid:gid` for good.
-*
-* `--no-new-privs` is the part that matters: with the flag set no exec can gain
-* privileges, so the setuid `sudo` (and `su`, `mount`, `umount`) the runner user
-* normally uses to become root again does nothing, and the mounts above cannot be
-* undone from inside. `--clear-groups` drops the supplementary groups, so the
-* `docker` group's socket is no way out either. `su -p` did neither: the runner
-* user kept passwordless sudo, and every protection here was one `sudo umount` away.
-*/
-function dropPrivilegesArgs(uid, gid) {
-	if (uid === 0) throw new Error("the sandbox cannot drop privileges to root: refusing to run as root");
-	return [
-		`--reuid=${uid}`,
-		`--regid=${gid}`,
-		"--clear-groups",
-		"--no-new-privs",
-		"--"
-	];
-}
-/** the loopback of an offline namespace, which local sockets (a provider's plugin protocol) need. */
-const LOOPBACK_UP = "ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null;";
-/**
-* The argv that runs `params.command` in the sandbox. With `socketPath` the
-* shell also gets its own network namespace (`--net`: no interface but a
-* loopback) and a relay to the egress proxy listening on that unix socket, and
-* its env points the tools at the relay. Without it the shell keeps the host's
-* network (an `open` policy).
-*/
-function sandboxInvocation(method, params) {
-	const net = params.socketPath !== void 0;
-	const offline = !net && params.offline === true;
-	const withHome = {
-		...params.env,
-		...params.privateHome === void 0 ? shellHomeEnv() : privateHomeEnv(params.privateHome)
-	};
-	const env = net ? {
-		...withHome,
-		...shellProxyEnv()
-	} : withHome;
-	const netFlag = net || offline ? ["--net"] : [];
-	const bins = launcherPrograms(method === "unshare" ? UNSHARE_PROGRAMS : SUDO_UNSHARE_PROGRAMS);
-	if (!bins) throw new Error(`the sandbox's programs are not all installed in a root-owned directory (${TRUSTED_PATH})`);
-	const root = bins;
-	const fsMounts = params.repoDir === void 0 ? "" : buildFsMounts(params.repoDir, root);
-	const rootPath = `export PATH=${shSingleQuote(TRUSTED_PATH)};`;
-	const reenter = params.repoDir === void 0 || params.cwd === void 0 ? "" : reenterCommand(resolve(params.cwd));
-	const proxyCover = net || offline ? proxySocketCover(root, params.socketPath) : "";
-	const relaySocket = net ? egressBoundSocketPath() : "";
-	const homeMount = params.privateHome === void 0 ? "" : privateHomeCommands(params.privateHome, root.mount, userInfo());
-	const homeInit = params.privateHome === void 0 ? "" : `mkdir -p -m 0700 ${privateHomeDirs(params.privateHome).map(shSingleQuote).join(" ")}; `;
-	const setup = `${rootPath} ${procCleanup(root)} ${socketCleanup(root)} ${fsMounts} ${homeMount} ${proxyCover} ${reenter}`;
-	const pathRestore = "export PATH=\"${SANDBOX_PATH:-$PATH}\"; ";
-	const sandboxPath = env.PATH ?? "";
-	const { PATH: _commandPath, ...envWithoutPath } = env;
-	const label = getSandboxHost().label;
-	if (method === "unshare") {
-		const netup = net ? `${netnsStartupScript({
-			socketPath: relaySocket,
-			nodePath: process.execPath,
-			label
-		})} ` : offline ? `${LOOPBACK_UP} ` : "";
-		return {
-			cmd: root.unshare,
-			args: [
-				"--pid",
-				"--fork",
-				"--mount-proc",
-				...netFlag,
-				root.bash,
-				"-c",
-				`${setup} ${netup}${pathRestore}${homeInit}${params.command}`
-			],
-			env: {
-				...envWithoutPath,
-				PATH: TRUSTED_PATH,
-				SANDBOX_PATH: sandboxPath
-			}
-		};
-	}
-	const { uid, gid } = userInfo();
-	const dropArgs = dropPrivilegesArgs(uid, gid);
-	const userCommand = params.timeoutMs && params.timeoutMs > 0 ? `${shSingleQuote(root.timeout)} --kill-after=5 --signal=TERM ${Math.ceil(params.timeoutMs / 1e3)}s ${shSingleQuote(root.bash)} -c ${shSingleQuote(params.command)}` : params.command;
-	const netup = net ? `${netnsStartupScript({
-		socketPath: relaySocket,
-		nodePath: process.execPath,
-		dropArgs,
-		label
-	})} ` : offline ? `${LOOPBACK_UP} ` : "";
-	return {
-		cmd: root.sudo,
-		args: [
-			root.env,
-			`PATH=${TRUSTED_PATH}`,
-			`SANDBOX_PATH=${sandboxPath}`,
-			root.unshare,
-			"--pid",
-			"--fork",
-			"--mount-proc",
-			...netFlag,
-			root.bash,
-			"-c",
-			`${setup} ${netup}exec ${shSingleQuote(root.setpriv)} ${dropArgs.join(" ")} ${shSingleQuote(root.bash)} -c ${shSingleQuote(envReader(params.keepStdin === true) + pathRestore + homeInit + userCommand)}`
-		],
-		env: {},
-		stdin: environmentStream(envWithoutPath)
-	};
-}
-/** is the shell sandboxed (CI) with its network restricted to the allow-list? */
-function shellNetworkRestricted(method) {
-	return method !== "none" && shellNetworkPolicy().mode === "allowlist";
-}
-/** cached: can this runner give the shell its own network namespace and relay? */
-let netnsAvailable;
-/**
-* Probe the real invocation (namespace, loopback, relay start-up, privilege
-* drop) around `true`. One probe per process; any failure, a missing `ip` or
-* `setpriv` included, means "no", and the shell then refuses to run.
-*/
-function canIsolateNetwork(method) {
-	if (netnsAvailable !== void 0) return netnsAvailable;
-	const stand = join(egressSocketDir(), "probe.sock");
-	writeFileSync(stand, "");
-	recordEgressSocket(stand);
-	const probe = sandboxInvocation(method, {
-		command: "true",
-		env: { PATH: process.env.PATH },
-		socketPath: stand
-	});
-	try {
-		netnsAvailable = (probe.stdin ? withStdinFile(probe.stdin, (fd) => spawnSync(probe.cmd, probe.args, {
-			timeout: 15e3,
-			stdio: [
-				fd,
-				"ignore",
-				"ignore"
-			],
-			env: probe.env
-		})) : spawnSync(probe.cmd, probe.args, {
-			timeout: 15e3,
-			stdio: "ignore",
-			env: probe.env
-		})).status === 0;
-	} catch {
-		netnsAvailable = false;
-	}
-	rmSync(stand, { force: true });
-	log$1.debug(`shell network namespace ${netnsAvailable ? "available" : "unavailable"}`);
-	return netnsAvailable;
-}
-/**
-* Get the shell's network ready before a spawn: start the egress proxy, or
-* refuse. Outside CI there is no sandbox (see `detectSandboxMethod`), so nothing
-* here applies. In CI a runner that cannot give the shell its own network
-* namespace fails CLOSED, as the missing PID namespace does, unless the policy is
-* `open` (see `configureShellNetwork`).
-*/
-function prepareShellNetwork(offline = false, egressHosts) {
-	const method = detectSandboxMethod();
-	if (method === "none") return void 0;
-	if (offline) {
-		if (!canIsolateNetwork(method)) throw new Error("the sandboxed command was not started: this runner cannot give it its own network namespace (it needs `unshare --net`, `ip` and `setpriv`), so it cannot be run without a network.");
-		return;
-	}
-	if (!shellNetworkRestricted(method)) {
-		announceOpenShellNetwork();
-		return;
-	}
-	if (!canIsolateNetwork(method)) {
-		const hint = getSandboxHost().networkOptOutHint;
-		const message = "the sandboxed shell was not started: this runner cannot give it its own network namespace (it needs `unshare --net`, `ip` and `setpriv`), so its network access cannot be limited to an allow-list." + (hint ? ` ${hint}` : "");
-		throw new Error(message);
-	}
-	if (egressHosts !== void 0) return egressSocketPath(egressHosts) === void 0 ? ensureScopedEgressProxy(egressHosts) : void 0;
-	return egressSocketPath() === void 0 ? ensureEgressProxy() : void 0;
-}
-function spawnShell(params) {
-	const spawnOpts = {
-		env: params.env,
-		cwd: params.cwd,
-		stdio: params.stdio,
-		detached: true
-	};
-	const sandboxMethod = detectSandboxMethod();
-	const ci = isCiRun();
-	if (sandboxMethod === "none" && sandboxRequired()) throw new Error(SANDBOX_REQUIRED_MESSAGE);
-	if (ci && sandboxMethod === "none") throw new Error("pid namespace isolation is required in CI but unavailable (both unshare and sudo unshare failed)");
-	if (sandboxMethod === "none") return spawn("bash", ["-c", params.command], spawnOpts);
-	const repoRoot = resolveRepoRoot();
-	let socketPath;
-	if (!params.offline && shellNetworkRestricted(sandboxMethod)) {
-		socketPath = egressSocketPath(params.egressHosts);
-		if (!socketPath) throw new Error("the shell's network proxy is not running; refusing to start it unrestricted");
-	}
-	const invocation = sandboxInvocation(sandboxMethod, {
-		command: params.command,
-		env: params.env,
-		repoDir: repoRoot,
-		cwd: params.cwd,
-		timeoutMs: params.timeoutMs,
-		socketPath,
-		offline: params.offline,
-		privateHome: params.privateHome,
-		keepStdin: params.input !== void 0
-	});
-	const launch = (stdio) => spawn(invocation.cmd, invocation.args, {
-		...spawnOpts,
-		stdio,
-		env: invocation.env
-	});
-	const { stdin } = invocation;
-	const child = stdin ? withStdinFile(params.input ? Buffer.concat([stdin, params.input]) : stdin, (fd) => launch([fd, ...Array.isArray(params.stdio) ? params.stdio.slice(1) : [params.stdio, params.stdio]])) : launch(params.stdio);
-	trackSandboxChild(child, sandboxMethod);
-	return child;
-}
-/**
-* The process groups of sandboxed children this process started and that have not exited. `sudo
-* kill` runs as root, so it is only ever pointed at one of these: a pid from anywhere else (0, 1,
-* a number that has been reused since) is not the sandbox's to signal.
-*/
-const sandboxGroups = /* @__PURE__ */ new Set();
-/**
-* Register a sandboxed child with the host's own teardown (`SIGINT`/`SIGTERM`, a crash, a normal
-* exit), which stops tracked children, and remember its group for `sudoKillGroup`. Under `sudo
-* unshare` the group is root-owned and the host cannot signal it, so the signal goes through sudo.
-*/
-function trackSandboxChild(child, method) {
-	const pid = child.pid;
-	if (!pid) return;
-	sandboxGroups.add(pid);
-	trackChild({
-		child,
-		killGroup: true,
-		...method === "sudo-unshare" ? { signalGroup: (signal) => sudoKillGroup(pid, signal) } : {}
-	});
-	child.once("exit", () => {
-		sandboxGroups.delete(pid);
-		untrackChild(child);
-	});
-}
-/** signal a process group through `sudo`. Background procs spawned under
-* sudo-unshare belong to a root-owned group, so the unprivileged Node parent's
-* process.kill(-pid) gets EPERM; `sudo kill` (already proven available by the
-* sudo-unshare probe) reaches it. A negative pid targets the whole group,
-* matching process.kill(-pid) semantics. Best-effort — swallows failures. */
-function sudoKillGroup(pid, signal) {
-	if (!Number.isSafeInteger(pid) || pid < 2 || !sandboxGroups.has(pid)) return;
-	const flag = signal === "SIGKILL" ? "-KILL" : "-TERM";
-	const sudo = trustedBinary("sudo");
-	if (!sudo) return;
-	try {
-		spawnSync(sudo, [
-			"kill",
-			flag,
-			`-${pid}`
-		], {
-			timeout: 5e3,
-			stdio: "ignore",
-			env: { PATH: TRUSTED_PATH }
-		});
-	} catch {}
-}
-/** SIGTERM a process group, give it 200ms to exit cleanly, then SIGKILL it.
-* `signal` delivers one signal to the group; a throw from it propagates. */
-async function termThenKill(signal) {
-	signal("SIGTERM");
-	await setTimeout$1(200);
-	signal("SIGKILL");
-}
-/** kill process and its entire process group */
-async function killProcessGroup(proc) {
-	const pid = proc.pid;
-	if (!pid) return;
-	try {
-		await termThenKill((sig) => process.kill(-pid, sig));
-	} catch {
-		try {
-			proc.kill("SIGKILL");
-		} catch {}
-	}
-}
-/** A string accumulator bounded to ~`limit` chars, keeping the TAIL. The trim is
-* amortized (the buffer is allowed to reach 2× before slicing back) so steady-state
-* appends stay O(1). `droppedChars()` reports how much of the head was discarded. */
-function createCappedBuffer(limit) {
-	let buf = "";
-	let dropped = 0;
-	const slack = limit * 2;
-	const trim = () => {
-		if (buf.length > limit) {
-			const cut = buf.length - limit;
-			buf = buf.slice(cut);
-			dropped += cut;
-		}
-	};
-	return {
-		push(chunk) {
-			buf += chunk;
-			if (buf.length > slack) trim();
-		},
-		value() {
-			trim();
-			return buf;
-		},
-		droppedChars() {
-			trim();
-			return dropped;
-		}
-	};
-}
-/**
-* run one foreground command in the shell's sandbox and collect its
-* bounded output. every caller (a shell tool, lifecycle hooks) gets the same
-* namespace, mounts and timeout enforcement. `exitCode` is 124 on
-* a timeout, 128+signo when a signal ended it (the shell's own convention), and
-* -1 only when the process never started — `spawnError` then says why. throws
-* when CI offers no PID-namespace isolation (see `spawnShell`), or no network
-* namespace to hold the shell to the allow-list (see `prepareShellNetwork`).
-*/
-async function runSandboxed(params) {
-	const offline = params.network === "none";
-	const networkReady = prepareShellNetwork(offline, params.egressHosts);
-	if (networkReady) await networkReady;
-	const proc = spawnShell({
-		command: params.command,
-		env: params.env,
-		cwd: params.cwd,
-		stdio: [
-			params.input === void 0 ? "ignore" : "pipe",
-			"pipe",
-			"pipe"
-		],
-		...params.input === void 0 ? {} : { input: params.input },
-		timeoutMs: params.timeout,
-		offline,
-		...params.egressHosts === void 0 ? {} : { egressHosts: params.egressHosts },
-		...params.privateHome === void 0 ? {} : { privateHome: params.privateHome }
-	});
-	if (params.input !== void 0) {
-		proc.stdin?.on("error", () => {});
-		proc.stdin?.end(params.input);
-	}
-	const limit = params.captureLimit ?? 5e6;
-	const stdoutBuf = createCappedBuffer(limit);
-	const stderrBuf = createCappedBuffer(limit);
-	let timedOut = false, exited = false;
-	proc.stdout?.on("data", (chunk) => {
-		const text = chunk.toString();
-		stdoutBuf.push(text);
-		params.onStdout?.(text);
-	});
-	proc.stderr?.on("data", (chunk) => {
-		const text = chunk.toString();
-		stderrBuf.push(text);
-		params.onStderr?.(text);
-	});
-	const timeoutId = setTimeout(() => {
-		if (exited) return;
-		timedOut = true;
-		killProcessGroup(proc).catch((err) => {
-			log$1.warning(`shell timeout: failed to kill process group: ${errorMessage(err)}`);
-		});
-	}, params.timeout);
-	const ended = await new Promise((resolve) => {
-		const done = (r) => {
-			exited = true;
-			clearTimeout(timeoutId);
-			resolve(r);
-		};
-		proc.on("exit", (code, signal) => done({
-			code,
-			signal
-		}));
-		proc.on("error", (err) => {
-			if (proc.pid === void 0) done({
-				code: null,
-				signal: null,
-				spawnError: errorMessage(err)
-			});
-			else log$1.warning(`shell: ${errorMessage(err)}`);
-		});
-	});
-	const stdout = stdoutBuf.value();
-	const stderr = stderrBuf.value();
-	let output = stderr ? stdout ? `${stdout}\n${stderr}` : stderr : stdout;
-	const droppedChars = stdoutBuf.droppedChars() + stderrBuf.droppedChars();
-	if (droppedChars > 0) output = `${output}\n[${droppedChars} chars of earlier output dropped to bound runner memory]`;
-	if (timedOut) output = output ? `${output}\n[timed out after ${params.timeout}ms]` : `[timed out after ${params.timeout}ms]`;
-	let exitCode = ended.code ?? (timedOut ? 124 : -1);
-	if (ended.code === null && !timedOut && ended.signal) {
-		exitCode = 128 + (constants$1.signals[ended.signal] ?? 0);
-		output = output ? `${output}\n[killed by ${ended.signal}]` : `[killed by ${ended.signal}]`;
-	}
-	return {
-		output,
-		stdout,
-		stderr,
-		droppedChars,
-		exitCode,
-		timedOut,
-		...ended.spawnError === void 0 ? {} : { spawnError: ended.spawnError }
-	};
-}
-/**
-* How a command that has to be sandboxed (it runs code the agent can write) is to be run:
-* `sandboxed` where this runner can give it the namespaces and seals of the shell,
-* `unavailable` where CI cannot (the shell refuses there too: never a fall back to the
-* host), and `unsandboxed` outside CI, where the shell itself runs plain `bash`.
-*/
-function sandboxMode() {
-	if (detectSandboxMethod() !== "none") return "sandboxed";
-	return isCiRun() || sandboxRequired() ? "unavailable" : "unsandboxed";
-}
-/**
-* `runSandboxed`, blocking, for the callers that are synchronous and need no network: the
-* command runs in the shell's PID and mount namespaces, with its seals and home, and in a
-* network namespace with no route out. Throws when the sandbox or the namespace is not
-* available (see {@link sandboxMode}); a command that failed comes back as a status.
-*/
-function runSandboxedOfflineSync(params) {
-	const method = detectSandboxMethod();
-	if (method === "none") throw new Error("no sandbox on this runner: unshare and sudo unshare are both unavailable");
-	prepareShellNetwork(true);
-	const invocation = sandboxInvocation(method, {
-		command: params.command,
-		env: params.env,
-		repoDir: resolveRepoRoot(),
-		cwd: params.cwd,
-		timeoutMs: params.timeout,
-		offline: true
-	});
-	const run = (stdin) => spawnSync(invocation.cmd, invocation.args, {
-		cwd: params.cwd,
-		env: invocation.env,
-		encoding: "utf-8",
-		stdio: [
-			stdin,
-			"pipe",
-			"pipe"
-		],
-		timeout: params.timeout + 1e4,
-		maxBuffer: params.maxBuffer
-	});
-	const result = invocation.stdin ? withStdinFile(invocation.stdin, run) : run("ignore");
-	return {
-		status: result.status,
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-		...result.error ? { error: result.error.message } : {}
-	};
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shellEnv.js
-/**
-* The environment of the sandboxed shell and of the lifecycle hooks that run in it.
-*
-* The shell's network allow-list limits WHERE it can connect, not what it can
-* do there: with an authenticated client, an allowed host still takes an upload
-* (a `git push`, a GitHub API write, an `npm publish`, a `twine upload`). So the
-* environment must carry no token that authenticates one. `resolveEnv` already
-* drops secret-bearing names (`*_TOKEN`, `*_PASSWORD`, ...) from both modes, and
-* the restricted mode is an allow-list that never admits them; this is the
-* explicit, tested second layer for the GitHub and package-registry credentials,
-* and it holds even for a name the workflow put on the env allow-list, because
-* such a token and an allowed registry host together are an exfiltration path.
-*
-* Names are matched whole and case-insensitively. Not covered: a credential the
-* agent finds on disk (the runner's `~/.npmrc`, `~/.pypirc`, a git credential
-* helper), which the sandbox's mounts and the file-tool denies are for. The variables that
-* point at such a file (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_SHARED_CREDENTIALS_FILE`, ...)
-* are dropped here too, and the files themselves are hidden (`workspaceCredentials.ts`).
-* The variables the host's own tools authenticate with go the same way (the installed host's
-* `credentialEnv`, see `host.ts`), and so do the host's own names for a CI token or a
-* credential document: the generic list holds only the names a CI host or registry defines.
-*/
-const PUBLISH_CREDENTIAL_NAME = new RegExp(`^(?:${[
-	"GITHUB_TOKEN",
-	"GH_TOKEN",
-	"GH_ENTERPRISE_TOKEN",
-	"GITHUB_ENTERPRISE_TOKEN",
-	"GITHUB_PAT",
-	"SYSTEM_ACCESSTOKEN",
-	"CI_JOB_TOKEN",
-	"NPM_TOKEN",
-	"NODE_AUTH_TOKEN",
-	"YARN_NPM_AUTH_TOKEN",
-	"YARN_NPM_AUTH_IDENT",
-	"NPM_CONFIG_.*AUTH.*",
-	"TWINE_.*",
-	"PYPI_.*",
-	"UV_PUBLISH_.*",
-	"HATCH_INDEX_.*",
-	"POETRY_PYPI_TOKEN_.*",
-	"POETRY_HTTP_BASIC_.*",
-	"CARGO_REGISTRY_TOKEN",
-	"CARGO_REGISTRIES_.*_TOKEN",
-	"GEM_HOST_API_KEY",
-	"RUBYGEMS_API_KEY"
-].join("|")})$`, "i");
-/** Is `name` a CI-host or package-registry credential the shell must never see? */
-function isPublishCredentialName(name) {
-	return PUBLISH_CREDENTIAL_NAME.test(name);
-}
-/**
-* The env for the sandboxed shell and everything run in its sandbox: `resolveEnv(mode)` minus
-* every GitHub and registry credential, every credential pointer (the generic ones and the
-* installed host's), and the host's own credential names. Read from the host set with
-* `setSandboxHost` at each call, so it is the same list the runner's credential cover is made
-* from; throws until a host is set, so no environment is made without the host's names.
-*/
-function shellEnv(mode) {
-	const host = hostCredentialEnv();
-	const { isCredentialPointerName } = credentialCover(host.pointers);
-	const hostNames = new Set(host.names.map((name) => name.toUpperCase()));
-	return Object.fromEntries(Object.entries(resolveEnv(mode)).filter(([name]) => !isPublishCredentialName(name) && !isCredentialPointerName(name) && !hostNames.has(name.toUpperCase())));
-}
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/pathMatch.js
-/**
-* The path handling that sits around the glob compiler, written once.
-*
-* `globToRegex` has one definition and is embedded in the standalone write gate. Around it
-* three things were written more than once, and each finding against the gate (a difference
-* between the copies, or a mistake they shared) had to be fixed in every copy:
-*
-* - normalising a path before it meets a glob ({@link normalizeRelativePath}),
-* - matching a deny list in both cases ({@link denyMatchesGlob}),
-* - resolving the deepest ancestor that exists through symlinks ({@link realpathDeepest}).
-*
-* `glob.ts` and `pathSafety.ts` import these. `writeGateSource.ts` embeds them with
-* `Function.prototype.toString`, exactly as it embeds `globToRegex`.
-*
-* EMBEDDED, SO SELF-CONTAINED. Each function is a named declaration that reads nothing from
-* the module around it. What it needs is a parameter instead of an import (the glob compiler
-* as `toRegex`, the file system as `ops`), because a bundler is free to rename an imported
-* binding and the embedded text would then name something the gate does not define.
-*/
-/**
-* Windows separators to `/`, then empty and `.` segments dropped and `..` folded
-* (`modules/../prod/main.tf` and `modules//../prod/main.tf` are both `prod/main.tf`), so
-* a path cannot dodge a deny glob by spelling its directory the long way round.
-*
-* Returns null when a `..` has nothing left to climb out of (`../x`, `a/../../x`, and
-* `/../x` at the root of an absolute path): the path escapes its root, so it names
-* nothing a repo-relative glob could describe and matches no glob at all. A `..` never
-* pops the root or an empty segment, which would turn an escape into an in-tree path.
-* An absolute path keeps its leading `/`, so it never matches a relative glob either.
-*/
-function normalizeRelativePath(path) {
-	const slashed = path.replace(/\\/g, "/");
-	const out = [];
-	for (const part of slashed.split("/")) {
-		if (part === "" || part === ".") continue;
-		if (part === "..") {
-			if (out.length === 0) return null;
-			out.pop();
-		} else out.push(part);
-	}
-	const joined = out.join("/");
-	const trailing = joined !== "" && slashed.endsWith("/") ? "/" : "";
-	return (slashed.startsWith("/") ? "/" : "") + joined + trailing;
-}
-/**
-* Whether `path` matches any of `globs`, exactly. `toRegex` is the glob compiler
-* (`globToRegex`), passed in so that this function stays self-contained.
-*/
-function matchesAnyGlob(path, globs, toRegex) {
-	if (!Array.isArray(globs)) return false;
-	return globs.some((g) => toRegex(g).test(path));
-}
-realpathSync.native;
-constants.O_NOFOLLOW;
-constants.O_NONBLOCK;
-// src/mcp/terraform/hcl.ts
-/**
-* Shared, tolerant HCL block scanning.
-*
-* Every native rule in this engine ([[writeOnly]], [[governance]], [[tfquery]],
-* and the provider-schema cross-check in [[scanners]]) needs the same primitive:
-* walk a file's `<keyword> "label" "label" { … }` blocks and read their top-level
-* arguments, without being fooled by a `}` inside a string, a commented-out brace,
-* or a heredoc body. Getting that wrong doesn't produce a parse error — it
-* produces a WRONG FINDING at a wrong line, which is the failure mode this
-* product can least afford. So there is exactly one implementation of it.
-*
-* Deliberately NOT a real HCL parser. We never evaluate expressions, resolve
-* variables, or validate syntax — `terraform validate` (the customer's own
-* binary) owns that. This reads structure only, and every consumer is written to
-* degrade to "no finding" rather than guess when the structure is unclear.
-*
-* Pure: string in, structure out. No filesystem, no subprocess.
-*/
-/**
-* A non-code span in HCL — a `"…"` string, a `#`/`//` line comment, a slash-star
-* block comment, or a
-* `<<EOF` heredoc — that the brace/argument scanners must skip wholesale (an
-* interpolation's `${…}`, a commented `}`, or a heredoc's `key = value` lines
-* would otherwise corrupt brace depth or fabricate an argument). Returned for a
-* span starting at `i`: `end` is the index of its LAST char (caller resumes at
-* `end + 1`), and `endsLine` is true when the span finished at a line boundary
-* (comment / heredoc — the next token begins a fresh statement). null when `i`
-* isn't the start of a non-code span.
-*/
-function skipNonCode(s, i) {
-	const ch = s[i];
-	if (ch === "\"") {
-		let j = i + 1;
-		while (j < s.length && s[j] !== "\"") {
-			if (s[j] === "\\") j++;
-			j++;
-		}
-		return {
-			end: j,
-			endsLine: false
-		};
-	}
-	if (ch === "<" && s[i + 1] === "<") {
-		const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
-		if (m) {
-			const delim = m[1];
-			const openNl = s.indexOf("\n", i);
-			if (openNl === -1) return {
-				end: s.length - 1,
-				endsLine: true
-			};
-			const cm = new RegExp(`\\n[ \\t]*${delim}[ \\t]*(?=\\n|$)`).exec(s.slice(openNl));
-			return {
-				end: cm ? openNl + cm.index + cm[0].length - 1 : s.length - 1,
-				endsLine: true
-			};
-		}
-	}
-	if (ch === "#" || ch === "/" && s[i + 1] === "/") {
-		const nl = s.indexOf("\n", i);
-		return {
-			end: nl === -1 ? s.length - 1 : nl,
-			endsLine: true
-		};
-	}
-	if (ch === "/" && s[i + 1] === "*") {
-		const close = s.indexOf("*/", i + 2);
-		return {
-			end: close === -1 ? s.length - 1 : close + 1,
-			endsLine: false
-		};
-	}
-	return null;
-}
-/**
-* Where a comment or heredoc starting at `i` ends — for the rules that must SKIP
-* comments and heredocs while still INSPECTING strings.
-*
-* [[skipNonCode]] cannot serve them: it swallows `"…"` strings too, and a string
-* is the very thing [[findRedundantInterpolations]] and [[hoistableLiterals]]
-* are looking at. That difference is load-bearing, but the comment/heredoc half
-* is not — it was copied verbatim into both rules, so a heredoc-delimiter fix
-* had to be made in three places and silently wasn't.
-*
-* Returns the index a `for (let i = …; i++)` loop should assign to `i`, so the
-* increment lands on the first character after the span; `s.length` therefore
-* ends the scan, which is what an unterminated comment or heredoc means. null
-* when `i` does not start one.
-*/
-function commentOrHeredocEnd(s, i) {
-	const ch = s[i];
-	if (ch === "#" || ch === "/" && s[i + 1] === "/") {
-		const nl = s.indexOf("\n", i);
-		return nl === -1 ? s.length : nl;
-	}
-	if (ch === "/" && s[i + 1] === "*") {
-		const close = s.indexOf("*/", i + 2);
-		return close === -1 ? s.length : close + 1;
-	}
-	if (ch === "<" && s[i + 1] === "<") {
-		const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
-		if (m) {
-			const openNl = s.indexOf("\n", i);
-			if (openNl === -1) return s.length;
-			const cm = new RegExp(`\\n[ \\t]*${m[1]}[ \\t]*(?=\\n|$)`).exec(s.slice(openNl));
-			return cm ? openNl + cm.index + cm[0].length - 1 : s.length;
-		}
-	}
-	return null;
-}
-/**
-* `hcl` with every comment and heredoc body blanked to spaces, newlines kept, so
-* each offset and line number is unchanged. Strings are left as they are (a block
-* header's labels are strings). A reader that finds block HEADERS with a line-start
-* regex runs it over this, so a `resource` written inside a comment or a heredoc is
-* not a declaration, and `/* note *\/ resource "x" "y" {}` on one line is one.
-*/
-function maskNonCode(hcl) {
-	if (!/[#/<]/.test(hcl)) return hcl;
-	let out = "";
-	let last = 0;
-	for (let i = 0; i < hcl.length; i++) {
-		if (hcl[i] === "\"") {
-			i = stringEnd(hcl, i);
-			continue;
-		}
-		const end = commentOrHeredocEnd(hcl, i);
-		if (end === null) continue;
-		const stop = Math.min(end, hcl.length - 1);
-		out += hcl.slice(last, i) + hcl.slice(i, stop + 1).replace(/[^\n]/g, " ");
-		last = stop + 1;
-		i = stop;
-	}
-	return out + hcl.slice(last);
-}
-/**
-* Brace-match from an opening `{` at `open`; returns the inner text + end index
-* (the matching `}`), string/comment/heredoc-aware so interpolation braces, a
-* commented `}`, or a heredoc body don't fool it. null when the block never
-* closes (a truncated or malformed file) — callers stop rather than guess.
-*/
-function matchBraceBody(hcl, open) {
-	if (open < 0) return null;
-	let depth = 0;
-	for (let i = open; i < hcl.length; i++) {
-		const span = skipNonCode(hcl, i);
-		if (span) {
-			i = span.end;
-			continue;
-		}
-		const ch = hcl[i];
-		if (ch === "{") depth++;
-		else if (ch === "}") {
-			depth--;
-			if (depth === 0) {
-				parseStats.bracesWalked += i - open + 1;
-				return {
-					text: hcl.slice(open + 1, i),
-					end: i
-				};
-			}
-		}
-	}
-	parseStats.bracesWalked += hcl.length - open;
-	return null;
-}
-/** 1-based line number of `index` in `hcl`. */
-function lineOf$1(hcl, index) {
-	let line = 1;
-	for (let i = 0; i < index && i < hcl.length; i++) if (hcl[i] === "\n") line++;
-	return line;
-}
-function createLineMap(hcl) {
-	const starts = [0];
-	for (let i = 0; i < hcl.length; i++) if (hcl[i] === "\n") starts.push(i + 1);
-	return { lineAt(index) {
-		const target = Math.min(Math.max(index, 0), hcl.length);
-		let lo = 0;
-		let hi = starts.length - 1;
-		while (lo < hi) {
-			const mid = lo + hi + 1 >> 1;
-			if (starts[mid] <= target) lo = mid;
-			else hi = mid - 1;
-		}
-		return lo + 1;
-	} };
-}
-/**
-* The last non-whitespace character before `index`, or "" at the start of the
-* file.
-*
-* Shared because two rules decide what a `{` or a `"` MEANS by looking at what
-* precedes it — a brace after `=` opens an object literal, one after a block
-* header opens a body; a string after `=`/`(`/`,`/`[` is a value, anywhere else
-* it is a name. Two copies of that test would be two places for the answer to
-* drift.
-*/
-function precedingChar(hcl, index) {
-	for (let i = index - 1; i >= 0; i--) {
-		const ch = hcl[i];
-		if (ch !== " " && ch !== "	" && ch !== "\n" && ch !== "\r") return ch;
-	}
-	return "";
-}
-/**
-* The index of the closing quote of the string literal opening at `openQuote`,
-* escape-aware. Interpolations are NOT descended into — a caller that cares
-* rejects an interpolated literal wholesale, so there is nothing to gain from
-* parsing its inside. Falls back to the last index when the string never closes
-* (a truncated file), which keeps the caller's scan advancing rather than
-* looping.
-*/
-function stringEnd(hcl, openQuote) {
-	for (let i = openQuote + 1; i < hcl.length; i++) {
-		const ch = hcl[i];
-		if (ch === "\\") {
-			i++;
-			continue;
-		}
-		if (ch === "\"") return i;
-	}
-	return hcl.length - 1;
-}
-/**
-* Every TOP-LEVEL block in `hcl` whose keyword is in `keywords`.
-*
-* Anchored to a line start so a `resource` mentioned inside a string or a nested
-* body can't be mistaken for a declaration, and each match resumes past the
-* block's closing brace so nested blocks of the same keyword are never
-* double-reported. A block that doesn't close terminates the scan (see
-* `matchBraceBody`) — an unparseable tail yields fewer findings, never wrong ones.
-*
-* Line numbers are counted forward as the scan advances rather than by rescanning
-* from the start of the file for each one. Matches arrive in increasing index
-* order, so this is exact — and it keeps a file with many blocks linear instead of
-* quadratic, which matters on the monorepos this walks 2000 files of.
-*/
-/**
-* Memo for [[parseBlocks]], keyed on the TEXT and the keyword set.
-*
-* WHY. The native pack runs nine scanners over one tree, and they ask the same
-* questions of the same text: `resource` blocks are parsed five times per file
-* (dialect, both governance rules, write-only, s3-split), `terraform` twice,
-* `action` twice, and the `lifecycle` body inside every resource three times.
-* That is not a redundancy any one scanner can see — each is written against a
-* file's text and is right to be — so it is removed here, at the only place
-* that can observe it, rather than by rewriting nine call shapes into one.
-*
-* WHY IT IS SAFE. `parseBlocks` is pure: the same text and the same keywords
-* always yield the same blocks, and strings are immutable, so a cache keyed on
-* content cannot go stale. An edited file is a DIFFERENT string, which misses —
-* the same self-invalidation the scanner cache relies on one layer up. Callers
-* never mutate the result (every one iterates or maps), so the array is handed
-* back as-is rather than copied; copying would give back the allocation this
-* exists to avoid.
-*
-* THE CASCADE is the point. A hit returns the same `body` string INSTANCES, so
-* the nested `parseBlocks(resource.body, ["lifecycle"])` that follows hits too.
-* One memo at the top collapses the whole tree of repeated sub-parses.
-*
-* BOUNDED, AND DEGRADING TO THE STATUS QUO. The budget is a character count,
-* charged per distinct text, evicted least-recently-used. Above it the scan
-* loops over a working set larger than the cache and simply stops hitting —
-* which is exactly today's behaviour, at a memory ceiling today does not have.
-* So the worst case is no slower than no cache at all, and the ceiling holds
-* however long the agent works.
-*/
-const PARSE_CACHE_MAX_CHARS = 25165824;
-/**
-* What one cached block is charged against the budget, in char-equivalents.
-*
-* A block's `body` is a slice, which V8 keeps as a VIEW on the text already
-* charged — so charging its length would double-count the one thing that is
-* actually shared. What is not shared is the block object itself and its label
-* array: roughly a hundred bytes of header, nine fields and a small array,
-* which at two bytes per char-equivalent is the constant below. It is an
-* estimate and does not need to be exact; it needs to be non-zero, because a
-* budget that counts only text under-reports a resource-dense tree by an order
-* of magnitude and turns the ceiling into a number that does not hold.
-*/
-const BLOCK_CHARS = 64;
-const parseCache = /* @__PURE__ */ new Map();
-let parseCacheChars = 0;
-/**
-* EVICTION IS INSERTION-ORDER, NOT LEAST-RECENTLY-USED, AND THAT IS THE FASTER
-* CHOICE HERE.
-*
-* LRU wants a hit to move its key to the end of the map, which costs a `delete`
-* plus a `set` on top of the `get` — three hashes of the key instead of one. The
-* key is a whole file (or a whole block body), so those are not cheap hashes: at
-* an 81% hit rate this reordering measured as the single largest cost in the
-* native scan, above every rule in the pack and an order of magnitude above the
-* brace matcher it exists to spare.
-*
-* And it was buying almost nothing. The budget only binds on an estate larger
-* than the cache, and there the access pattern is a scanner looping over every
-* file in turn — the worst case for LRU, which evicts precisely the entries about
-* to be wanted again. Insertion order is no worse on that pattern and free on
-* every other, so the ordering work is not done at all.
-*/
-function cacheGet(hcl, alternation) {
-	return parseCache.get(hcl)?.byKeyword.get(alternation);
-}
-function cacheSet(hcl, alternation, blocks) {
-	let entry = parseCache.get(hcl);
-	if (!entry) {
-		entry = {
-			byKeyword: /* @__PURE__ */ new Map(),
-			chars: hcl.length
-		};
-		parseCacheChars += hcl.length;
-		parseCache.set(hcl, entry);
-	}
-	entry.byKeyword.set(alternation, blocks);
-	const added = blocks.length * BLOCK_CHARS;
-	entry.chars += added;
-	parseCacheChars += added;
-	evictToBudget(hcl);
-}
-/** Evict oldest-first until the ceiling holds. `keep` is never the victim: it is
-*  the text the caller is about to read, and evicting it would make an oversize
-*  file cost a parse AND an eviction sweep on every call. */
-function evictToBudget(keep) {
-	while (parseCacheChars > PARSE_CACHE_MAX_CHARS) {
-		const oldest = parseCache.entries().next();
-		if (oldest.done || oldest.value[0] === keep) break;
-		parseCache.delete(oldest.value[0]);
-		parseCacheChars -= oldest.value[1].chars;
-	}
-}
-/**
-* The line index for `hcl`, built once per text and shared.
-*
-* Same answers as `createLineMap`, which it calls; the difference is that seven
-* consumers of one file no longer each pay the O(n) newline pass. A scan asks
-* for line numbers from five block passes plus the two normalisation rules, and
-* before this they were seven independent walks of the same characters — about a
-* seventh of the native scan spent counting the same newlines over and over.
-*
-* Keyed and evicted with the block memo, on the same budget, because it is the
-* same fact about the same text: an edited file is a different string and gets a
-* different index.
-*/
-function lineMapFor(hcl) {
-	let entry = parseCache.get(hcl);
-	if (!entry) {
-		entry = {
-			byKeyword: /* @__PURE__ */ new Map(),
-			chars: hcl.length
-		};
-		parseCacheChars += hcl.length;
-		parseCache.set(hcl, entry);
-	}
-	if (!entry.lineMap) {
-		entry.lineMap = createLineMap(hcl);
-		const added = Math.ceil(hcl.length / 8);
-		entry.chars += added;
-		parseCacheChars += added;
-		evictToBudget(hcl);
-	}
-	return entry.lineMap;
-}
-const parseStats = {
-	hits: 0,
-	misses: 0,
-	charsParsed: 0,
-	bracesWalked: 0
-};
-/**
-* The address a `resource`, `data` or `module` block declares: `type.name`,
-* `data.type.name` or `module.name`; null for another block, or one missing a
-* label. The one spelling every caller compares, so a finding's site and a
-* file's declared addresses cannot drift apart.
-*/
-function blockAddress(block) {
-	const [first, second] = block.labels;
-	if (block.keyword === "module") return first ? `module.${first}` : null;
-	if (block.keyword !== "resource" && block.keyword !== "data") return null;
-	if (!first || !second) return null;
-	return block.keyword === "data" ? `data.${first}.${second}` : `${first}.${second}`;
-}
-function parseBlocks(hcl, keywords) {
-	if (keywords.length === 0) return [];
-	const alternation = keywords.join("|");
-	const cached = cacheGet(hcl, alternation);
-	if (cached) {
-		parseStats.hits++;
-		return cached;
-	}
-	parseStats.misses++;
-	parseStats.charsParsed += hcl.length;
-	const out = parseBlocksUncached(hcl, alternation);
-	cacheSet(hcl, alternation, out);
-	return out;
-}
-/**
-* One block label: a quoted string or, as the HCL grammar also allows, a bare
-* identifier — `resource aws_vpc main {` is the same block as
-* `resource "aws_vpc" "main" {`, and pre-0.12 code is full of it. A reader that
-* knew only the quoted form saw none of those resources, so a proof read a
-* `terraform fmt` that quoted them as resources being ADDED.
-*/
-const BLOCK_LABEL = String.raw`(?:"[^"\n]*"|[A-Za-z_][A-Za-z0-9_-]*)`;
-/** a label as written, without its quotes. */
-function unquoteLabel(label) {
-	return label.startsWith("\"") ? label.slice(1, -1) : label;
-}
-String.raw`(?:^|\n)\s*resource\s+(${BLOCK_LABEL})\s+(${BLOCK_LABEL})\s*\{`;
-/** a `module <name> {` header in either label style; group 1 is the label as written. */
-const MODULE_HEADER = String.raw`(?:^|\n)\s*module\s+(${BLOCK_LABEL})\s*\{`;
-function parseBlocksUncached(hcl, alternation) {
-	const out = [];
-	const re = new RegExp(`(?:^|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`, "g");
-	const labelRe = new RegExp(BLOCK_LABEL, "g");
-	const { lineAt } = lineMapFor(hcl);
-	const code = maskNonCode(hcl);
-	let m;
-	while ((m = re.exec(code)) !== null) {
-		const keyword = m[1] ?? "";
-		const labels = [...(m[2] ?? "").matchAll(labelRe)].map((l) => unquoteLabel(l[0]));
-		const bodyStart = m.index + m[0].length - 1;
-		const body = matchBraceBody(hcl, bodyStart);
-		if (!body) break;
-		const start = m.index + (hcl[m.index] === "\n" ? 1 : 0);
-		out.push({
-			keyword,
-			labels,
-			body: body.text,
-			line: lineAt(start),
-			bodyLine: lineAt(bodyStart),
-			endLine: lineAt(body.end),
-			start,
-			bodyStart,
-			end: body.end
-		});
-		re.lastIndex = body.end + 1;
-	}
-	return out;
-}
-/**
-* The end of a value starting at `from`, and whether it closed cleanly.
-*
-* ONE RULE, applied uniformly: track `{`/`[`/`(` depth, skip strings, comments
-* and heredocs wholesale, and stop at the first newline seen at depth 0. That
-* single rule covers every shape without a case per shape — a bare
-* `"literal"`, a multi-line `{ … }` object, a `[ … ]` list, a
-* `merge(\n …\n)` call whose parenthesis is what spans the lines, and a
-* heredoc whose body is arbitrary text.
-*/
-function valueEnd(body, from) {
-	let trailing = -1;
-	let depth = 0;
-	for (let i = from; i < body.length; i++) {
-		const span = skipNonCode(body, i);
-		if (span) {
-			if ((body[i] === "#" || body[i] === "/" && body[i + 1] === "/") && depth === 0) return {
-				end: trailing === -1 ? i - 1 : trailing,
-				complete: true
-			};
-			if (!isBlockComment(body, i)) trailing = -1;
-			else if (depth === 0 && trailing === -1) trailing = i - 1;
-			i = span.end;
-			continue;
-		}
-		const ch = body[i];
-		if (ch === "\n" && depth <= 0) return {
-			end: trailing === -1 ? i - 1 : trailing,
-			complete: depth === 0
-		};
-		if (ch !== void 0 && !/\s/.test(ch)) trailing = -1;
-		if (ch === "{" || ch === "[" || ch === "(") depth++;
-		else if (ch === "}" || ch === "]" || ch === ")") depth--;
-	}
-	return {
-		end: trailing === -1 ? body.length - 1 : trailing,
-		complete: depth === 0
-	};
-}
-const isBlockComment = (s, i) => s[i] === "/" && s[i + 1] === "*";
-/** The first index from `i` that is neither a blank on this line nor part of a block comment. */
-function skipBlanks(s, i) {
-	for (;;) if (s[i] === " " || s[i] === "	") i++;
-	else if (isBlockComment(s, i)) i = (skipNonCode(s, i)?.end ?? i) + 1;
-	else return i;
-}
-/**
-* Every top-level entry of a block body, string/comment/heredoc-aware and
-* depth-0 only (a `password` inside a nested block belongs to that block, not
-* this one).
-*
-* Unlike [[topLevelAssignments]], which this backs, an attribute's value is
-* captured in FULL however many lines it spans — which is what lets a caller
-* compare `tags = {\n Env = "dev"\n}` between two trees instead of comparing
-* the string `"{"` with itself.
-*/
-function topLevelEntries(body) {
-	const out = [];
-	let depth = 0;
-	let atStmtStart = true;
-	for (let i = 0; i < body.length; i++) {
-		const span = skipNonCode(body, i);
-		if (span) {
-			if (!isBlockComment(body, i)) atStmtStart = span.endsLine;
-			i = span.end;
-			continue;
-		}
-		const ch = body[i];
-		if (ch === "{" || ch === "[" || ch === "(") {
-			if (ch === "{") depth++;
-			atStmtStart = false;
-			continue;
-		}
-		if (ch === "}" || ch === "]" || ch === ")") {
-			if (ch === "}") depth--;
-			atStmtStart = false;
-			continue;
-		}
-		if (ch === "\n") {
-			atStmtStart = true;
-			continue;
-		}
-		if (ch === " " || ch === "	" || ch === "\r") continue;
-		if (depth === 0 && atStmtStart && /[A-Za-z_]/.test(ch)) {
-			let j = i;
-			while (j < body.length && /[A-Za-z0-9_-]/.test(body[j])) j++;
-			const name = body.slice(i, j);
-			const k = skipBlanks(body, j);
-			const bodyLine = lineOf$1(body, i);
-			if (body[k] === "=" && body[k + 1] !== "=") {
-				const from = skipBlanks(body, k + 1);
-				const span2 = valueEnd(body, from);
-				out.push({
-					name,
-					kind: "attr",
-					value: body.slice(from, span2.end + 1).trim(),
-					bodyLine,
-					complete: span2.complete
-				});
-				i = span2.end;
-				atStmtStart = false;
-				continue;
-			}
-			if (body[k] === "{") {
-				const matched = matchBraceBody(body, k);
-				out.push({
-					name,
-					kind: "block",
-					value: matched?.text ?? body.slice(k + 1),
-					bodyLine,
-					complete: matched !== null
-				});
-				i = matched ? matched.end : body.length;
-				atStmtStart = false;
-				continue;
-			}
-			if (body[k] === "\"" && name === "dynamic") {
-				const labelEnd = body.indexOf("\"", k + 1);
-				if (labelEnd !== -1) out.push({
-					name: body.slice(k + 1, labelEnd),
-					kind: "dynamic",
-					value: null,
-					bodyLine,
-					complete: true
-				});
-			}
-			i = j - 1;
-			atStmtStart = false;
-			continue;
-		}
-		atStmtStart = false;
-	}
-	return out;
-}
-/**
-* Top-level `name = value` assignments in a block body, string/comment/heredoc-
-* aware and depth-0 only (a `password` inside a nested block belongs to that
-* block, not this one). Nested BLOCKS are ignored here — use `parseBlocks` on the
-* body for those.
-*
-* The value is captured raw to the end of its line, which is right for the
-* single-line assignments every rule here inspects (`password = var.x`,
-* `prevent_destroy = true`). A multi-line value (a list or object literal
-* spanning lines) is captured only as far as its first line; no rule asserts on
-* such a value, and each is written to skip what it cannot read.
-*/
-function topLevelAssignments(body) {
-	const out = [];
-	for (const entry of topLevelEntries(body)) {
-		if (entry.kind !== "attr" || entry.value === null) continue;
-		const nl = entry.value.indexOf("\n");
-		out.push({
-			name: entry.name,
-			value: (nl === -1 ? entry.value : entry.value.slice(0, nl)).trim(),
-			bodyLine: entry.bodyLine
-		});
-	}
-	return out;
-}
-/**
-* Strip a trailing `# …` / `// …` comment from a captured right-hand side.
-*
-* Deliberately handles ONLY strings and comments, not the full `skipNonCode` set:
-* a heredoc opener (`<<EOF`) is part of the value, and treating it as a span to
-* stop at would silently truncate the value to the empty string — which then
-* flows into a proposed edit as `password_wo = ` and produces a broken rewrite.
-*/
-function stripTrailingComment(value) {
-	for (let i = 0; i < value.length; i++) {
-		const ch = value[i];
-		if (ch === "\"") {
-			const span = skipNonCode(value, i);
-			if (span) i = span.end;
-			continue;
-		}
-		if (ch === "#" || ch === "/" && value[i + 1] === "/") return value.slice(0, i).trim();
-	}
-	return value.trim();
-}
-/** True when a right-hand side is a bare quoted string LITERAL with no
-*  interpolation — i.e. the value is written into the config, not referenced. */
-function isStringLiteral(value) {
-	const v = stripTrailingComment(value);
-	if (v.length < 2 || !v.startsWith("\"") || !v.endsWith("\"")) return false;
-	const span = skipNonCode(v, 0);
-	if (!span || span.end !== v.length - 1) return false;
-	return !/\$\{/.test(v);
-}
-// src/mcp/modules.ts
-/** Ref names that are branches wherever they appear. These are the defaults and
-*  integration branches every forge creates; none is ever an immutable release
-*  marker, so naming them is safer than inferring. */
-const MOVING_REF_NAMES = /* @__PURE__ */ new Set([
-	"main",
-	"master",
-	"head",
-	"trunk",
-	"develop",
-	"development",
-	"dev",
-	"default",
-	"latest",
-	"edge",
-	"next",
-	"canary",
-	"nightly",
-	"unstable"
-]);
-/** an abbreviated-or-full git object id: 7–40 lowercase hex, and hex ONLY —
-*  `v1.2.0` and `1.2.0` contain dots, so they can never land here. */
-const SHA_REF = /^[0-9a-f]{7,40}$/;
-/**
-* A semver-shaped release marker, optionally component-scoped: `v1`, `v1.2.3`,
-* `1.2.3-rc.1`, `v2.0.0+build.5`, and the monorepo form `kms-v0.1.0` /
-* `aws/kms/v0.1.0` that real module repos tag with.
-*
-* Two deliberate tightenings, both to stop a BRANCH reading as a pin:
-*   - not a bare `v`-prefix test — `vnext` is a branch, not a version;
-*   - a version with no `v` must be a full `major.minor.patch`, so the
-*     component-scoped form cannot turn `release-2024` into a release tag.
-*/
-const SEMVER_REF = /^(?:[A-Za-z0-9._/-]+[-/])?(?:v\d+(?:\.\d+){0,2}|\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-/**
-* Classify a `?ref=` value. Pure, offline, and conservative by construction:
-* every path that is not positively identifiable returns `unknown`, which does
-* not pin.
-*/
-function classifyRef(ref) {
-	const value = ref?.trim();
-	if (!value) return "none";
-	if (MOVING_REF_NAMES.has(value.toLowerCase())) return "branch";
-	if (value.startsWith("refs/heads/")) return "branch";
-	if (value.startsWith("refs/tags/")) return "tag";
-	if (SHA_REF.test(value)) return "sha";
-	if (SEMVER_REF.test(value)) return "tag";
-	return "unknown";
-}
-/**
-* Split a Terraform module `source` into its base, `//subdir` selector, and
-* `?ref=` revision — the three parts Terraform's go-getter syntax composes
-* (`git::https://host/repo.git//subdir?ref=v1`,
-* `terraform-aws-modules/cloudwatch/aws//modules/log-group`). The `//` separator
-* is the one NOT part of a `://` scheme. Pure; underpins classification + the
-* version a git module is pinned at.
-*/
-function splitModuleSource(raw) {
-	let rest = raw.trim();
-	let ref = null;
-	const q = rest.indexOf("?");
-	if (q >= 0) {
-		const query = rest.slice(q + 1);
-		rest = rest.slice(0, q);
-		const refMatch = query.match(/(?:^|&)ref=([^&]+)/);
-		if (refMatch) try {
-			ref = decodeURIComponent(refMatch[1]);
-		} catch {
-			ref = refMatch[1];
-		}
-	}
-	let subdir = null;
-	const sep = rest.match(/(?<!:)\/\//);
-	if (sep && sep.index !== void 0) {
-		subdir = rest.slice(sep.index + 2) || null;
-		rest = rest.slice(0, sep.index);
-	}
-	return {
-		raw,
-		base: rest,
-		subdir,
-		ref,
-		refKind: classifyRef(ref),
-		kind: classifyBase(rest)
-	};
-}
-/** classify a source's BASE (no subdir/query). */
-function classifyBase(base) {
-	const s = base.trim();
-	if (!s) return "unknown";
-	if (s.startsWith("./") || s.startsWith("../") || s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s)) return "local";
-	if (s.startsWith("git::") || s.startsWith("git@") || /(?:^|\/)github\.com\//.test(s) || /\.git$/.test(s) || s.includes("bitbucket.org") || s.startsWith("hg::")) return "git";
-	if (/^(?:s3|gcs|http|https|mercurial|oci)[:]/.test(s)) return "remote";
-	if (/^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(s)) return "registry";
-	return "unknown";
-}
-/**
-* Parse every `module "<name>" { … }` block in some HCL into its name, source,
-* pinned version, and subdir. Brace-matched so nested blocks (e.g. a
-* `providers = { … }` map inside the module block) don't confuse it. The version
-* comes from the `version` attribute (registry modules) OR the source's `?ref=`
-* (git modules), so a git-pinned module isn't reported as unpinned. `declaredIn`
-* is filled by the caller; here it's "".
-*/
-function parseModuleBlocks(text) {
-	const out = [];
-	const hcl = maskNonCode(text);
-	const re = new RegExp(MODULE_HEADER, "g");
-	let m;
-	while ((m = re.exec(hcl)) !== null) {
-		const name = unquoteLabel(m[1]);
-		const braceStart = re.lastIndex - 1;
-		let depth = 0;
-		let end = -1;
-		for (let i = braceStart; i < hcl.length; i++) if (hcl[i] === "{") depth++;
-		else if (hcl[i] === "}") {
-			depth--;
-			if (depth === 0) {
-				end = i;
-				break;
-			}
-		}
-		if (end === -1) break;
-		const body = hcl.slice(braceStart + 1, end);
-		const source = body.match(/(?:^|\n)\s*source\s*=\s*"([^"]+)"/)?.[1] ?? "";
-		const versionAttr = body.match(/(?:^|\n)\s*version\s*=\s*"([^"]+)"/)?.[1] ?? null;
-		re.lastIndex = end + 1;
-		if (!source) {
-			const dynamic = body.match(/(?:^|\n)\s*source\s*=\s*([^\s"][^\n]*)/)?.[1]?.trim();
-			if (dynamic) out.push({
-				name,
-				source: dynamic,
-				version: versionAttr,
-				refKind: "none",
-				subdir: null,
-				kind: "dynamic",
-				declaredIn: ""
-			});
-			continue;
-		}
-		const parsed = splitModuleSource(source);
-		out.push({
-			name,
-			source,
-			version: versionAttr ?? parsed.ref,
-			refKind: parsed.refKind,
-			subdir: parsed.subdir,
-			kind: parsed.kind,
-			declaredIn: ""
-		});
-	}
-	return out;
-}
-const MAX_TF_FILE_BYTES = 5242880;
-/** read a text file, returning null for unreadable OR oversize (> cap bytes)
-* files — the byte-cap complement of the walk's "unreadable ⇒ skip". */
-function readTextCapped(path, cap = MAX_TF_FILE_BYTES) {
-	try {
-		if (statSync(path).size > cap) return null;
-		return readFileSync(path, "utf8");
-	} catch {
-		return null;
-	}
-}
-/**
-* Directories never worth descending into: version control, dependency trees,
-* and tool-managed caches or build output.
-*
-* WHY THIS MATTERS BEYOND SPEED. Terraform frequently lives beside code that is
-* not Terraform — Python for Lambdas, a TypeScript service, a JVM build — and
-* those ecosystems leave behind orders of magnitude more files than the estate
-* itself. Enumerating them is pure waste for a `.tf` walk, and for the language
-* DETECTION walk it is worse than waste: that walk is bounded by how many files
-* it has looked at, so cache noise can exhaust the budget before the real
-* manifests are reached, and a Dockerfile or Kubernetes manifest then never gets
-* scanned at all. On a repo with a dozen Python services this walk spent 48 ms
-* enumerating 4,608 `__pycache__`/`.tox` files to find 40 `.tf` ones.
-*
-* WHAT IS NOT HERE, AND DELIBERATELY. Only names that are unambiguously
-* tool-owned are listed. Generic words — `dist`, `build`, `out`, `target`,
-* `vendor`, `env`, `modules` — are NOT skipped however tempting, because each is
-* a plausible name for a directory of hand-written Terraform: `env/prod/main.tf`
-* is one of the most common estate layouts there is, and modules do get vendored
-* into `vendor/`. Skipping a directory is refusing to analyse whatever is in it,
-* so the bar is "this name cannot mean anything a human wrote", not "this name
-* is usually generated".
-*/
-const SKIP_DIRS = /* @__PURE__ */ new Set([
-	".git",
-	".svn",
-	".hg",
-	".terraform",
-	".terragrunt-cache",
-	".external_modules",
-	".venv",
-	"venv",
-	"node_modules",
-	".yarn",
-	".pnpm-store",
-	".bundle",
-	".direnv",
-	".idea",
-	".vscode",
-	"__pycache__",
-	".pytest_cache",
-	".mypy_cache",
-	".ruff_cache",
-	".tox",
-	".nox",
-	".eggs",
-	"htmlcov",
-	".next",
-	".nuxt",
-	".svelte-kit",
-	".turbo",
-	".parcel-cache",
-	".gradle",
-	".dart_tool",
-	".cache",
-	"cdk.out",
-	"cdktf.out",
-	".serverless",
-	".aws-sam"
-]);
-/**
-* Recursively list `*.tf` files under `cwd`, repo-relative (POSIX), skipping
-* cache/VCS/dep dirs. Bounded by depth and a file cap so a huge monorepo can't
-* stall the walk. Real Terraform repos (e.g. a typical monorepo) keep their root config in
-* a subdir (`terraform/`) with house modules in `terraform/modules/` and even a
-* second root (`terraform/core/`) — a single-level read misses all of that, so
-* we walk the tree.
-*/
-function walkTfFiles(cwd, maxDepth = 8, cap = 2e3) {
-	return walkFilesBySuffix(cwd, ".tf", maxDepth, cap);
-}
-/** the default bounds, named so a caller reporting a truncated walk can state
-*  which limit it hit without duplicating the numbers. */
-const WALK_MAX_DEPTH = 8;
-const WALK_FILE_CAP = 2e3;
-function walkFilesBySuffixDetailed(cwd, suffix, maxDepth = WALK_MAX_DEPTH, cap = WALK_FILE_CAP) {
-	const suffixes = typeof suffix === "string" ? [suffix] : suffix;
-	const matches = (name) => suffixes.some((s) => name.endsWith(s));
-	const out = [];
-	const symlinks = [];
-	let hitDepth = false;
-	let hitCap = false;
-	const visit = (dir, rel, depth) => {
-		if (depth > maxDepth) {
-			let entries;
-			try {
-				entries = readdirSync(dir, { withFileTypes: true });
-			} catch {
-				return;
-			}
-			for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name) || e.isFile() && matches(e.name)) {
-				hitDepth = true;
-				return;
-			}
-			return;
-		}
-		if (out.length >= cap) {
-			hitCap = true;
-			return;
-		}
-		let entries;
-		try {
-			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		entries.sort((a, b) => compareText(a.name, b.name));
-		for (const e of entries) {
-			if (out.length >= cap) {
-				hitCap = true;
-				return;
-			}
-			if (e.isDirectory()) {
-				if (SKIP_DIRS.has(e.name)) continue;
-				visit(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1);
-			} else if (e.isFile() && matches(e.name)) out.push(rel ? `${rel}/${e.name}` : e.name);
-			else if (e.isSymbolicLink() && matches(e.name)) symlinks.push(rel ? `${rel}/${e.name}` : e.name);
-		}
-	};
-	visit(cwd, "", 0);
-	const truncated = hitCap ? {
-		reason: "file-cap",
-		cap,
-		maxDepth
-	} : hitDepth ? {
-		reason: "max-depth",
-		cap,
-		maxDepth
-	} : null;
-	return symlinks.length > 0 ? {
-		files: out,
-		truncated,
-		symlinks
-	} : {
-		files: out,
-		truncated
-	};
-}
-/**
-* The same bounded walk for any file suffix. `.tfquery.hcl` (Terraform 1.14
-* query files) lives outside `*.tf` deliberately — it is discovery input, not
-* managed configuration — so it needs its own walk rather than a widened `.tf`
-* one, which would sweep query files into every path that assumes "`.tf` ⇒
-* remediable".
-*
-* Given several suffixes it walks once and returns a file matching any of them; the
-* cap then bounds the files of ALL the suffixes together.
-*
-* Returns the paths alone. Callers that must not report on a partial tree as if
-* it were whole use {@link walkFilesBySuffixDetailed}.
-*/
-function walkFilesBySuffix(cwd, suffix, maxDepth = 8, cap = 2e3) {
-	return walkFilesBySuffixDetailed(cwd, suffix, maxDepth, cap).files;
-}
-/** collapse every nested `{…}` span (to a fixpoint) so a `default`/`source`
-* etc. token INSIDE an object type or a nested block isn't mistaken for a
-* top-level attribute of the enclosing block. */
-function stripNestedBraces(s) {
-	let prev;
-	let cur = s;
-	do {
-		prev = cur;
-		cur = cur.replace(/\{[^{}]*\}/g, " ");
-	} while (cur !== prev);
-	return cur;
-}
-/** brace-match the body of the first `<kw> "<name>" {` block at/after `from`. */
-function blockBody(hcl, kw) {
-	const out = [];
-	const re = new RegExp(`${kw}\\s+"([^"]+)"\\s*\\{`, "g");
-	let m;
-	while ((m = re.exec(hcl)) !== null) {
-		const name = unquoteLabel(m[1]);
-		const braceStart = re.lastIndex - 1;
-		let depth = 0;
-		let end = -1;
-		for (let i = braceStart; i < hcl.length; i++) if (hcl[i] === "{") depth++;
-		else if (hcl[i] === "}") {
-			depth--;
-			if (depth === 0) {
-				end = i;
-				break;
-			}
-		}
-		if (end === -1) break;
-		out.push({
-			name,
-			body: hcl.slice(braceStart + 1, end),
-			end,
-			line: hcl.slice(0, m.index).split("\n").length
-		});
-		re.lastIndex = end + 1;
-	}
-	return out;
-}
-/**
-* The same parse as {@link parseModuleInterface}, with the 1-based line each
-* block is declared on.
-*
-* Kept separate rather than adding `line` to `ModuleVariable`/`ModuleOutput`,
-* because the line is only meaningful for a SINGLE file: `collectModuleInterface`
-* concatenates a directory's `*.tf` and would hand every consumer a line number
-* that points into a blob that exists nowhere on disk. The rule pack needs a
-* location it can send a reviewer to, so it calls this per file; everyone else
-* wants the interface and calls the other.
-*/
-function parseModuleInterfaceSites(hcl) {
-	const variables = [];
-	for (const { name, body, line } of blockBody(hcl, "variable")) {
-		const typeMatch = body.match(/(?:^|\n)\s*type\s*=\s*([^\n]+)/);
-		const description = body.match(/(?:^|\n)\s*description\s*=\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? null;
-		const hasDefault = /(?:^|\n)\s*default\s*=/.test(stripNestedBraces(body));
-		variables.push({
-			name,
-			type: typeMatch ? typeMatch[1].trim() : null,
-			description,
-			required: !hasDefault,
-			line
-		});
-	}
-	const outputs = [];
-	for (const { name, body, line } of blockBody(hcl, "output")) {
-		const description = body.match(/(?:^|\n)\s*description\s*=\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? null;
-		outputs.push({
-			name,
-			description,
-			line
-		});
-	}
-	return {
-		variables,
-		outputs
-	};
-}
-// src/mcp/treeSnapshot.ts
-const fsIo = {
-	walk: walkFilesBySuffixDetailed,
-	size: (path) => {
-		try {
-			return statSync(path).size;
-		} catch {
-			return null;
-		}
-	},
-	read: (path) => {
-		try {
-			return readFileSync(path);
-		} catch {
-			return null;
-		}
-	},
-	list: (dir) => {
-		try {
-			return readdirSync(dir);
-		} catch {
-			return null;
-		}
-	},
-	isFile: (path) => lstatSync(path).isFile()
-};
-var TreeSnapshot = class {
-	walks = /* @__PURE__ */ new Map();
-	sizes = /* @__PURE__ */ new Map();
-	buffers = /* @__PURE__ */ new Map();
-	texts = /* @__PURE__ */ new Map();
-	dirs = /* @__PURE__ */ new Map();
-	io;
-	constructor(io = fsIo) {
-		this.io = io;
-	}
-	/** The bounded walk for `suffix` (one, or several walked together) under `cwd`, with
-	*  whether it was bounded. */
-	walk(cwd, suffix, maxDepth = 8, cap = 2e3) {
-		const key = `${cwd}\0${typeof suffix === "string" ? suffix : suffix.join("\0")}\0${maxDepth}\0${cap}`;
-		let hit = this.walks.get(key);
-		if (!hit) {
-			hit = this.io.walk(cwd, suffix, maxDepth, cap);
-			this.walks.set(key, hit);
-		}
-		return hit;
-	}
-	/** The size of `path` in bytes; null when it cannot be statted. */
-	size(path) {
-		let size = this.sizes.get(path);
-		if (size === void 0) {
-			size = this.io.size(path);
-			this.sizes.set(path, size);
-		}
-		return size;
-	}
-	/**
-	* The bytes of `path`; null when it cannot be read or is larger than `cap`
-	* (default: no limit). A file already read for another reader is not read again.
-	*/
-	bytes(path, cap = Number.POSITIVE_INFINITY) {
-		const size = this.size(path);
-		if (size === null || size > cap) return null;
-		let buf = this.buffers.get(path);
-		if (buf === void 0) {
-			buf = this.io.read(path);
-			this.buffers.set(path, buf);
-		}
-		return buf;
-	}
-	/**
-	* `readTextCapped`: the file as UTF-8, null when unreadable or over `cap`
-	* bytes (default: the per-file limit for HCL).
-	*/
-	text(path, cap = MAX_TF_FILE_BYTES) {
-		const size = this.size(path);
-		if (size === null || size > cap) return null;
-		let text = this.texts.get(path);
-		if (text === void 0) {
-			text = this.bytes(path)?.toString("utf8") ?? null;
-			this.texts.set(path, text);
-		}
-		return text;
-	}
-	/**
-	* The regular files directly in `dir` whose names end in one of `suffixes`,
-	* as paths, sorted. Empty when `dir` cannot be listed. A symlink is skipped, as
-	* {@link walkFilesBySuffixDetailed} skips one: every reader of the tree sees the
-	* same files, and a dangling link cannot blank the directory for the ones that
-	* would have followed it.
-	*/
-	filesIn(dir, suffixes) {
-		const key = `${dir}\0${suffixes.join("\0")}`;
-		let hit = this.dirs.get(key);
-		if (!hit) {
-			try {
-				hit = (this.io.list(dir) ?? []).filter((f) => suffixes.some((s) => f.endsWith(s))).map((f) => join(dir, f)).filter((f) => this.io.isFile(f)).sort();
-			} catch {
-				hit = [];
-			}
-			this.dirs.set(key, hit);
-		}
-		return hit;
-	}
-};
-// src/mcp/terraform/localModules.ts
-/**
-* The local `module` calls a Terraform root reaches, followed through every
-* local module it calls in turn, each resolved against the disk.
-*
-* `terraform validate` cannot report a local source that points nowhere: init
-* fails to install the module, and validate's "Module not installed" is
-* indistinguishable from an init that failed for an environmental reason (no
-* network, a private registry), so it is dropped as noise. A local source needs
-* neither — whether `./modules/s3` exists is a fact about the tree — so it is
-* read here instead, and a missing one is reported as the defect it is.
-*/
-const CONFIG_SUFFIXES$2 = [
-	".tf",
-	".tf.json",
-	".tofu"
-];
-/** the configuration files directly in `dir` (not beneath it). */
-function configFilesIn(dir, snap = new TreeSnapshot()) {
-	return snap.filesIn(dir, CONFIG_SUFFIXES$2);
-}
-function callsIn(file, snap) {
-	const text = snap.text(file, Number.POSITIVE_INFINITY);
-	if (text === null) return [];
-	if (file.endsWith(".json")) try {
-		const doc = JSON.parse(text);
-		return Object.entries(doc.module ?? {}).flatMap(([name, block]) => typeof block?.source === "string" && /^\.\.?[\\/]/.test(block.source) ? [{
-			file,
-			line: null,
-			name,
-			source: block.source
-		}] : []);
-	} catch {
-		return [];
-	}
-	return parseModuleBlocks(text).filter((b) => b.kind === "local").map((b) => {
-		const at = text.search(new RegExp(`module\\s+"${RegExp.escape(b.name)}"`));
-		return {
-			file,
-			line: at < 0 ? null : text.slice(0, at).split("\n").length,
-			name: b.name,
-			source: b.source
-		};
-	});
-}
-function localModuleClosure(rootDir, snap = new TreeSnapshot()) {
-	const calls = [];
-	const seen = /* @__PURE__ */ new Set([resolve(rootDir)]);
-	const queue = [resolve(rootDir)];
-	for (let dir = queue.shift(); dir !== void 0; dir = queue.shift()) for (const file of configFilesIn(dir, snap)) for (const call of callsIn(file, snap)) {
-		const target = resolve(dir, call.source);
-		const exists = existsSync(target) && configFilesIn(target, snap).length > 0;
-		calls.push({
-			...call,
-			dir: target,
-			exists
-		});
-		if (exists && !seen.has(target)) {
-			seen.add(target);
-			queue.push(target);
-		}
-	}
-	return {
-		calls,
-		dirs: [...seen]
-	};
-}
-// src/mcp/terraform/egressHosts.ts
-/**
-* The network a sandboxed Terraform command gets (the shell's allow-list, narrowed).
-*
-* `init` and `plan` run what the agent wrote with the job's cloud credentials in the
-* environment. GitHub is on the shell's allow-list for module sources and provider
-* downloads, but it is also the one place an attacker's own token can write to: `data
-* "external"` that POSTs the environment to `api.github.com` with a PAT carried in injected
-* issue text needs nothing the shell holds. So `init` (and `get`, `providers lock`), which
-* download code, get the GitHub hosts the tree's own declared module sources and providers need
-* and no others, and never `api.github.com`; `plan` and every other command that runs the tree
-* get no GitHub host at all, since `init` already fetched what they use:
-*
-*  - a `git::https://github.com/...` or `github.com/org/repo` module source, or a module from
-*    the public registries (which resolves to a GitHub clone): `github.com`, git over https;
-*  - a provider from a namespace other than `hashicorp` (its releases are GitHub release
-*    assets) or any provider under OpenTofu (its registry points at GitHub releases):
-*    `github.com` and the two release-asset hosts;
-*  - a module fetched as an `https://github.com/...` archive: `github.com` and
-*    `codeload.github.com`.
-*
-* It reads the root's own configuration and the local modules it calls. What it cannot see
-* (a module's own `git::` sources, known only once it is downloaded) is not guessed: the host
-* stays refused, and the log says which, so the repo can add it under `shell_network_allow`.
-* Anything it cannot place (a source that is an expression, an unreadable file, an ssh or
-* plain-http URL) adds nothing: when unsure, closed.
-*/
-const GITHUB = "github.com";
-const RELEASE_HOSTS = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"];
-const CODELOAD = "codeload.github.com";
-/** the public registries: their modules resolve to a GitHub clone, their provider listings to GitHub releases. */
-const PUBLIC_REGISTRIES = /* @__PURE__ */ new Set(["registry.terraform.io", "registry.opentofu.org"]);
-/** what one module `source` needs from GitHub. */
-function moduleSourceNeeds(source, kind, needs) {
-	if (kind === "git" || kind === "remote") {
-		const base = splitModuleSource(source).base.trim();
-		if (/^github\.com\//i.test(base)) needs.github = true;
-		else if (/^git::https:\/\//i.test(base)) {
-			if (urlHost(base.slice(5)) === GITHUB) needs.github = true;
-		} else if (/^https:\/\//i.test(base) && urlHost(base) === GITHUB) {
-			needs.github = true;
-			needs.archive = true;
-		}
-		return;
-	}
-	if (kind === "registry") {
-		const segments = splitModuleSource(source).base.split("/");
-		if (segments.length === 3 || PUBLIC_REGISTRIES.has(segments[0]?.toLowerCase() ?? "")) needs.github = true;
-	}
-}
-function urlHost(url) {
-	try {
-		return new URL(url).hostname.toLowerCase();
-	} catch {
-		return;
-	}
-}
-/** does a `required_providers` source come from GitHub releases? Anything but `hashicorp/*` on a public registry does. */
-function providerSourceNeedsGithub(source) {
-	const parts = source.trim().toLowerCase().split("/");
-	if (parts.length === 3) {
-		if (!PUBLIC_REGISTRIES.has(parts[0] ?? "")) return false;
-		return parts[1] !== "hashicorp";
-	}
-	return parts.length === 2 && parts[0] !== "hashicorp";
-}
-function providerSourcesIn(hcl) {
-	const out = [];
-	const header = /required_providers\s*\{/g;
-	while (header.exec(hcl) !== null) {
-		const body = matchBraceBody(hcl, header.lastIndex - 1);
-		if (!body) break;
-		header.lastIndex = body.end + 1;
-		for (const m of body.text.matchAll(/\bsource\s*=\s*"([^"]+)"/g)) out.push(m[1] ?? "");
-	}
-	return out;
-}
-/** modules and providers of a `*.tf.json` file; anything that is not the documented shape adds nothing. */
-function jsonDeclarations(text) {
-	const modules = [];
-	const providers = [];
-	try {
-		const doc = JSON.parse(text);
-		const blocks = (value) => Array.isArray(value) ? value : [value];
-		for (const group of blocks(doc.module)) {
-			if (group === null || typeof group !== "object") continue;
-			for (const call of Object.values(group)) for (const body of blocks(call)) {
-				const source = body?.source;
-				if (typeof source === "string") modules.push(source);
-			}
-		}
-		for (const terraform of blocks(doc.terraform)) for (const required of blocks(terraform?.required_providers)) {
-			if (required === null || typeof required !== "object") continue;
-			for (const entry of Object.values(required)) {
-				const source = entry?.source;
-				if (typeof source === "string") providers.push(source);
-			}
-		}
-	} catch {}
-	return {
-		modules,
-		providers
-	};
-}
-/** the GitHub needs of the configuration in `rootDir` and the local modules it calls. */
-function githubNeedsOf(rootDir, cli) {
-	const needs = {
-		github: false,
-		releases: false,
-		archive: false
-	};
-	if (posix.basename(cli.replaceAll("\\", "/")).startsWith("tofu")) {
-		needs.github = true;
-		needs.releases = true;
-	}
-	const snap = new TreeSnapshot();
-	let dirs;
-	try {
-		dirs = localModuleClosure(rootDir, snap).dirs;
-	} catch {
-		return needs;
-	}
-	for (const dir of dirs) for (const file of configFilesIn(dir, snap)) {
-		const text = snap.text(file);
-		if (text === null) continue;
-		if (file.endsWith(".json")) {
-			const found = jsonDeclarations(text);
-			for (const source of found.modules) moduleSourceNeeds(source, splitModuleSource(source).kind, needs);
-			if (found.providers.some(providerSourceNeedsGithub)) needs.releases = true;
-			continue;
-		}
-		for (const block of parseModuleBlocks(text)) moduleSourceNeeds(block.source, block.kind, needs);
-		if (providerSourcesIn(text).some(providerSourceNeedsGithub)) needs.releases = true;
-	}
-	if (needs.releases) needs.github = true;
-	return needs;
-}
-/** the GitHub hosts a Terraform run in `rootDir` is to reach, derived from its configuration. */
-function terraformGithubHosts(rootDir, cli) {
-	const needs = githubNeedsOf(rootDir, cli);
-	const hosts = [];
-	if (needs.github) hosts.push(GITHUB);
-	if (needs.releases) hosts.push(...RELEASE_HOSTS);
-	if (needs.archive) hosts.push(CODELOAD);
-	return hosts;
-}
-/** a host on GitHub's own domains, whether or not it is one of the defaults. */
-function isGithubHost(host) {
-	const h = host.toLowerCase();
-	return GITHUB_SHELL_NETWORK_HOSTS.includes(h) || h === GITHUB || h.endsWith(".github.com") || h === "githubusercontent.com" || h.endsWith(".githubusercontent.com");
-}
-/**
-* A host a run of the tree's code must not reach whatever the repo listed: the GitHub domains
-* and the other places a token takes publishes (container images, pages, package indexes).
-* `init` downloads from a repo-listed one; `plan` runs the code with the cloud credentials.
-*/
-function isPublishHost(host) {
-	const h = host.toLowerCase();
-	return isGithubHost(h) || h === "ghcr.io" || h === "github.io" || h.endsWith(".github.io") || h === "registry.npmjs.org" || h === "registry.yarnpkg.com" || h === "upload.pypi.org";
-}
-/** the Terraform subcommands that download code (providers, modules); every other one runs it. */
-function terraformFetchesCode(args) {
-	const [sub, second] = args.filter((a) => !a.startsWith("-"));
-	if (sub === "providers") return second === "lock" || second === "mirror";
-	return sub === "init" || sub === "get";
-}
-/**
-* The allow-list for a sandboxed Terraform command in `rootDir`.
-*
-* A command that downloads code (`init`, `get`, `providers lock`) gets the shell's list less
-* the GitHub defaults, plus the GitHub hosts its configuration needs; a GitHub host the repo
-* itself put in `shell_network_allow` stays. Any other command (`plan` above all) runs the
-* tree's code while it holds the cloud credentials, and everything it needs was fetched by
-* `init`, so it gets no GitHub host at all, not even one the repo listed, and no other host that
-* takes publishes (`ghcr.io`, `*.github.io`, the npm and PyPI upload hosts): a `data "external"`
-* or a provider could otherwise write there with a token of the attacker's.
-*/
-function terraformEgressHosts(policy, rootDir, cli, args = ["init"]) {
-	const withheld = new Set(GITHUB_SHELL_NETWORK_HOSTS);
-	if (!terraformFetchesCode(args)) return policy.hosts.filter((h) => !isPublishHost(h));
-	const hosts = policy.hosts.filter((h) => !withheld.has(h) || (policy.extra ?? []).includes(h));
-	for (const host of terraformGithubHosts(rootDir, cli)) if (!hosts.includes(host)) hosts.push(host);
-	return hosts;
-}
-// src/mcp/terraform/scannerEgress.ts
-/**
-* Hosts each scanner legitimately needs when its egress is denied. Deliberately
-* MINIMAL — every entry is a documented, first-party distribution endpoint, not
-* a convenience:
-*
-*   - trivy: vulnerability-DB / checks-bundle OCI registries (`trivy-db`,
-*     `trivy-checks` live on GHCR with the ECR Public mirror as fallback).
-*   - tflint: ruleset plugins are GitHub release assets, fetched by
-*     `tflint --init`.
-*   - checkov: scans fully offline — needs nothing.
-*   - infracost: its pricing API, the one place the API key is sent. A self-hosted
-*     pricing endpoint is not read, so it is not admitted either.
-*
-* An operator whose runner uses a private mirror adds it via
-* `tools_network: "deny,allow=<host>"`.
-*/
-const SCANNER_EGRESS_ALLOWLIST = {
-	trivy: ["ghcr.io", "public.ecr.aws"],
-	tflint: [
-		"github.com",
-		"api.github.com",
-		"objects.githubusercontent.com"
-	],
-	checkov: [],
-	infracost: ["pricing.api.infracost.io"]
-};
-/**
-* Parse the `tools_network` input (comma- or newline-separated). Grammar
-* mirrors `tools_enabled`:
-*
-*   - `allowlist` / `open` — base policy for every tool (default allowlist; `deny` is
-*     the same as `allowlist`);
-*   - `<tool>=allowlist|open` — per-tool override (`trivy=open`, `terraform=open`);
-*   - `allow=<host>`       — extra NO_PROXY host admitted for every denied tool
-*     (private DB mirrors).
-*
-* Unrecognised tokens are collected, never fatal — a typo must not silently
-* change a security posture NOR fail the run.
-*/
-function parseToolsNetwork(raw) {
-	const directive = {
-		base: "deny",
-		perTool: /* @__PURE__ */ new Map(),
-		unknown: [],
-		extraAllowedHosts: []
-	};
-	for (const token of (raw ?? "").split(/[\n,]/)) {
-		const t = token.trim().toLowerCase();
-		if (!t) continue;
-		if (t === "deny" || t === "allowlist" || t === "open") {
-			directive.base = t === "open" ? "open" : "deny";
-			continue;
-		}
-		const eq = t.indexOf("=");
-		if (eq > 0) {
-			const key = t.slice(0, eq).trim();
-			const value = t.slice(eq + 1).trim();
-			if (key === "allow" && value) {
-				directive.extraAllowedHosts.push(value);
-				continue;
-			}
-			if (value === "deny" || value === "allowlist" || value === "open") {
-				directive.perTool.set(key, value === "open" ? "open" : "deny");
-				continue;
-			}
-		}
-		directive.unknown.push(token.trim());
-	}
-	return directive;
-}
-/** The effective policy for one tool under a directive. */
-function egressPolicyFor(tool, directive) {
-	if (!directive) return "open";
-	return directive.perTool.get(tool) ?? directive.base;
-}
-const BLACKHOLE_PROXY = "http://127.0.0.1:9";
-/**
-* The env overlay that denies a tool's egress, or null when its policy is open.
-* Both case spellings are set — Go reads either, Python's requests prefers
-* lowercase. `NO_PROXY` admits the tool's documented endpoints (plus loopback,
-* which is never egress) so the tool keeps working while everything else dies
-* at the blackhole.
-*/
-function egressEnvFor(tool, directive, extraHosts = []) {
-	if (egressPolicyFor(tool, directive) !== "deny") return null;
-	const allowed = [
-		"127.0.0.1",
-		"localhost",
-		...SCANNER_EGRESS_ALLOWLIST[tool] ?? [],
-		...extraHosts,
-		...directive?.extraAllowedHosts ?? []
-	].join(",");
-	return {
-		HTTP_PROXY: BLACKHOLE_PROXY,
-		HTTPS_PROXY: BLACKHOLE_PROXY,
-		http_proxy: BLACKHOLE_PROXY,
-		https_proxy: BLACKHOLE_PROXY,
-		NO_PROXY: allowed,
-		no_proxy: allowed
-	};
-}
-// src/mcp/workspaceTool.ts
-/**
-* The absolute path of a tool the workflow installs (terraform, conftest), for the engine's
-* own unsandboxed spawns: found on `PATH` but never in an entry inside the checkout or the
-* run's temp dir, which the agent's shell can write (`node_modules/.bin` put on PATH through
-* `$GITHUB_PATH` is the usual way in). Undefined means "not installed" to the caller, the
-* same as a bare name that PATH does not resolve.
-*/
-function workspaceToolBinary(name) {
-	const roots = [];
-	try {
-		roots.push(resolveRepoRoot());
-	} catch {
-		roots.push(process.cwd());
-	}
-	const temp = readTempDir();
-	if (temp) roots.push(temp);
-	return findBinaryOutsideRoots(name, runnerEnv.PATH, roots);
-}
-// src/mcp/terraform/toolIsolation.ts
-/** the result of a run that was not started because its isolation could not be made. */
-function isolationRefusal(cmd, why) {
-	return {
-		status: -1,
-		stdout: "",
-		stderr: `not run: \`${cmd}\` holds a credential and reads code from the checked-out tree, and ${why}, so it was not run with the shell's home. This is neither a pass nor a failure.`,
-		missing: false,
-		refused: true
-	};
-}
-/** a name that points git or ssh at configuration, a program or an agent of the runner's. */
-const INHERITED_NAME = /^(GIT_|SSH_)/i;
-/**
-* `base` with every `GIT_*` and `SSH_*` variable removed, then git's own isolation set (no user
-* or system configuration, https only, no terminal prompt, the program-naming keys pinned on the
-* command-line scope where they win over a repository's `.git/config`) and the isolation's PATH.
-* `HOME`, the XDG directories and `TMPDIR` are set by the sandbox (see `privateHome`).
-*/
-function isolatedToolEnv(base, isolation) {
-	const kept = Object.entries(base).filter(([name]) => !INHERITED_NAME.test(name));
-	return {
-		...Object.fromEntries(kept),
-		...isolatedGitEnv({
-			env: {
-				...GIT_TRANSPORT_ENV,
-				GIT_TERMINAL_PROMPT: "0"
-			},
-			config: GIT_PROGRAM_CONFIG
-		}),
-		PATH: isolation.path
-	};
-}
-// src/mcp/terraform/tfSandbox.ts
-/**
-* Terraform and OpenTofu run in the shell's sandbox.
-*
-* `terraform init` downloads provider binaries named by the tree's `required_providers`
-* (any author can publish one) and `validate`, `plan`, `show` and `providers schema`
-* start them; `init` also resolves module sources (`git::https://...`) and `plan`
-* evaluates `data "external"`. The agent writes `*.tf` files, so on the engine's own host
-* that is agent-chosen code running as the runner user, with the job's environment one
-* `/proc/<pid>/environ` read away and an open network to send it over.
-*
-* So the engine runs them where the agent's shell runs: its own PID and mount
-* namespaces, the read-only seals over `.git`, the hook scripts and the runner's home, a
-* throwaway home, and a network namespace whose only way out is the shell's egress proxy
-* and its allow-list (the registries by default, `shell_network_allow` for more), narrowed
-* for Terraform: `init` reaches GitHub only at the hosts the tree's own `git::` module sources
-* and providers name, and `api.github.com` never, and `plan` reaches no GitHub host at all (see
-* `egressHosts.ts`: they run code the agent wrote, `plan` with cloud credentials in the
-* environment, and GitHub is where an attacker's own token can write). The commands that need no network at all (`validate`, `show`, `providers schema`) get a
-* namespace with no route. The environment is the restricted one plus what the caller named
-* (a registry token, module credentials, the cloud credentials of a plan), never the
-* runner's secrets and never a GitHub or registry publish token it did not name.
-*
-* Where a CI runner cannot give the sandbox (no `unshare`), the shell refuses to start and
-* so does this: a result that says why, never a run on the host. Outside CI there is no
-* sandbox for the shell either (see `sandboxMode`), and a developer's own machine runs
-* the command directly.
-*
-* `--tools-network terraform=open` (or `open` for everything) turns it off for a run of the
-* `arkwarden-scan` command. The Action has no such input: its sandbox is not optional.
-*/
-let sandboxOn = true;
-/** set from the run's `tools_network` input, before any Terraform runs. */
-function configureTerraformSandbox(directive) {
-	sandboxOn = directive === void 0 ? true : egressPolicyFor("terraform", directive) !== "open";
-}
-/** subcommands that fetch from the network: providers, modules, backends, cloud APIs. */
-const ONLINE_SUBCOMMANDS = /* @__PURE__ */ new Set([
-	"init",
-	"get",
-	"plan",
-	"apply",
-	"refresh",
-	"import",
-	"destroy",
-	"test",
-	"console",
-	"login"
-]);
-/**
-* The network a Terraform argv needs in the sandbox: `shell` (the shell's allow-list), `none`
-* (a namespace with no route), or undefined for a subcommand that never executes the tree
-* (`fmt`, `version`), which runs on the host as before.
-*
-* @public Reached by tfSandbox.test.ts through a dynamic import, which knip cannot follow.
-*/
-function sandboxNetworkFor(args) {
-	if (!executesTree(args)) return void 0;
-	const [sub, second] = args.filter((a) => !a.startsWith("-"));
-	if (sub === "providers") return second === "lock" || second === "mirror" ? "shell" : "none";
-	return sub !== void 0 && ONLINE_SUBCOMMANDS.has(sub) ? "shell" : "none";
-}
-/** why a command was not started where no sandbox exists; the same words everywhere. */
-function sandboxUnavailableReason(args) {
-	return `not run: \`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\` executes provider plugins and module code from the checked-out tree, and this runner cannot sandbox it (it needs \`unshare\` and \`setpriv\`, or passwordless \`sudo\` for them), so it was not run on the host. Run the scan on a Linux runner that provides them (GitHub-hosted \`ubuntu-*\` runners do); the \`arkwarden-scan\` command can also run it unsandboxed with \`--tools-network terraform=open\`. This is neither a pass nor a failure.`;
-}
-/** the result of a command that was not started because no sandbox exists. */
-function sandboxUnavailableRun(args) {
-	return {
-		status: -1,
-		stdout: "",
-		stderr: sandboxUnavailableReason(args),
-		missing: false,
-		refused: true
-	};
-}
-function onPath(cmd, path) {
-	const candidates = isAbsolute(cmd) ? [cmd] : (path ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, cmd));
-	for (const candidate of candidates) try {
-		if (statSync(candidate).isFile()) {
-			accessSync(candidate, constants.X_OK);
-			return true;
-		}
-	} catch {}
-	return false;
-}
-/**
-* The environment a sandboxed Terraform gets: the shell's (restricted, no publish
-* credentials), then `extraEnv` over it, then a plugin cache of its own. The runner's
-* `TF_PLUGIN_CACHE_DIR` is dropped: it lives in the runner's home, which the sandbox
-* mounts read-only, and a provider an agent wrote must not be left in a cache a later
-* step trusts.
-*/
-function sandboxEnv(extraEnv, terraform = true, isolation) {
-	const merged = {
-		...shellEnv("restricted"),
-		...extraEnv
-	};
-	if (terraform) {
-		const home = shellHomeEnv();
-		const cache = join(home.XDG_CACHE_HOME ?? home.HOME ?? "", "terraform-plugins");
-		mkdirSync(cache, {
-			recursive: true,
-			mode: 448
-		});
-		merged.TF_PLUGIN_CACHE_DIR = cache;
-		merged.TF_IN_AUTOMATION = "1";
-	}
-	const env = Object.fromEntries(Object.entries(merged).filter((entry) => entry[1] !== void 0));
-	return isolation === void 0 ? env : isolatedToolEnv(env, isolation);
-}
-/**
-* Run one Terraform/OpenTofu command in the sandbox, with the `RunResult` contract of the
-* unsandboxed runner: `missing` for a binary that is not installed, status -1 for a command
-* that timed out, overran the output cap or never started.
-*/
-function runTerraformSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs) {
-	return runToolSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs, true);
-}
-/**
-* `runTerraformSandboxed` for any other tool that reads code or configuration out of the
-* checked-out tree (a scanner, a policy engine): the same sandbox, the same env rules,
-* the same `RunResult` contract. `terraform` adds the plugin-cache variables. `hosts`, for a
-* tool that is given a route, is the allow-list it gets in place of the shell's. `isolation`, for a
-* tool that holds a credential, is its own home and PATH and a git that reads no configuration
-* (see `toolIsolation.ts`): the tool is not started without them.
-*/
-async function runToolSandboxed(cmd, args, cwd, extraEnv, network, timeoutMs, terraform = false, input, hosts, isolation) {
-	if (isolation !== void 0 && sandboxMode() !== "sandboxed") return isolationRefusal(cmd, "this runner cannot sandbox it");
-	const env = sandboxEnv(extraEnv, terraform, isolation);
-	if (!onPath(cmd, env.PATH)) return {
-		status: -1,
-		stdout: "",
-		stderr: `${cmd}: not found on PATH`,
-		missing: true
-	};
-	const command = [cmd, ...args].map(shSingleQuote).join(" ");
-	try {
-		const policy = shellNetworkPolicy();
-		const egressHosts = network === "shell" && policy.mode === "allowlist" ? hosts ?? (terraform ? terraformEgressHosts(policy, cwd, cmd, args) : void 0) : void 0;
-		const result = await runSandboxed({
-			command,
-			env,
-			cwd,
-			timeout: timeoutMs,
-			network,
-			...egressHosts === void 0 ? {} : { egressHosts },
-			...input === void 0 ? {} : { input },
-			...isolation === void 0 ? {} : { privateHome: isolation.home },
-			captureLimit: DEFAULT_MAX_BUFFER
-		});
-		if (isolation !== void 0 && result.exitCode === 125) return isolationRefusal(cmd, "the sandbox could not give it a home of its own");
-		if (result.spawnError !== void 0) return {
-			status: -1,
-			stdout: "",
-			stderr: result.spawnError,
-			missing: false
-		};
-		if (result.timedOut) return {
-			status: -1,
-			stdout: result.stdout ?? "",
-			stderr: `${cmd} timed out`,
-			missing: false
-		};
-		if ((result.droppedChars ?? 0) > 0) return {
-			status: -1,
-			stdout: "",
-			stderr: `${cmd} exceeded the output cap`,
-			missing: false
-		};
-		return {
-			status: result.exitCode,
-			stdout: result.stdout ?? "",
-			stderr: result.stderr ?? "",
-			missing: false
-		};
-	} catch (error) {
-		return {
-			status: -1,
-			stdout: "",
-			stderr: errorMessage(error),
-			missing: false,
-			refused: true
-		};
-	}
-}
-/**
-* `runTerraformSandboxed` for the synchronous caller that needs no network
-* (`providers schema`). Same contract; the sandbox failing to start is `refused`.
-*/
-function runTerraformSandboxedSync(cmd, args, cwd, timeoutMs, terraform = true) {
-	const env = sandboxEnv(void 0, terraform);
-	if (!onPath(cmd, env.PATH)) return {
-		status: -1,
-		stdout: "",
-		stderr: `${cmd}: not found on PATH`,
-		missing: true
-	};
-	try {
-		const result = runSandboxedOfflineSync({
-			command: [cmd, ...args].map(shSingleQuote).join(" "),
-			env,
-			cwd,
-			timeout: timeoutMs,
-			maxBuffer: 268435456
-		});
-		if (result.error !== void 0) return {
-			status: -1,
-			stdout: "",
-			stderr: result.error,
-			missing: false
-		};
-		return {
-			status: result.status ?? -1,
-			stdout: result.stdout,
-			stderr: result.stderr,
-			missing: false
-		};
-	} catch (error) {
-		return {
-			status: -1,
-			stdout: "",
-			stderr: errorMessage(error),
-			missing: false,
-			refused: true
-		};
-	}
-}
-/** how the engine is to run `args` this run: in the sandbox, on the host, or not at all. */
-function terraformRoute(args) {
-	const network = sandboxNetworkFor(args);
-	if (network === void 0 || !sandboxOn) return { kind: "host" };
-	const mode = sandboxMode();
-	if (mode === "unsandboxed") return { kind: "host" };
-	if (mode === "unavailable") return { kind: "refused" };
-	return {
-		kind: "sandbox",
-		network
-	};
-}
-// src/mcp/terraform/subprocess.ts
-/**
-* The result of a Terraform command the engine declined to start because it
-* would execute an untrusted tree's providers. A distinct, never-zero status:
-* a caller that only checks `status !== 0` already treats it as a failure to
-* produce results, and one that checks `refused` can say "not run".
-*/
-function refusedRun(args) {
-	return {
-		status: -1,
-		stdout: "",
-		stderr: notRunReason(`\`terraform ${args.find((a) => !a.startsWith("-")) ?? ""}\``),
-		missing: false,
-		refused: true
-	};
-}
-/** The refusal for `args`, when the tree is untrusted and the command would execute it. */
-function refusal(args) {
-	return untrustedTreeReason() !== void 0 && executesTree(args) ? refusedRun(args) : void 0;
-}
-/**
-* The environment a scanner or git child runs with: the restricted one, `extraEnv` over it
-* when given. A `git` child also reads no user or system git configuration (see
-* `@arkwarden/sandbox/gitExec`): the engine spawns it outside the sandbox.
-*/
-function childEnv(cmd, extraEnv) {
-	return resolveEnv((cmd === "git" ? isolatedGitEnv(extraEnv ? { env: extraEnv } : {}) : extraEnv) ?? "restricted");
-}
-/**
-* Hard wall-clock cap on any single scanner/terraform invocation. Bounds a hung
-* subprocess (e.g. `terraform init`/`plan` stalling on a private registry, a
-* tflint plugin fetch that never returns) so it can't block the run forever.
-* Generous (5 min) so it only ever fires on a genuine hang, never a slow-but-
-* progressing plan. A timeout surfaces as a non-zero/`-1` status the caller
-* already treats as "this scanner did not produce results".
-*/
-const SUBPROCESS_TIMEOUT_MS = 3e5;
-/**
-* Run a scanner without throwing. Terraform tools exit non-zero when they FIND
-* issues, so a non-zero status is normal, not an error. `missing` is set when
-* the binary isn't on PATH (ENOENT) — the scanner then degrades to "skipped"
-* rather than failing the run (a tool being absent must not block).
-*
-* `extraEnv` opts a specific command back into a needed credential: the scanners
-* run with a restricted env that strips every `*_KEY`/secret, but infracost
-* legitimately needs its `INFRACOST_API_KEY`. resolveEnv(object) merges the
-* restricted base with the explicit vars, so only the named keys get through.
-*/
-function run(cmd, args, cwd, extraEnv, input) {
-	const result = spawnSync(cmd, args, {
-		...input ? { input } : {},
-		cwd,
-		encoding: "utf-8",
-		env: childEnv(cmd, extraEnv),
-		stdio: [
-			input ? "pipe" : "ignore",
-			"pipe",
-			"pipe"
-		],
-		maxBuffer: DEFAULT_MAX_BUFFER,
-		timeout: SUBPROCESS_TIMEOUT_MS
-	});
-	if (result.error) {
-		const missing = result.error.code === "ENOENT";
-		return {
-			status: -1,
-			stdout: "",
-			stderr: result.error.message,
-			missing
-		};
-	}
-	return {
-		status: result.status ?? -1,
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-		missing: false
-	};
-}
-/**
-* A counting limiter: at most `max` calls to `fn` are in flight, and the rest
-* wait their turn in arrival order. A freed slot is handed straight to the next
-* waiter, so a caller arriving at that moment cannot overtake it.
-*/
-function createSlotLimiter(max) {
-	let active = 0;
-	const waiters = [];
-	return async (fn) => {
-		if (active < max) active++;
-		else await new Promise((resolve) => waiters.push(resolve));
-		try {
-			return await fn();
-		} finally {
-			const next = waiters.shift();
-			if (next) next();
-			else active--;
-		}
-	};
-}
-/**
-* Every scanner and Terraform process goes through this one limiter. A review
-* scans base and head together, each running fmt, tflint, Trivy, Checkov and
-* several `terraform validate` processes (each loading provider plugins), which
-* on a standard runner is enough to run it out of memory — and a process killed
-* for memory reads as a scanner that found nothing. Sized from the cores, with a
-* floor of two so a one-core host still overlaps a slow process with a fast one.
-*/
-const processSlot = createSlotLimiter(Math.max(2, availableParallelism()));
-/**
-* `run`, without blocking the event loop — the ONLY difference. Same restricted
-* env, same output cap, same timeout, and the same `missing` contract, because
-* every caller's degrade-to-"skipped" path keys on it.
-*
-* Deliberately not `@arkwarden/sandbox`'s `spawn`, which is the right tool
-* for agent subprocesses and the wrong one here: it collapses ENOENT into
-* `exitCode: 1` (losing the missing/failed distinction a scanner's "skipped"
-* depends on), logs every absent binary to stderr though a missing scanner is a
-* NORMAL degraded state here, retains the output TAIL (a head-truncated JSON
-* document parses as garbage rather than failing cleanly), and applies an
-* activity timeout that would kill a legitimately quiet `terraform init`.
-*/
-function runAsync(cmd, args, cwd, extraEnv) {
-	return processSlot(() => spawnAsync(cmd, args, cwd, extraEnv));
-}
-/**
-* Kill `child` and everything it started. A scanner runs plugins and helper
-* processes (tflint plugins, Terraform providers), and killing only the direct
-* child leaves those behind. The child leads its own process group (`detached`),
-* so the group is signalled; when the group cannot be signalled (a root-owned one
-* under `sudo`, where the in-namespace `timeout` does the killing) the direct
-* child is killed instead.
-*/
-function killProcessTree(child) {
-	const pid = child.pid;
-	if (pid !== void 0 && pid > 1) try {
-		process.kill(-pid, "SIGKILL");
-		return;
-	} catch {}
-	child.kill("SIGKILL");
-}
-function spawnAsync(cmd, args, cwd, extraEnv) {
-	return new Promise((resolve) => {
-		const child = spawn(cmd, args, {
-			cwd,
-			env: childEnv(cmd, extraEnv),
-			stdio: [
-				"ignore",
-				"pipe",
-				"pipe"
-			],
-			detached: true
-		});
-		let stdout = "";
-		let stderr = "";
-		let settled = false;
-		const finish = (r) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			resolve(r);
-		};
-		const overflow = (stream) => stream.length > DEFAULT_MAX_BUFFER;
-		const timer = setTimeout(() => {
-			killProcessTree(child);
-			finish({
-				status: -1,
-				stdout,
-				stderr: `${cmd} timed out`,
-				missing: false
-			});
-		}, SUBPROCESS_TIMEOUT_MS);
-		child.stdout?.setEncoding("utf-8");
-		child.stderr?.setEncoding("utf-8");
-		child.stdout?.on("data", (chunk) => {
-			stdout += chunk;
-			if (overflow(stdout)) {
-				killProcessTree(child);
-				finish({
-					status: -1,
-					stdout: "",
-					stderr: `${cmd} exceeded the output cap`,
-					missing: false
-				});
-			}
-		});
-		child.stderr?.on("data", (chunk) => {
-			stderr += chunk;
-			if (overflow(stderr)) {
-				killProcessTree(child);
-				finish({
-					status: -1,
-					stdout: "",
-					stderr: `${cmd} exceeded the output cap`,
-					missing: false
-				});
-			}
-		});
-		child.on("error", (error) => {
-			finish({
-				status: -1,
-				stdout: "",
-				stderr: error.message,
-				missing: error.code === "ENOENT"
-			});
-		});
-		child.on("close", (code) => {
-			finish({
-				status: code ?? -1,
-				stdout,
-				stderr,
-				missing: false
-			});
-		});
-	});
-}
-let resolvedTfCli;
-/**
-* The runner `runTfAsync` uses unless a test injects one: the command goes through the
-* sandbox when it executes the tree's code (see tfSandbox.ts), on the host when it does
-* not (`fmt`, a version probe) or the run set `tools_network: terraform=open`, and is
-* not started where a CI runner has no sandbox to give.
-*/
-const sandboxedRunAsync = (cmd, args, cwd, extraEnv) => {
-	const route = terraformRoute(args);
-	if (route.kind === "host") return runAsync(cmd, args, cwd, extraEnv);
-	if (route.kind === "refused") return Promise.resolve(sandboxUnavailableRun(args));
-	return processSlot(() => runTerraformSandboxed(cmd, args, cwd, extraEnv, route.network, SUBPROCESS_TIMEOUT_MS));
-};
-/**
-* `runTf`, without blocking the event loop. Shares `resolvedTfCli` with the sync
-* path, so whichever resolves first settles the choice for the process.
-*
-* The CLI probe is not serialised across concurrent callers: two racing to
-* resolve both spend an extra spawn on a tofu-only runner, and then agree —
-* `terraform` either is on PATH or is not, so the probe is idempotent and the
-* memo can only ever be written with the same answer. Serialising it would buy
-* nothing and add a lock to the scan path.
-*/
-async function runTfAsync(args, cwd, extraEnv, runner = sandboxedRunAsync) {
-	const refused = refusal(args);
-	if (refused) return refused;
-	if (resolvedTfCli) return runner(resolvedTfCli, args, cwd, extraEnv);
-	const tf = await runner("terraform", args, cwd, extraEnv);
-	if (!tf.missing) {
-		resolvedTfCli = "terraform";
-		return tf;
-	}
-	const tofu = await runner("tofu", args, cwd, extraEnv);
-	if (!tofu.missing) {
-		resolvedTfCli = "tofu";
-		log.info("» terraform not found on PATH — using OpenTofu (tofu) for fmt/validate/plan");
-		return tofu;
-	}
-	return tf;
-}
 // src/mcp/terraform/baseHistory.ts
 /**
 * The history a review needs, fetched on demand.
@@ -47774,513 +48294,6 @@ function isExempt(policy, address) {
 /** True when the policy says what the convention is, so `name-off-convention` can run. */
 function hasConvention(policy) {
 	return policy.presets.length > 0 || policy.pattern !== null;
-}
-// src/utils/collect.ts
-/**
-* Grouping primitives, with the accumulation cost that the obvious spelling
-* hides.
-*
-* The idiom this replaces reads well and is quietly quadratic:
-*
-* ```ts
-* byKey.set(k, [...(byKey.get(k) ?? []), value]);
-* ```
-*
-* Every append REBUILDS the whole bucket, so filling one bucket with `k` items
-* copies 1 + 2 + … + k elements — O(k²) — and a scan whose findings cluster
-* (one rule firing across a large directory, one literal repeated through a
-* generated file) is exactly the case where `k` is large. The straight-line
-* `push` below is O(1) amortised per item and produces the identical array.
-*
-* Nothing here sorts. Determinism in this codebase is a property each caller
-* states explicitly — iterating a fixed registry, or sorting by a named key —
-* and a helper that imposed its own order would make that promise harder to
-* read, not easier.
-*/
-/**
-* Append `value` to `key`'s bucket, creating the bucket on first use.
-* Insertion-ordered, both across keys (`Map` iteration order) and within a
-* bucket.
-*/
-function pushInto(map, key, value) {
-	const bucket = map.get(key);
-	if (bucket) bucket.push(value);
-	else map.set(key, [value]);
-}
-// src/mcp/roots.ts
-const PROVIDER_CONFIG = new RegExp(String.raw`(?:^|\n)\s*provider\s+${BLOCK_LABEL}\s*\{`);
-const BACKEND_BLOCK = /(?:^|\n)\s*backend\s+"[^"]+"\s*\{/;
-/** detect whether some concatenated HCL marks a root module. */
-function isRootModuleHcl(hcl) {
-	return {
-		hasBackend: BACKEND_BLOCK.test(hcl),
-		hasProviderConfig: PROVIDER_CONFIG.test(hcl)
-	};
-}
-/** the directory of a repo-relative file path ("" for a top-level file). */
-function dirOf$5(file) {
-	const i = file.lastIndexOf("/");
-	return i === -1 ? "" : file.slice(0, i);
-}
-/**
-* Discover the Terraform root modules under `cwd`. Walks `*.tf` recursively
-* (skipping cache/VCS dirs via walkTfFiles), groups by directory, and keeps the
-* dirs that configure a provider or a backend. Sorted by dir. An empty result
-* means no obvious root was found — the caller falls back to scanning `cwd`
-* itself as a single root.
-*/
-function discoverTerraformRoots(cwd, snap = new TreeSnapshot()) {
-	const byDir = /* @__PURE__ */ new Map();
-	for (const f of snap.walk(cwd, ".tf").files) {
-		const dir = dirOf$5(f);
-		const entry = byDir.get(dir) ?? {
-			files: [],
-			hcl: ""
-		};
-		entry.files.push(f);
-		const text = snap.text(join(cwd, f));
-		if (text !== null) entry.hcl += `${text}\n`;
-		byDir.set(dir, entry);
-	}
-	const roots = [];
-	for (const [dir, entry] of byDir) {
-		const { hasBackend, hasProviderConfig } = isRootModuleHcl(entry.hcl);
-		if (hasBackend || hasProviderConfig) roots.push({
-			dir,
-			hasBackend,
-			hasProviderConfig,
-			tfFileCount: entry.files.length
-		});
-	}
-	return roots.sort((a, b) => compareText(a.dir, b.dir));
-}
-/** a dir that declares infrastructure — resources or module calls. Used only by
-*  the fallback, where the question is "is this a place someone runs terraform",
-*  not "what kind of module is it". */
-const DECLARES_INFRA = /(?:^|\n)\s*(?:resource|module)\s+(?:"|[A-Za-z_])/;
-/** normalize a POSIX path, resolving `.`/`..` segments. */
-function normalizeRel(path) {
-	const parts = [];
-	for (const seg of path.split("/")) {
-		if (!seg || seg === ".") continue;
-		if (seg === "..") parts.pop();
-		else parts.push(seg);
-	}
-	return parts.join("/");
-}
-/**
-* Directories called as LOCAL modules by another directory in this tree.
-*
-* Resolved relative to the DECLARING dir, not to the repo root, so a
-* `./modules/x` written inside `env/dev` lands on `env/dev/modules/x`.
-*/
-function localModuleTargets(byDir) {
-	const out = /* @__PURE__ */ new Set();
-	for (const [dir, files] of byDir) for (const { hcl } of files) for (const block of parseModuleBlocks(hcl)) {
-		if (block.kind !== "local") continue;
-		const raw = block.source.replace(/\\/g, "/");
-		out.add(normalizeRel(dir ? `${dir}/${raw}` : raw));
-	}
-	return out;
-}
-/** group an already-read tree by directory, sorted by dir. */
-function groupFilesByDir(files) {
-	const byDir = /* @__PURE__ */ new Map();
-	for (const entry of files) pushInto(byDir, dirOf$5(entry.path), entry);
-	return [...byDir.entries()].sort(([a], [b]) => compareText(a, b));
-}
-/** Classify every directory in an already-read tree as root or not. Pure. */
-function classifyRootDirs(byDir) {
-	const combinedOf = new Map(byDir.map(([dir, f]) => [dir, f.map((s) => s.hcl).join("\n")]));
-	const declared = byDir.filter(([dir]) => {
-		const r = isRootModuleHcl(combinedOf.get(dir) ?? "");
-		return r.hasProviderConfig || r.hasBackend;
-	}).map(([dir]) => dir);
-	if (declared.length > 0) return {
-		roots: new Set(declared),
-		via: "provider-or-backend"
-	};
-	const moduleTargets = localModuleTargets(byDir);
-	const fallback = byDir.filter(([dir]) => !moduleTargets.has(dir) && DECLARES_INFRA.test(combinedOf.get(dir) ?? "")).map(([dir]) => dir);
-	return {
-		roots: new Set(fallback),
-		via: "no-root-found"
-	};
-}
-// src/mcp/terraform/paths.ts
-/**
-* Normalize a scanner-reported path to a repo-relative POSIX path. Each scanner
-* reports the file differently — tflint gives `main.tf` (relative), trivy a
-* scan-dir-relative `Target`, terraform an absolute path (`/repo/main.tf` or
-* `D:\repo\main.tf`), checkov a leading-slash path (`/main.tf`). Left
-* unnormalized, these leak into `location.file` AND the
-* content-derived `concernId`, making the id (and the `remediate/<id>` branch)
-* machine-dependent and breaking the ✗→✓ re-scan id match across environments.
-* So normalize BEFORE building any Concern.
-*/
-function toRepoRelative(raw, cwd) {
-	if (!raw) return "(unknown)";
-	const posix = raw.replace(/\\/g, "/");
-	const cwdPosix = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
-	let rel = posix;
-	if (cwdPosix && posix.toLowerCase().startsWith(`${cwdPosix.toLowerCase()}/`)) rel = posix.slice(cwdPosix.length + 1);
-	rel = rel.replace(/^(?:\.\/|\/)+/, "");
-	return rel || "(unknown)";
-}
-/**
-* The Terraform root modules to operate on under `cwd`. A repo can hold several
-* roots (e.g. `terraform/` + `terraform/core/`); `terraform validate` /
-* `plan` are per-root, so they must run in EACH. Falls back to `cwd` itself as a
-* single root when none is detected — so a normal single-root repo behaves
-* exactly as before (no rebasing, one iteration).
-*/
-function resolveRoots(cwd, snap) {
-	const discovered = discoverTerraformRoots(cwd, snap);
-	if (discovered.length === 0) return [{
-		absDir: cwd,
-		relDir: ""
-	}];
-	return discovered.map((r) => ({
-		absDir: r.dir ? join(cwd, r.dir) : cwd,
-		relDir: r.dir
-	}));
-}
-/** the repo's base ref for diff-scope, or null when one can't be determined. */
-function resolveBaseRef(cwd) {
-	const head = run("git", [
-		"rev-parse",
-		"--abbrev-ref",
-		"origin/HEAD"
-	], cwd);
-	if (head.status === 0 && head.stdout.trim()) return head.stdout.trim();
-	for (const ref of ["origin/main", "origin/master"]) {
-		const verify = run("git", [
-			"rev-parse",
-			"--verify",
-			"--quiet",
-			ref
-		], cwd);
-		if (verify.status === 0 && verify.stdout.trim()) return ref;
-	}
-	return null;
-}
-// src/mcp/terraform/treeLayout.ts
-/**
-* Which root module each directory and variable file belongs to.
-*
-* Two jobs need it. trivy and checkov evaluate variables, so a value set in a
-* `.tfvars` file — an open CIDR, a public flag — is a finding only when the
-* scan loads that file, and loads it for the root that uses it rather than for
-* every root in the tree. And a pull-request review only needs to scan the
-* roots a change can reach: a root none of whose files, local modules or
-* variable files changed has the same findings on both sides of the PR.
-*
-* Terraform loads `terraform.tfvars` and `*.auto.tfvars` from the root module's
-* own directory by itself. Any other variable file — `prod.tfvars` next to the
-* root, `envs/prod/vars/prod.tfvars`, `config/staging.tfvars` — is passed with
-* `-var-file`, so its root is not written anywhere a scan can read. It is
-* matched by the variables it sets, then by where it lives; a file that could
-* belong to several roots is left out and reported rather than guessed, and
-* `var_files` names its root explicitly.
-*/
-/** The variable files Terraform loads by itself in a root module, in its order. */
-const AUTO_TFVARS = /^(?:terraform\.tfvars|.+\.auto\.tfvars)(?:\.json)?$/;
-const CONFIG_SUFFIXES$1 = [
-	".tf",
-	".tf.json",
-	".tofu"
-];
-function dirOf$4(file) {
-	const d = posix.dirname(file);
-	return d === "." ? "" : d;
-}
-/** `dir/rel` resolved; null when it climbs out of the scan directory. */
-function joinRel(dir, rel) {
-	const joined = posix.normalize(dir ? `${dir}/${rel}` : rel);
-	if (joined === "." || joined === "./") return "";
-	if (joined === ".." || joined.startsWith("../")) return null;
-	return joined.replace(/^\.\//, "").replace(/\/$/, "");
-}
-/**
-* A local module's directory from the directory that calls it, both relative to the scan
-* directory. Unlike {@link joinRel} it may climb out of it (`../../modules/sg`): a scanner
-* follows the source there, and names the module's files that way.
-*/
-function moduleDir(dir, source) {
-	const joined = posix.normalize(dir ? `${dir}/${source}` : source);
-	return joined === "." ? "" : joined.replace(/^\.\//, "").replace(/\/$/, "");
-}
-/** True when a scan-directory-relative path lies outside the scan directory. */
-function isOutsideScanDir(path) {
-	return path === ".." || path.startsWith("../");
-}
-function read(snap, cwd, rel) {
-	return snap.text(join(cwd, rel)) ?? "";
-}
-/** True when `dir` is `ancestor` or lies beneath it. */
-function isWithin(dir, ancestor) {
-	return ancestor === "" || dir === ancestor || dir.startsWith(`${ancestor}/`);
-}
-/** Local module sources and declared variable names of one directory's configuration. */
-function dirFacts(snap, cwd, files) {
-	const modules = [];
-	const variables = /* @__PURE__ */ new Set();
-	for (const file of files) {
-		const text = read(snap, cwd, file);
-		if (file.endsWith(".json")) {
-			try {
-				const doc = JSON.parse(text);
-				for (const name of Object.keys(doc.variable ?? {})) variables.add(name);
-				for (const block of Object.values(doc.module ?? {})) {
-					const source = block.source;
-					if (typeof source === "string" && /^\.\.?\//.test(source)) modules.push(source);
-				}
-			} catch {}
-			continue;
-		}
-		for (const block of parseModuleBlocks(text)) if (block.kind === "local") modules.push(block.source);
-		for (const m of text.matchAll(/(?:^|\n)\s*variable\s+"?([A-Za-z0-9_-]+)"?/g)) if (m[1]) variables.add(m[1]);
-	}
-	return {
-		modules,
-		variables
-	};
-}
-/** The names a variable file assigns at its top level. */
-function varFileKeys(text, json) {
-	if (json) try {
-		const doc = JSON.parse(text);
-		return doc && typeof doc === "object" && !Array.isArray(doc) ? Object.keys(doc) : [];
-	} catch {
-		return [];
-	}
-	const keys = [];
-	let depth = 0;
-	for (let i = 0; i < text.length; i++) {
-		const skip = skipNonCode(text, i);
-		if (skip) {
-			i = skip.end;
-			continue;
-		}
-		const ch = text[i];
-		if ("{[(".includes(ch)) depth++;
-		else if ("}])".includes(ch)) depth = Math.max(0, depth - 1);
-		else if (depth === 0 && /[A-Za-z_]/.test(ch) && !/[\w-]/.test(text[i - 1] ?? "")) {
-			const m = /^([A-Za-z_][\w-]*)[ \t]*=(?!=)/.exec(text.slice(i, i + 200));
-			if (m?.[1]) {
-				keys.push(m[1]);
-				i += m[0].length - 1;
-			}
-		}
-	}
-	return keys;
-}
-const tokens = (path) => path.replace(/\.auto\.tfvars(?:\.json)?$|\.tfvars(?:\.json)?$/, "").toLowerCase().split(/[-_./]+/).filter(Boolean);
-/**
-* The root a `-var-file` file belongs to, or why none could be chosen. A
-* candidate declares at least half of the variables the file sets. Among
-* several, the deepest one the file lives inside wins, then the one whose path
-* shares the most words with the file's (`config/staging.tfvars` and
-* `envs/staging`), then a root at the top of the tree.
-*/
-function matchRoot(file, keys, roots) {
-	if (keys.length === 0) return { reason: "it sets no variables" };
-	const candidates = roots.filter((r) => {
-		const declared = keys.filter((k) => r.variables.has(k)).length;
-		return declared > 0 && declared * 2 >= keys.length;
-	});
-	if (candidates.length === 0) return { reason: "no root module declares its variables" };
-	if (candidates.length === 1) return { root: candidates[0].dir };
-	const dir = dirOf$4(file);
-	const inside = candidates.filter((r) => r.dir !== "" && isWithin(dir, r.dir)).sort((a, b) => b.dir.length - a.dir.length);
-	if (inside[0]) return { root: inside[0].dir };
-	const words = new Set(tokens(file));
-	const scored = candidates.map((r) => ({
-		dir: r.dir,
-		score: tokens(r.dir).filter((t) => words.has(t)).length
-	})).sort((a, b) => b.score - a.score);
-	if (scored[0] && scored[0].score > 0 && scored[0].score !== scored[1]?.score) return { root: scored[0].dir };
-	if (candidates.find((r) => r.dir === "")) return { root: "" };
-	return { reason: `it fits several root modules (${candidates.map((r) => r.dir).join(", ")}) — name its root in var_files` };
-}
-/** Terraform's load order: terraform.tfvars, terraform.tfvars.json, then *.auto.tfvars by name. */
-function autoOrder(files) {
-	const first = files.filter((f) => posix.basename(f).startsWith("terraform.tfvars")).sort();
-	const rest = files.filter((f) => !posix.basename(f).startsWith("terraform.tfvars"));
-	return [...first, ...rest.sort((a, b) => compareText(posix.basename(a), posix.basename(b)))];
-}
-/** The tree's root modules, what each reaches, and the variable files each loads. */
-function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
-	const filesByDir = /* @__PURE__ */ new Map();
-	for (const suffix of CONFIG_SUFFIXES$1) for (const file of snap.walk(cwd, suffix).files) {
-		const dir = dirOf$4(file);
-		filesByDir.set(dir, [...filesByDir.get(dir) ?? [], file]);
-	}
-	const tfDirs = [...filesByDir.keys()].sort();
-	const facts = new Map(tfDirs.map((d) => [d, dirFacts(snap, cwd, filesByDir.get(d) ?? [])]));
-	const outsideFacts = /* @__PURE__ */ new Map();
-	const unresolved = /* @__PURE__ */ new Map();
-	const outsideDir = (dir, from) => {
-		let hit = outsideFacts.get(dir);
-		if (!hit) {
-			const files = snap.filesIn(join(cwd, dir), CONFIG_SUFFIXES$1).map((f) => posix.join(dir, f.split(/[\\/]/).pop()));
-			if (files.length === 0) {
-				if (!unresolved.has(dir)) unresolved.set(dir, from);
-				return;
-			}
-			hit = {
-				files,
-				facts: dirFacts(snap, cwd, files)
-			};
-			outsideFacts.set(dir, hit);
-		}
-		return hit;
-	};
-	const filesOf = (dir) => isOutsideScanDir(dir) ? outsideFacts.get(dir)?.files ?? [] : filesByDir.get(dir) ?? [];
-	const modulesOf = (dir) => {
-		const modules = isOutsideScanDir(dir) ? outsideFacts.get(dir)?.facts.modules ?? [] : facts.get(dir)?.modules ?? [];
-		const found = [];
-		for (const source of modules) {
-			const d = moduleDir(dir, source);
-			if (isOutsideScanDir(d) ? outsideDir(d, dir) : facts.has(d)) found.push(d);
-		}
-		return found;
-	};
-	const rootDirs = resolveRoots(cwd, snap).map((r) => r.relDir);
-	const closures = /* @__PURE__ */ new Map();
-	for (const root of rootDirs) {
-		const seen = /* @__PURE__ */ new Set([root]);
-		const queue = [root];
-		for (let dir = queue.shift(); dir !== void 0; dir = queue.shift()) for (const next of modulesOf(dir)) if (!seen.has(next)) {
-			seen.add(next);
-			queue.push(next);
-		}
-		closures.set(root, [...seen].sort());
-	}
-	const rootSet = new Set(rootDirs);
-	const moduleDirs = new Set([...closures.values()].flat().filter((d) => !rootSet.has(d)));
-	const varFiles = [...snap.walk(cwd, ".tfvars").files, ...snap.walk(cwd, ".tfvars.json").files].sort();
-	const auto = /* @__PURE__ */ new Map();
-	const passed = /* @__PURE__ */ new Map();
-	const unmatched = [];
-	const add = (m, root, file) => {
-		const list = m.get(root) ?? [];
-		if (!list.includes(file)) m.set(root, [...list, file]);
-	};
-	const named = /* @__PURE__ */ new Set();
-	for (const { root, file } of explicit) {
-		const r = joinRel("", root);
-		const f = joinRel("", file);
-		if (r === null || f === null || !rootSet.has(r)) {
-			unmatched.push({
-				file,
-				reason: `var_files names ${root || "."}, which is not a root module`
-			});
-			continue;
-		}
-		named.add(f);
-		add(passed, r, f);
-	}
-	const variablesOf = rootDirs.map((dir) => ({
-		dir,
-		variables: facts.get(dir)?.variables ?? /* @__PURE__ */ new Set()
-	}));
-	for (const file of varFiles) {
-		if (named.has(file)) continue;
-		const dir = dirOf$4(file);
-		if (rootSet.has(dir) && AUTO_TFVARS.test(posix.basename(file))) {
-			add(auto, dir, file);
-			continue;
-		}
-		if (moduleDirs.has(dir)) continue;
-		const match = matchRoot(file, varFileKeys(read(snap, cwd, file), file.endsWith(".json")), variablesOf);
-		if ("root" in match) add(passed, match.root, file);
-		else unmatched.push({
-			file,
-			reason: match.reason
-		});
-	}
-	return {
-		roots: rootDirs.map((dir) => {
-			const closure = closures.get(dir) ?? [dir];
-			return {
-				dir,
-				closure,
-				autoVarFiles: autoOrder(auto.get(dir) ?? []),
-				varFiles: passed.get(dir) ?? [],
-				source: closure.flatMap((d) => filesOf(d)).map((f) => read(snap, cwd, f)).join("\n")
-			};
-		}),
-		tfDirs,
-		unmatched,
-		unresolvedModules: [...unresolved].map(([dir, from]) => ({
-			dir,
-			from
-		})).sort((x, y) => compareText(x.dir, y.dir))
-	};
-}
-/** `root=file` lines (the `var_files` setting) as mappings; malformed lines are reported. */
-function parseVarFileMappings(raw) {
-	const mappings = [];
-	const invalid = [];
-	for (const entry of (raw ?? "").split(/[\n,]/)) {
-		const line = entry.trim();
-		if (!line) continue;
-		const eq = line.indexOf("=");
-		const root = line.slice(0, eq).trim();
-		const file = line.slice(eq + 1).trim();
-		if (eq === -1 || !file) invalid.push(line);
-		else mappings.push({
-			root: root === "." ? "" : root,
-			file
-		});
-	}
-	return {
-		mappings,
-		invalid
-	};
-}
-/** Settings files that can change any finding in the tree. */
-const SCANNER_SETTINGS = /^(?:\.checkov\.ya?ml|\.trivyignore(?:\.yaml)?|trivy\.ya?ml|\.tflint\.hcl|\.arkwarden(?:\.baseline)?\.(?:ya?ml|json)|\.terraformrc|terraform\.rc)$/;
-/**
-* The directories a pull request's scan must cover, from the layouts of both
-* sides and the files it changed (relative to the scan directory). A root is
-* reached when a changed file lies in a directory of its closure, is one of
-* its variable files, or is named in its configuration (a policy read with
-* `file()`, wherever it lives); every directory of a reached root's closure is kept.
-* A changed configuration file no root reaches keeps its own directory, as a
-* whole-tree scan would have scanned it. A changed file outside the scan directory
-* (`../../modules/sg/main.tf`) reaches the roots whose closure holds its directory.
-* Null — scan everything — when a scanner or ArkWarden settings file changed.
-*/
-function scopeFor(layouts, changed) {
-	const keep = /* @__PURE__ */ new Set();
-	const tfDirs = new Set(layouts.flatMap((l) => l.tfDirs));
-	for (const raw of changed) {
-		const file = raw.replace(/\\/g, "/");
-		const dir = dirOf$4(file);
-		const name = posix.basename(file);
-		const isConfig = CONFIG_SUFFIXES$1.some((s) => name.endsWith(s));
-		let reached = false;
-		for (const layout of layouts) for (const root of layout.roots) if (root.closure.includes(dir) || root.autoVarFiles.includes(file) || root.varFiles.includes(file) || !isConfig && root.source.includes(name)) {
-			for (const d of root.closure) keep.add(d);
-			reached = true;
-		}
-		if (reached) continue;
-		if (isConfig && tfDirs.has(dir)) keep.add(dir);
-		else if (!isOutsideScanDir(file) && SCANNER_SETTINGS.test(name)) return null;
-	}
-	return [...keep].sort();
-}
-/**
-* The directories to leave out of a scan that should cover only `keep`: every
-* configuration directory that is neither kept nor above a kept one, and only
-* the topmost of those, since skipping a directory skips what is beneath it.
-*/
-function skipDirsFor(tfDirs, keep) {
-	const kept = new Set(keep);
-	const skip = tfDirs.filter((d) => d !== "" && !kept.has(d) && !keep.some((k) => isWithin(k, d)));
-	return skip.filter((d) => !skip.some((o) => o !== d && isWithin(d, o))).sort();
 }
 // src/utils/config/inputParsers.ts
 /**
@@ -85222,14 +85235,14 @@ function changedTerraformFiles(cwd) {
 	const diff = run("git", [
 		"diff",
 		"--name-only",
+		"-z",
 		mergeBase.status === 0 && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : base,
 		"HEAD"
 	], cwd);
 	if (diff.status !== 0) return null;
 	const prefix = scanPrefix(cwd);
 	const files = [];
-	for (const raw of diff.stdout.split("\n")) {
-		const path = raw.trim();
+	for (const path of diff.stdout.split("\0")) {
 		if (!path) continue;
 		const f = relativeToScanDir(path, prefix);
 		if (isTerraformFile(f)) files.push(f);
@@ -87207,12 +87220,13 @@ function changedSince(cwd, mergeBase) {
 		"diff",
 		"--name-only",
 		"--no-renames",
+		"-z",
 		mergeBase,
 		"HEAD"
 	], cwd);
 	if (diff.status !== 0) return null;
 	const prefix = scanPrefix(cwd);
-	return diff.stdout.split("\n").map((f) => f.trim()).filter((f) => f !== "").map((f) => relativeToScanDir(f, prefix));
+	return diff.stdout.split("\0").filter((f) => f !== "").map((f) => relativeToScanDir(f, prefix));
 }
 /**
 * The local modules of `layout` outside the scanned directory that cannot be placed in this
@@ -87964,7 +87978,7 @@ async function runAction(deps) {
 	const guard = (deps.guard ?? guardActionStdio)(details ? "neutralise" : "withhold");
 	let run;
 	try {
-		const reason = untrustedReason$1(inputs.trustTree, env.GITHUB_EVENT_NAME, payload);
+		const reason = untrustedReason(inputs.trustTree, env.GITHUB_EVENT_NAME, payload);
 		if (reason) markTreeUntrusted(reason);
 		run = await runFindingsGate({
 			cwd,
