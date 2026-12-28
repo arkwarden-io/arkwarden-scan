@@ -34437,8 +34437,8 @@ function classifyBase(base) {
 }
 /**
 * Parse every `module "<name>" { … }` block in some HCL into its name, source,
-* pinned version, and subdir. Brace-matched so nested blocks (e.g. a
-* `providers = { … }` map inside the module block) don't confuse it. The version
+* pinned version, and subdir. Only the block's own attributes count, so a map inside it
+* (`providers = { … }`, or an input with a `version` of its own) doesn't confuse it. The version
 * comes from the `version` attribute (registry modules) OR the source's `?ref=`
 * (git modules), so a git-pinned module isn't reported as unpinned. `declaredIn`
 * is filled by the caller; here it's "".
@@ -34450,24 +34450,16 @@ function parseModuleBlocks(text) {
 	let m;
 	while ((m = re.exec(hcl)) !== null) {
 		const name = unquoteLabel(m[1]);
-		const braceStart = re.lastIndex - 1;
-		let depth = 0;
-		let end = -1;
-		for (let i = braceStart; i < hcl.length; i++) if (hcl[i] === "{") depth++;
-		else if (hcl[i] === "}") {
-			depth--;
-			if (depth === 0) {
-				end = i;
-				break;
-			}
-		}
-		if (end === -1) break;
-		const body = hcl.slice(braceStart + 1, end);
-		const source = body.match(/(?:^|\n)\s*source\s*=\s*"([^"]+)"/)?.[1] ?? "";
-		const versionAttr = body.match(/(?:^|\n)\s*version\s*=\s*"([^"]+)"/)?.[1] ?? null;
-		re.lastIndex = end + 1;
+		const block = matchBraceBody(hcl, re.lastIndex - 1);
+		if (!block) break;
+		const own = topLevelEntries(block.text).filter((e) => e.kind === "attr");
+		const written = (attribute) => own.find((e) => e.name === attribute)?.value ?? "";
+		const literal = (attribute) => /^"([^"]+)"/.exec(written(attribute))?.[1];
+		const source = literal("source") ?? "";
+		const versionAttr = literal("version") ?? null;
+		re.lastIndex = block.end + 1;
 		if (!source) {
-			const dynamic = body.match(/(?:^|\n)\s*source\s*=\s*([^\s"][^\n]*)/)?.[1]?.trim();
+			const dynamic = /^[^\s"][^\n]*/.exec(written("source"))?.[0].trim();
 			if (dynamic) out.push({
 				name,
 				source: dynamic,

@@ -533,6 +533,34 @@ describe("parseOrgSources", () => {
   });
 });
 
+describe("parseModuleBlocks (the call's own source and version)", () => {
+  const read = (body: string) =>
+    parseModuleBlocks(`module "x" {\n${body}\n}\nmodule "after" {\n  source = "./after"\n}\n`);
+
+  it("does not take them from an input's value", () => {
+    const input = '  website = {\n    source = "acme/other/aws"\n    version = "1.0.0"\n  }\n';
+    const list = '  rules = [{\n    version = "3.0.0"\n  }]\n';
+    expect(read(`${input}${list}  source = "acme/real/aws"\n  version = "2.0.0"`)).toMatchObject([
+      { name: "x", source: "acme/real/aws", version: "2.0.0", kind: "registry" },
+      { name: "after", source: "./after" },
+    ]);
+    expect(read(`${input}  source = "acme/real/aws"`)[0]).toMatchObject({ version: null });
+    expect(read(input).map((m) => m.name)).toEqual(["after"]);
+    expect(read(`${input}  source = var.source`)[0]).toMatchObject({
+      source: "var.source",
+      kind: "dynamic",
+      version: null,
+    });
+  });
+
+  it("is not misled by a brace inside a string", () => {
+    expect(read('  a = "}"\n  source = "./real"\n  b = "{"')).toMatchObject([
+      { name: "x", source: "./real" },
+      { name: "after", source: "./after" },
+    ]);
+  });
+});
+
 describe("parseModuleBlocks (malformed HCL)", () => {
   it("stops at an unterminated module block", () => {
     expect(parseModuleBlocks('module "x" {\n  source = "./m"\n')).toEqual([]);
