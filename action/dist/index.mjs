@@ -47,7 +47,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/errors.js
+// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/errors.js
 /**
 * The one definition of "turn an unknown thrown value into a string".
 *
@@ -182,7 +182,7 @@ function flavorToolSelection(flavor, options) {
 	if (extra) tokens.push(extra);
 	return tokens.length > 0 ? tokens.join(",") : void 0;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/allowList.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/allowList.js
 /**
 * The syntax of a network allow-list: what an entry may be, how a written list is read, and the
 * policy a sandboxed command's network follows. Pure, with no imports, so a host's
@@ -284,7 +284,7 @@ function isShellNetworkHost(entry) {
 function assertShellNetworkHosts(hosts) {
 	for (const entry of hosts) if (typeof entry !== "string" || !isShellNetworkHost(entry)) throw new Error(`the shell network allow-list entry ${JSON.stringify(entry)} is not valid (a lower-case host name, or "*." and one; never a bare "*", an IP address or a wildcard over a public suffix such as "*.co.uk"); refusing to start with it`);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/egressProxy.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/egressProxy.js
 /**
 * The one way out of a sandboxed shell's network namespace.
 *
@@ -639,7 +639,7 @@ function defaultOpen(address, family) {
 		family
 	});
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/host.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/host.js
 let installed$1;
 /** The installed host's `credentialEnv`, as it was when the host was set. */
 let installedCredentials;
@@ -681,7 +681,7 @@ function hostCredentialEnv() {
 	getSandboxHost();
 	return installedCredentials;
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/logger.js
+// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/logger.js
 /**
 * The injectable logger seam.
 *
@@ -765,7 +765,7 @@ const log$1 = {
 	success: (...args) => current.success(...defused(args)),
 	debug: (...args) => current.debug(...defused(args))
 };
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/network.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/network.js
 /**
 * The network of a sandboxed shell.
 *
@@ -1192,7 +1192,7 @@ function defaultShellNetworkPolicy() {
 		extra: []
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/env.js
+// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/env.js
 /**
 * A directory path held in `envVar`, or undefined when unset. Unlike
 * {@link readEnv} this does NOT trim: a path may legitimately end in a space on
@@ -1360,7 +1360,7 @@ function readInputs(env) {
 		apiToken: input(env, "api-token")
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
 /** The directories the sandbox's launcher programs are looked up in, in order. */
 const TRUSTED_DIRS = [
 	"/usr/sbin",
@@ -1482,7 +1482,7 @@ function findBinaryOutsideRoots(name, pathValue, roots, probe) {
 		} catch {}
 	}
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/seal.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/seal.js
 /** wrap `s` as a single-quoted shell token (`'` → `'\''`). */
 function shSingleQuote(s) {
 	return `'${s.replace(/'/g, "'\\''")}'`;
@@ -9724,7 +9724,7 @@ const ipv4Segment = "(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])";
 const ipv4Address = `(${ipv4Segment}[.]){3}${ipv4Segment}`;
 const ipv4Matcher = new RegExp(`^${ipv4Address}$`);
 const ipv6Segment = "(?:[0-9a-fA-F]{1,4})";
-const ipv6Matcher = new RegExp(`^((?:${ipv6Segment}:){7}(?:${ipv6Segment}|:)|(?:${ipv6Segment}:){6}(?:${ipv4Address}|:${ipv6Segment}|:)|(?:${ipv6Segment}:){5}(?::${ipv4Address}|(:${ipv6Segment}){1,2}|:)|(?:${ipv6Segment}:){4}(?:(:${ipv6Segment}){0,1}:${ipv4Address}|(:${ipv6Segment}){1,3}|:)|(?:${ipv6Segment}:){3}(?:(:${ipv6Segment}){0,2}:${ipv4Address}|(:${ipv6Segment}){1,4}|:)|(?:${ipv6Segment}:){2}(?:(:${ipv6Segment}){0,3}:${ipv4Address}|(:${ipv6Segment}){1,5}|:)|(?:${ipv6Segment}:){1}(?:(:${ipv6Segment}){0,4}:${ipv4Address}|(:${ipv6Segment}){1,6}|:)|(?::((?::${ipv6Segment}){0,5}:${ipv4Address}|(?::${ipv6Segment}){1,7}|:)))(%[0-9a-zA-Z.]{1,})?\$`);
+const ipv6Matcher = new RegExp(`^((?:${ipv6Segment}:){7}(?:${ipv6Segment}|:)|(?:${ipv6Segment}:){6}(?:${ipv4Address}|:${ipv6Segment}|:)|(?:${ipv6Segment}:){5}(?::${ipv4Address}|(:${ipv6Segment}){1,2}|:)|(?:${ipv6Segment}:){4}(?:(:${ipv6Segment}){0,1}:${ipv4Address}|(:${ipv6Segment}){1,3}|:)|(?:${ipv6Segment}:){3}(?:(:${ipv6Segment}){0,2}:${ipv4Address}|(:${ipv6Segment}){1,4}|:)|(?:${ipv6Segment}:){2}(?:(:${ipv6Segment}){0,3}:${ipv4Address}|(:${ipv6Segment}){1,5}|:)|(?:${ipv6Segment}:){1}(?:(:${ipv6Segment}){0,4}:${ipv4Address}|(:${ipv6Segment}){1,6}|:)|(?::((?::${ipv6Segment}){0,5}:${ipv4Address}|(?::${ipv6Segment}){1,7}|:)))(%[0-9a-zA-Z.]{1,})?$`);
 const ip = Scope.module({
 	root: [
 		"v4 | v6",
@@ -10301,7 +10301,7 @@ function ruleDocUrl(concern) {
 	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
 	return null;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/pathMatch.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/pathMatch.js
 /**
 * The path handling that sits around the glob compiler, written once.
 *
@@ -11115,7 +11115,6 @@ var require_tunnel$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
 	__require("https");
 	var events = __require("events");
 	__require("assert");
-	var util = __require("util");
 	function TunnelingAgent(options) {
 		var self = this;
 		self.options = options || {};
@@ -11137,7 +11136,7 @@ var require_tunnel$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
 			self.removeSocket(socket);
 		});
 	}
-	util.inherits(TunnelingAgent, events.EventEmitter);
+	__require("util").inherits(TunnelingAgent, events.EventEmitter);
 	TunnelingAgent.prototype.addRequest = function addRequest(req, host, port, localAddress) {
 		var self = this;
 		var options = mergeOptions({ request: req }, self.options, toOptions(host, port, localAddress));
@@ -23279,12 +23278,6 @@ var require_util$4 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { types } = __require("node:util");
 	const { StringDecoder } = __require("string_decoder");
 	const { btoa } = __require("node:buffer");
-	/** @type {PropertyDescriptor} */
-	const staticPropertyDescriptors = {
-		enumerable: true,
-		writable: false,
-		configurable: false
-	};
 	/**
 	* @see https://w3c.github.io/FileAPI/#readOperation
 	* @param {import('./filereader').FileReader} fr
@@ -23440,7 +23433,11 @@ var require_util$4 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		}, new Uint8Array(size));
 	}
 	module.exports = {
-		staticPropertyDescriptors,
+		staticPropertyDescriptors: {
+			enumerable: true,
+			writable: false,
+			configurable: false
+		},
 		readOperation,
 		fireAProgressEvent
 	};
@@ -29192,7 +29189,6 @@ var require_color_convert = /* @__PURE__ */ __commonJSMin(((exports, module) => 
 	const conversions = require_conversions();
 	const route = require_route();
 	const convert = {};
-	const models = Object.keys(conversions);
 	function wrapRaw(fn) {
 		const wrappedFn = function(...args) {
 			const arg0 = args[0];
@@ -29215,7 +29211,7 @@ var require_color_convert = /* @__PURE__ */ __commonJSMin(((exports, module) => 
 		if ("conversion" in fn) wrappedFn.conversion = fn.conversion;
 		return wrappedFn;
 	}
-	models.forEach((fromModel) => {
+	Object.keys(conversions).forEach((fromModel) => {
 		convert[fromModel] = {};
 		Object.defineProperty(convert[fromModel], "channels", { value: conversions[fromModel].channels });
 		Object.defineProperty(convert[fromModel], "labels", { value: conversions[fromModel].labels });
@@ -29471,7 +29467,7 @@ var require_string_width = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = stringWidth;
 	module.exports.default = stringWidth;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/getBorderCharacters.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/getBorderCharacters.js
 var require_getBorderCharacters = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.getBorderCharacters = void 0;
@@ -29568,7 +29564,7 @@ var require_getBorderCharacters = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.getBorderCharacters = getBorderCharacters;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/utils.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/utils.js
 var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => {
 	var __importDefault = this$3 && this$3.__importDefault || function(mod) {
 		return mod && mod.__esModule ? mod : { "default": mod };
@@ -29581,10 +29577,17 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => 
 	const getBorderCharacters_1 = require_getBorderCharacters();
 	/**
 	* A user-perceived character: a code point together with the combining marks, variation selectors,
-	* emoji modifiers and tag characters attached to it, including zero-width joiner emoji sequences;
-	* or a pair of regional indicators, which is rendered as a flag.
+	* zero-width non-joiners, emoji modifiers, tag characters and Hangul vowel and final consonant jamo
+	* attached to it, including zero-width joiner emoji sequences; or a pair of regional indicators, which
+	* is rendered as a flag. A decomposed (NFD) Hangul syllable, as macOS writes it in file names, is an
+	* initial consonant followed by those jamo.
 	*/
-	const graphemeRegex = /\p{Regional_Indicator}{2}|[\s\S][\p{M}\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D[\s\S][\p{M}\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*)*/gu;
+	const graphemeRegex = /\p{Regional_Indicator}{2}|[\s\S][\p{M}\p{Emoji_Modifier}\u200C\u{E0020}-\u{E007F}\u1160-\u11FF\u{D7B0}-\u{D7FF}]*(?:\u200D[\s\S][\p{M}\p{Emoji_Modifier}\u200C\u{E0020}-\u{E007F}\u1160-\u11FF\u{D7B0}-\u{D7FF}]*)*/gu;
+	/**
+	* Hangul vowel and final consonant jamo. string-width counts each of them as a column, although they
+	* join the initial consonant before them into one full-width syllable.
+	*/
+	const hangulVowelOrFinalRegex = /[\u1160-\u11FF\u{D7B0}-\u{D7FF}]/u;
 	/**
 	* Printable ASCII, printable Latin-1, the IPA and spacing modifier letters, and the dashes, quotes and
 	* ellipsis of General Punctuation. None of these is an escape code, a combining mark, an emoji or a
@@ -29630,6 +29633,21 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => 
 	const stripEscapes = (input) => {
 		return escapeRegex.test(input) ? (0, strip_ansi_1.default)(input) : input;
 	};
+	/**
+	* Zero-width format characters: zero-width space and non-joiner, the directional marks and isolates, the
+	* Arabic letter mark, the word joiner and the byte order mark. They occupy no terminal column, but
+	* string-width 4 counts each of them as one, which misaligns Persian and Arabic text. The zero-width
+	* joiner is left alone because string-width measures joined emoji sequences as a whole.
+	*/
+	const zeroWidthFormatRegex = /[\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
+	/**
+	* Like string-width, but measures zero-width format characters as zero columns and decomposed (NFD)
+	* Hangul syllables as the full-width syllables they are rendered as.
+	*/
+	const measureColumns = (input) => {
+		const visible = input.replace(zeroWidthFormatRegex, "");
+		return (0, string_width_1.default)(hangulVowelOrFinalRegex.test(visible) ? visible.normalize("NFC") : visible);
+	};
 	const graphemeCache = /* @__PURE__ */ new Map();
 	/**
 	* Measures a grapheme in terminal columns and in slice-ansi positions. Measurements are cached, and the
@@ -29642,7 +29660,7 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => 
 			grapheme = {
 				positions: countSlicePositions(value),
 				value,
-				width: (0, string_width_1.default)(value)
+				width: measureColumns(value)
 			};
 			graphemeCache.set(value, grapheme);
 		}
@@ -29715,7 +29733,7 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => 
 	*/
 	const stringWidth = (input) => {
 		if (testSingleColumn(input)) return input.length;
-		return (0, string_width_1.default)(removeHyperlinks(input));
+		return measureColumns(removeHyperlinks(input));
 	};
 	exports.stringWidth = stringWidth;
 	/**
@@ -29943,7 +29961,7 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module, this$3) => 
 	};
 	exports.isCellInRange = isCellInRange;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/alignString.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/alignString.js
 var require_alignString = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.alignString = void 0;
@@ -29984,7 +30002,7 @@ var require_alignString = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.alignString = alignString;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/alignTableData.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/alignTableData.js
 var require_alignTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.alignTableData = void 0;
@@ -30004,7 +30022,7 @@ var require_alignTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.alignTableData = alignTableData;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/wrapString.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/wrapString.js
 var require_wrapString = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.wrapString = void 0;
@@ -30035,7 +30053,7 @@ var require_wrapString = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.wrapString = wrapString;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/wrapWord.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/wrapWord.js
 var require_wrapWord = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.wrapWord = void 0;
@@ -30131,7 +30149,7 @@ var require_wrapWord = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.wrapWord = wrapWord;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/wrapCell.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/wrapCell.js
 var require_wrapCell = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.wrapCell = void 0;
@@ -30158,7 +30176,7 @@ var require_wrapCell = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.wrapCell = wrapCell;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/calculateRowHeights.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/calculateRowHeights.js
 var require_calculateRowHeights = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.calculateRowHeights = void 0;
@@ -30205,7 +30223,7 @@ var require_calculateRowHeights = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.calculateRowHeights = calculateRowHeights;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/drawContent.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/drawContent.js
 var require_drawContent = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.drawContent = void 0;
@@ -30243,7 +30261,7 @@ var require_drawContent = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.drawContent = drawContent;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/drawBorder.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/drawBorder.js
 var require_drawBorder = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.createTableBorderGetter = exports.drawBorderBottom = exports.drawBorderJoin = exports.drawBorderTop = exports.drawBorder = exports.createSeparatorGetter = exports.drawBorderSegments = void 0;
@@ -30408,7 +30426,7 @@ var require_drawBorder = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.createTableBorderGetter = createTableBorderGetter;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/drawRow.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/drawRow.js
 var require_drawRow = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.drawRow = void 0;
@@ -30430,8 +30448,10 @@ var require_drawRow = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.drawRow = drawRow;
 }));
-// node_modules/.pnpm/fast-deep-equal@3.1.3/node_modules/fast-deep-equal/index.js
+// node_modules/.pnpm/fast-deep-equal@3.1.5/node_modules/fast-deep-equal/index.js
 var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var objectPrototype = Object.prototype;
+	var hasOwnProperty = objectPrototype.hasOwnProperty;
 	module.exports = function equal(a, b) {
 		if (a === b) return true;
 		if (a && b && typeof a == "object" && typeof b == "object") {
@@ -30444,12 +30464,12 @@ var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) =
 				return true;
 			}
 			if (a.constructor === RegExp) return a.source === b.source && a.flags === b.flags;
-			if (a.valueOf !== Object.prototype.valueOf) return a.valueOf() === b.valueOf();
-			if (a.toString !== Object.prototype.toString) return a.toString() === b.toString();
+			if (a.valueOf !== objectPrototype.valueOf && typeof a.valueOf == "function" && typeof b.valueOf == "function") return a.valueOf() === b.valueOf();
+			if (a.toString !== objectPrototype.toString && typeof a.toString == "function" && typeof b.toString == "function") return a.toString() === b.toString();
 			keys = Object.keys(a);
 			length = keys.length;
 			if (length !== Object.keys(b).length) return false;
-			for (i = length; i-- !== 0;) if (!Object.prototype.hasOwnProperty.call(b, keys[i])) return false;
+			for (i = length; i-- !== 0;) if (!hasOwnProperty.call(b, keys[i])) return false;
 			for (i = length; i-- !== 0;) {
 				var key = keys[i];
 				if (!equal(a[key], b[key])) return false;
@@ -30459,14 +30479,14 @@ var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) =
 		return a !== a && b !== b;
 	};
 }));
-// node_modules/.pnpm/ajv@8.20.0/node_modules/ajv/dist/runtime/equal.js
+// node_modules/.pnpm/ajv@8.21.0/node_modules/ajv/dist/runtime/equal.js
 var require_equal = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	const equal = require_fast_deep_equal();
 	equal.code = "require(\"ajv/dist/runtime/equal\").default";
 	exports.default = equal;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/generated/validators.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/generated/validators.js
 var require_validators = /* @__PURE__ */ __commonJSMin(((exports) => {
 	exports["config.json"] = validate43;
 	const schema13 = {
@@ -32492,7 +32512,7 @@ var require_validators = /* @__PURE__ */ __commonJSMin(((exports) => {
 		return errors === 0;
 	}
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/validateConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/validateConfig.js
 var require_validateConfig = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) => {
 	var __importDefault = this$2 && this$2.__importDefault || function(mod) {
 		return mod && mod.__esModule ? mod : { "default": mod };
@@ -32517,7 +32537,7 @@ var require_validateConfig = /* @__PURE__ */ __commonJSMin(((exports, module, th
 	};
 	exports.validateConfig = validateConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/makeStreamConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/makeStreamConfig.js
 var require_makeStreamConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.makeStreamConfig = void 0;
@@ -32559,7 +32579,7 @@ var require_makeStreamConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.makeStreamConfig = makeStreamConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/mapDataUsingRowHeights.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/mapDataUsingRowHeights.js
 var require_mapDataUsingRowHeights = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.mapDataUsingRowHeights = exports.padCellVertically = void 0;
@@ -32613,7 +32633,7 @@ var require_mapDataUsingRowHeights = /* @__PURE__ */ __commonJSMin(((exports) =>
 	};
 	exports.mapDataUsingRowHeights = mapDataUsingRowHeights;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/padTableData.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/padTableData.js
 var require_padTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.padTableData = exports.padString = void 0;
@@ -32636,7 +32656,7 @@ var require_padTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.padTableData = padTableData;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/stringifyTableData.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/stringifyTableData.js
 var require_stringifyTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.stringifyTableData = void 0;
@@ -32650,7 +32670,7 @@ var require_stringifyTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.stringifyTableData = stringifyTableData;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/truncateTableData.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/truncateTableData.js
 var require_truncateTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.truncateTableData = exports.truncateString = void 0;
@@ -32682,7 +32702,7 @@ var require_truncateTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.truncateTableData = truncateTableData;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/createStream.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/createStream.js
 var require_createStream = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.createStream = void 0;
@@ -32755,7 +32775,7 @@ var require_createStream = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.createStream = createStream;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/calculateOutputColumnWidths.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/calculateOutputColumnWidths.js
 var require_calculateOutputColumnWidths = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.calculateOutputColumnWidths = void 0;
@@ -32766,7 +32786,7 @@ var require_calculateOutputColumnWidths = /* @__PURE__ */ __commonJSMin(((export
 	};
 	exports.calculateOutputColumnWidths = calculateOutputColumnWidths;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/drawTable.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/drawTable.js
 var require_drawTable = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.drawTable = void 0;
@@ -32801,7 +32821,7 @@ var require_drawTable = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.drawTable = drawTable;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/injectHeaderConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/injectHeaderConfig.js
 var require_injectHeaderConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.injectHeaderConfig = void 0;
@@ -32834,7 +32854,7 @@ var require_injectHeaderConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.injectHeaderConfig = injectHeaderConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/calculateMaximumColumnWidths.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/calculateMaximumColumnWidths.js
 var require_calculateMaximumColumnWidths = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.calculateMaximumColumnWidths = exports.calculateMaximumCellWidth = void 0;
@@ -32865,7 +32885,7 @@ var require_calculateMaximumColumnWidths = /* @__PURE__ */ __commonJSMin(((expor
 	};
 	exports.calculateMaximumColumnWidths = calculateMaximumColumnWidths;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/alignSpanningCell.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/alignSpanningCell.js
 var require_alignSpanningCell = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.alignVerticalRangeContent = exports.wrapRangeContent = void 0;
@@ -32905,7 +32925,7 @@ var require_alignSpanningCell = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.alignVerticalRangeContent = alignVerticalRangeContent;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/calculateSpanningCellWidth.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/calculateSpanningCellWidth.js
 var require_calculateSpanningCellWidth = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.calculateSpanningCellWidth = void 0;
@@ -32927,7 +32947,7 @@ var require_calculateSpanningCellWidth = /* @__PURE__ */ __commonJSMin(((exports
 	};
 	exports.calculateSpanningCellWidth = calculateSpanningCellWidth;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/makeRangeConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/makeRangeConfig.js
 var require_makeRangeConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.makeRangeConfig = void 0;
@@ -32945,7 +32965,7 @@ var require_makeRangeConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.makeRangeConfig = makeRangeConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/spanningCellManager.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/spanningCellManager.js
 var require_spanningCellManager = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.createSpanningCellManager = void 0;
@@ -33050,7 +33070,7 @@ var require_spanningCellManager = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.createSpanningCellManager = createSpanningCellManager;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/validateSpanningCellConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/validateSpanningCellConfig.js
 var require_validateSpanningCellConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.validateSpanningCellConfig = void 0;
@@ -33084,7 +33104,7 @@ var require_validateSpanningCellConfig = /* @__PURE__ */ __commonJSMin(((exports
 	};
 	exports.validateSpanningCellConfig = validateSpanningCellConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/makeTableConfig.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/makeTableConfig.js
 var require_makeTableConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.makeTableConfig = void 0;
@@ -33147,7 +33167,7 @@ var require_makeTableConfig = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.makeTableConfig = makeTableConfig;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/validateTableData.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/validateTableData.js
 var require_validateTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.validateTableData = void 0;
@@ -33165,7 +33185,7 @@ var require_validateTableData = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.validateTableData = validateTableData;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/table.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/table.js
 var require_table = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	exports.table = void 0;
@@ -33199,11 +33219,11 @@ var require_table = /* @__PURE__ */ __commonJSMin(((exports) => {
 	};
 	exports.table = table;
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/types/api.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/types/api.js
 var require_api = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 }));
-// node_modules/.pnpm/table@6.10.2/node_modules/table/dist/src/index.js
+// node_modules/.pnpm/table@6.10.4/node_modules/table/dist/src/index.js
 var require_src = /* @__PURE__ */ __commonJSMin(((exports, module, this$1) => {
 	var __createBinding = this$1 && this$1.__createBinding || (Object.create ? (function(o, m, k, k2) {
 		if (k2 === void 0) k2 = k;
@@ -33364,7 +33384,7 @@ function isCiRun$1() {
 // src/utils/globals.ts
 const isGitHubActions = !!runnerEnv.GITHUB_ACTIONS;
 existsSync("/.dockerenv");
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/secrets.js
+// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/secrets.js
 /**
 * Secret detection and env filtering utilities
 *
@@ -33696,7 +33716,7 @@ function resolveEnv(mode) {
 		...mode
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.4/node_modules/@arkwarden/core/dist/redact.js
+// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/redact.js
 /**
 * Sink-independent secret redaction for log output.
 *
@@ -34988,7 +35008,7 @@ function classifyRootDirs(byDir) {
 		via: "no-root-found"
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/exitHandler.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/exitHandler.js
 /** How long the exit handlers get to finish before the process exits anyway. */
 const HANDLER_DEADLINE_MS = 1e4;
 const handlers = /* @__PURE__ */ new Set();
@@ -35023,7 +35043,7 @@ function installSignalHandlers() {
 function exitWithSignal(signal) {
 	process.exit(128 + os$1.constants.signals[signal]);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/subprocess.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/subprocess.js
 const activeChildren = /* @__PURE__ */ new Map();
 function trackChild(options) {
 	installSignalHandler();
@@ -35113,7 +35133,7 @@ async function terminateTrackedChildren(graceMs) {
 	while (sweep() && Date.now() < deadline) await new Promise((done) => setTimeout(done, SIGNAL_POLL_MS));
 	if (sweep()) signalAll("SIGKILL");
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shell.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/shell.js
 /** big-PR `git diff` output can far exceed node's 1 MiB default. */
 const DEFAULT_MAX_BUFFER = 67108864;
 /**
@@ -35180,7 +35200,7 @@ Object.freeze([
 	`core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
 	...GIT_PROGRAM_PINS
 ]);
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/gitExec.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/gitExec.js
 /** `GIT_CONFIG_ISOLATION_ENV`'s value for `name`: one list of what isolates git, not two. */
 function isolation(name) {
 	const value = GIT_CONFIG_ISOLATION_ENV[name];
@@ -35241,7 +35261,7 @@ function isolatedGitEnv(options = {}) {
 		...options.env
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/home.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/home.js
 /**
 * The home directory a sandboxed shell runs with.
 *
@@ -37042,7 +37062,7 @@ var require_subset = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 function packageManagerBinDir(tmpdir) {
 	return join(tmpdir, "pm-bin");
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
 /**
 * Credential files a workflow step left in the workspace or the runner's temp dir, hidden from
 * the sandboxed shell the same way `homeSealCommands` hides the ones under the runner's home.
@@ -37316,7 +37336,7 @@ function credentialCover(hostPointers, hostFiles = []) {
 		credentialHideCommands: (env, workspaces, mount, probe = {}) => hideCommands(pointers, files, env, workspaces, mount, probe)
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/runner.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/runner.js
 /**
 * The namespace runner: how a sandboxed command is started.
 *
@@ -38253,7 +38273,7 @@ function runSandboxedOfflineSync(params) {
 		...result.error ? { error: result.error.message } : {}
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/shellEnv.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/shellEnv.js
 /**
 * The environment of the sandboxed shell and of the lifecycle hooks that run in it.
 *
@@ -43053,14 +43073,6 @@ var require_tags = /* @__PURE__ */ __commonJSMin(((exports) => {
 		set: set.set,
 		timestamp: timestamp.timestamp
 	};
-	const coreKnownTags = {
-		"tag:yaml.org,2002:binary": binary.binary,
-		"tag:yaml.org,2002:merge": merge.merge,
-		"tag:yaml.org,2002:omap": omap.omap,
-		"tag:yaml.org,2002:pairs": pairs.pairs,
-		"tag:yaml.org,2002:set": set.set,
-		"tag:yaml.org,2002:timestamp": timestamp.timestamp
-	};
 	function getTags(customTags, schemaName, addMergeTag) {
 		const schemaTags = schemas.get(schemaName);
 		if (schemaTags && !customTags) return addMergeTag && !schemaTags.includes(merge.merge) ? schemaTags.concat(merge.merge) : schemaTags.slice();
@@ -43086,7 +43098,14 @@ var require_tags = /* @__PURE__ */ __commonJSMin(((exports) => {
 			return tags;
 		}, []);
 	}
-	exports.coreKnownTags = coreKnownTags;
+	exports.coreKnownTags = {
+		"tag:yaml.org,2002:binary": binary.binary,
+		"tag:yaml.org,2002:merge": merge.merge,
+		"tag:yaml.org,2002:omap": omap.omap,
+		"tag:yaml.org,2002:pairs": pairs.pairs,
+		"tag:yaml.org,2002:set": set.set,
+		"tag:yaml.org,2002:timestamp": timestamp.timestamp
+	};
 	exports.getTags = getTags;
 }));
 // node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/schema/Schema.js
@@ -43190,7 +43209,11 @@ var require_Document = /* @__PURE__ */ __commonJSMin(((exports) => {
 	var applyReviver = require_applyReviver();
 	var createNode = require_createNode();
 	var directives = require_directives();
-	var Document = class Document {
+	function assertCollection(contents) {
+		if (identity.isCollection(contents)) return true;
+		throw new Error("Expected a YAML collection as document contents");
+	}
+	exports.Document = class Document {
 		constructor(value, replacer, options) {
 			/** A comment before this Document */
 			this.commentBefore = null;
@@ -43451,11 +43474,6 @@ var require_Document = /* @__PURE__ */ __commonJSMin(((exports) => {
 			return stringifyDocument.stringifyDocument(this, options);
 		}
 	};
-	function assertCollection(contents) {
-		if (identity.isCollection(contents)) return true;
-		throw new Error("Expected a YAML collection as document contents");
-	}
-	exports.Document = Document;
 }));
 // node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/errors.js
 var require_errors = /* @__PURE__ */ __commonJSMin(((exports) => {
@@ -48456,7 +48474,6 @@ const TOOL_LICENSES = {
 		class: "copyleft"
 	}
 };
-const ALL_TOOL_IDS = Object.keys(TOOL_LICENSES);
 /** a permissively-licensed tool can be enabled by default; anything else needs
 * an explicit, licence-named opt-in. */
 function isPermissive(c) {
@@ -48471,7 +48488,7 @@ function isLicenseGated(id) {
 	const t = TOOL_LICENSES[id];
 	return !t.required && !isPermissive(t.class);
 }
-ALL_TOOL_IDS.filter(isLicenseGated);
+Object.keys(TOOL_LICENSES).filter(isLicenseGated);
 // src/utils/config/toolSelection.ts
 /**
 * Unified tool-selection config + the
@@ -48793,7 +48810,7 @@ function resolveGateSettings(cwd, explicit, env) {
 		config
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.6/node_modules/@arkwarden/sandbox/dist/glob.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/glob.js
 /**
 * Glob → anchored RegExp, for path allow/deny lists.
 *
@@ -83800,7 +83817,7 @@ function egressIsolationOf(tool) {
 function noteScannerExposed(tool) {
 	exposed.add(tool);
 }
-// node_modules/.pnpm/@arkwarden+attest@0.3.4/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
+// node_modules/.pnpm/@arkwarden+attest@0.3.5/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
 /**
 * Compromised-toolchain gate.
 *
