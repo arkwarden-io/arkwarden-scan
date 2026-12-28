@@ -10389,17 +10389,10 @@ constants.O_NONBLOCK;
 */
 function skipNonCode(s, i) {
 	const ch = s[i];
-	if (ch === "\"") {
-		let j = i + 1;
-		while (j < s.length && s[j] !== "\"") {
-			if (s[j] === "\\") j++;
-			j++;
-		}
-		return {
-			end: j,
-			endsLine: false
-		};
-	}
+	if (ch === "\"") return {
+		end: closingQuote(s, i),
+		endsLine: false
+	};
 	if (ch === "<" && s[i + 1] === "<") {
 		const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
 		if (m) {
@@ -10563,23 +10556,52 @@ function precedingChar(hcl, index) {
 	return "";
 }
 /**
+* The index of the quote that closes the string opening at `open`, or the length of the text
+* when none does. A quote inside `${ … }` or `%{ … }` opens a string of its own
+* (`"${replace(var.n, "(", "")}"` is ONE string), so those are followed, however deep, until
+* their brace closes. `$${` and `%%{` are escapes and open nothing.
+*/
+function closingQuote(s, open) {
+	const templates = [];
+	let inString = true;
+	for (let i = open + 1; i < s.length; i++) {
+		const ch = s[i];
+		if (inString) {
+			if (ch === "\\") i++;
+			else if (ch === "\"") {
+				if (templates.length === 0) return i;
+				inString = false;
+			} else if (ch === "$" || ch === "%") {
+				if (s[i + 1] === ch && s[i + 2] === "{") i += 2;
+				else if (s[i + 1] === "{") {
+					templates.push(0);
+					inString = false;
+					i++;
+				}
+			}
+			continue;
+		}
+		const skipped = commentOrHeredocEnd(s, i);
+		if (skipped !== null) i = skipped;
+		else if (ch === "\"") inString = true;
+		else if (ch === "{") templates.push((templates.pop() ?? 0) + 1);
+		else if (ch === "}") {
+			const braces = templates.pop() ?? 0;
+			if (braces > 0) templates.push(braces - 1);
+			else inString = true;
+		}
+	}
+	return s.length;
+}
+/**
 * The index of the closing quote of the string literal opening at `openQuote`,
-* escape-aware. Interpolations are NOT descended into — a caller that cares
-* rejects an interpolated literal wholesale, so there is nothing to gain from
-* parsing its inside. Falls back to the last index when the string never closes
+* escape-aware, with the strings inside an interpolation counted as part of it (see
+* [[closingQuote]]). Falls back to the last index when the string never closes
 * (a truncated file), which keeps the caller's scan advancing rather than
 * looping.
 */
 function stringEnd(hcl, openQuote) {
-	for (let i = openQuote + 1; i < hcl.length; i++) {
-		const ch = hcl[i];
-		if (ch === "\\") {
-			i++;
-			continue;
-		}
-		if (ch === "\"") return i;
-	}
-	return hcl.length - 1;
+	return Math.min(closingQuote(hcl, openQuote), hcl.length - 1);
 }
 /**
 * Every TOP-LEVEL block in `hcl` whose keyword is in `keywords`.

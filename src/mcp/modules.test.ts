@@ -561,6 +561,29 @@ describe("parseModuleBlocks (the call's own source and version)", () => {
   });
 });
 
+describe("parseModuleBlocks (a string with strings inside it)", () => {
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: Terraform templates, not JavaScript ones
+  it.each([
+    'name = "${replace(var.n, "(", "")}"',
+    'name = "${replace(var.n, "{", "")}"',
+    'name = "${replace(var.n, "}", "")}"',
+    'name = "${replace(var.n, "\\"", "")}"',
+    'name = "${lookup({ a = "}" }, "a")}${"${"("}"}"',
+    'name = "%{ if var.a == "(" }x%{ endif }"',
+    'name = "${ /* " } */ var.n }"',
+    'name = "$${x("',
+    'name = "%%{x("',
+    'name = "100% $ ("',
+    // biome-ignore-end lint/suspicious/noTemplateCurlyInString: see above
+  ])("reads the call behind %s", (line) => {
+    const hcl = `module "x" {\n  ${line}\n  source = "./x"\n  version = "1.0.0"\n}\nmodule "y" {\n  source = "./y"\n}\n`;
+    expect(parseModuleBlocks(hcl)).toMatchObject([
+      { name: "x", source: "./x", version: "1.0.0" },
+      { name: "y", source: "./y" },
+    ]);
+  });
+});
+
 describe("parseModuleBlocks (malformed HCL)", () => {
   it("stops at an unterminated module block", () => {
     expect(parseModuleBlocks('module "x" {\n  source = "./m"\n')).toEqual([]);
