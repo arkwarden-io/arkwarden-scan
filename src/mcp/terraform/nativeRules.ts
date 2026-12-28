@@ -66,6 +66,8 @@ export const COMMITTED_STATE_FILE = "committed-state-file";
 export const HARDCODED_SECRET_ARGUMENT = "hardcoded-secret-argument";
 export const IMPERATIVE_ACTION_TRIGGER = "imperative-action-trigger";
 export const DYNAMIC_DESTROY_PROTECTION = "dynamic-destroy-protection";
+export const RECOVERY_DISABLED = "recovery-disabled";
+export const RECOVERY_NOT_CONFIGURED = "recovery-not-configured";
 export const DEPRECATED_STATE_LOCKING = "deprecated-state-locking";
 export const CROSS_DIALECT_SYNTAX = "cross-dialect-syntax";
 export const SHADOWED_CONFIGURATION_FILE = "shadowed-configuration-file";
@@ -156,6 +158,32 @@ export const NATIVE_RULES: readonly NativeRule[] = [
     doesNotAssert:
       "that protection is absent — the dynamic form is the documented OpenTofu pattern for varying " +
       "protection across environments; this is reported as UNVERIFIABLE, never as a failure",
+  },
+  {
+    id: RECOVERY_DISABLED,
+    title: "A recovery setting is turned off on a resource that holds data",
+    band: "review-required",
+    category: "correctness",
+    asserts:
+      "the configuration turns off, with a literal value, a setting that lets lost data be brought back: " +
+      "the final snapshot of a database, the recovery window of a secret, cache snapshots, " +
+      "point-in-time recovery, or Cloud SQL's deletion protection",
+    doesNotAssert:
+      "that the data has no other backup, or that the setting is wrong here — a short-lived test " +
+      "environment is right to skip a final snapshot; which data must be recoverable is the owner's decision",
+  },
+  {
+    id: RECOVERY_NOT_CONFIGURED,
+    title: "A recovery setting that is off by default was not set",
+    band: "advisory",
+    category: "correctness",
+    asserts:
+      "a resource that holds data leaves out a recovery setting whose default is off: snapshots of an " +
+      "ElastiCache replication group, or point-in-time recovery on Firestore or on Cloud SQL",
+    doesNotAssert:
+      "that the data is unprotected — a cache may hold nothing worth keeping and a backup may be " +
+      "configured elsewhere. Disks and file systems are not judged, because their backups are usually " +
+      "chosen by tag in another repository",
   },
   {
     id: DEPRECATED_STATE_LOCKING,

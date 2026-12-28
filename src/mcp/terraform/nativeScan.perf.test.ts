@@ -63,9 +63,13 @@ const MAX_TREE_MULTIPLE = 7;
  * Held separately because the two move independently: a new scanner asking a
  * keyword nobody else asks for raises `charsParsed` and barely touches this,
  * while a rule that starts brace-matching every body raises this and not that.
- * Measured at 1.82× (2026-08-22).
+ * Measured at 1.82× (2026-08-22), and at 2.485× on 2026-12-28 with thirty-one rules.
+ *
+ * Raised from 2.5 to 2.6 on 2026-12-28 for the recovery rules ([[recovery]]), which read
+ * the arguments of a Cloud SQL instance: a new question, asked once per instance, that
+ * adds 0.015×. The memo is unchanged; the rest of the rise since August came before them.
  */
-const MAX_BRACE_MULTIPLE = 2.5;
+const MAX_BRACE_MULTIPLE = 2.6;
 
 /** The floor the memo must clear. At the time of writing it removes 81% of
  *  calls; well under that means the cache is not being consulted at all. */

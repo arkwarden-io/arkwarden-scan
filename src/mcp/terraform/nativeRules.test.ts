@@ -128,6 +128,7 @@ describe("docs/native-rules.md", () => {
       "thirty",
       "thirty-one",
       "thirty-two",
+      "thirty-three",
     ];
     const capitalise = (w: string | undefined): string =>
       w === undefined ? "" : w[0]?.toUpperCase() + w.slice(1);
