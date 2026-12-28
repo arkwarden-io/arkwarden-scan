@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.1.13](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.12...v0.1.13) (2026-12-28)
+
+
+### Features
+
+* **rules:** report recovery settings that are turned off or left out ([#66](https://github.com/arkwarden-io/arkwarden-scan/issues/66)) ([58cb6ab](https://github.com/arkwarden-io/arkwarden-scan/commit/58cb6abd64dcc3dcc8bfaa100ce5e3a751f3c51884d2c38b7c3f72b72e793255))
+
+
+### Bug Fixes
+
+* **eval:** fail the detection check when a detection is lost or the check crashes ([#62](https://github.com/arkwarden-io/arkwarden-scan/issues/62)) ([2ebd07e](https://github.com/arkwarden-io/arkwarden-scan/commit/2ebd07ef6491edbc015133b3911b71606b167f5265fa80022ada6c52972b70b1))
+* gate changes under non-ASCII paths, and say which folder a report covers ([#60](https://github.com/arkwarden-io/arkwarden-scan/issues/60)) ([5ceea36](https://github.com/arkwarden-io/arkwarden-scan/commit/5ceea367f00235aa08f770e88d37a225764982c5f19f7a5ecb25957c1227b643))
+* read a module call's source and version from the call itself, not from an input's value ([#67](https://github.com/arkwarden-io/arkwarden-scan/issues/67)) ([ac6dc49](https://github.com/arkwarden-io/arkwarden-scan/commit/ac6dc49de8b40e85bb633e6a70b432a9225a5b2392335ca58637af25a1c7195c))
+* **release:** publish nothing until the checks pass on the released commit ([#59](https://github.com/arkwarden-io/arkwarden-scan/issues/59)) ([e6e48e8](https://github.com/arkwarden-io/arkwarden-scan/commit/e6e48e8cb17e0b12b26f59f3a623b1591ec487719ed4c340ebf3165a00f52f40))
+* **scan:** initialise a root again when its .terraform folder was removed between scans ([#61](https://github.com/arkwarden-io/arkwarden-scan/issues/61)) ([cb765d2](https://github.com/arkwarden-io/arkwarden-scan/commit/cb765d288b1149350a6bdef5858bb2fd329a9125635131d09fd4b3b0c07bb1ce))
+* **scan:** read a Terraform setting written after a block comment on its line ([#56](https://github.com/arkwarden-io/arkwarden-scan/issues/56)) ([2ae1922](https://github.com/arkwarden-io/arkwarden-scan/commit/2ae1922d0553d5e92d1393f09f720c549d8b82ada033d98c3bd9adef040d9031))
+
+
+### Documentation
+
+* link the README to the Scan docs on arkwarden.io ([#58](https://github.com/arkwarden-io/arkwarden-scan/issues/58)) ([bbe21b1](https://github.com/arkwarden-io/arkwarden-scan/commit/bbe21b1f85ddbf835ceaf26f5a86788f7abafb669fa351245232bb8ba59f4175))
+* show the black and white logo in the README and make the Marketplace badge black ([#71](https://github.com/arkwarden-io/arkwarden-scan/issues/71)) ([b22ef14](https://github.com/arkwarden-io/arkwarden-scan/commit/b22ef14afba583f6cb53ce7906d1c2343aaee5eed71806f8d8a385a6a89a2bce))
+
+
+### Build & Dependencies
+
+* **deps-dev:** bump knip from 6.54.0 to 6.55.0 in the npm-minor-patch group across 1 directory ([#48](https://github.com/arkwarden-io/arkwarden-scan/issues/48)) ([8072ea0](https://github.com/arkwarden-io/arkwarden-scan/commit/8072ea0700b9290f4703219be1f1d13d7984e76571f365d6c5d6759e10736645))
+* **deps:** update the ArkWarden packages, the bundler and three npm packages, and rebuild the Action ([#68](https://github.com/arkwarden-io/arkwarden-scan/issues/68)) ([d9df3fc](https://github.com/arkwarden-io/arkwarden-scan/commit/d9df3fcb807a5cf3ee18535877a5017db93393ed98b8fce6090c8e24f44534c5))
+* **deps:** update the bundler to rolldown 1.5.1 and rebuild the Action ([#70](https://github.com/arkwarden-io/arkwarden-scan/issues/70)) ([4e72e85](https://github.com/arkwarden-io/arkwarden-scan/commit/4e72e8593b00b33965d368cacad0790c312902a326cb3ca45989b948ff41da5f))
+
 ## [0.1.12](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.11...v0.1.12) (2026-12-26)
 
 
