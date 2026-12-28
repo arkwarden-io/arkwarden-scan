@@ -55,6 +55,8 @@ import {
   NAME_OFF_CONVENTION,
   NATIVE_SOURCE,
   PROVIDER_VERSION_RANGE,
+  RECOVERY_DISABLED,
+  RECOVERY_NOT_CONFIGURED,
   REPEATED_LITERAL,
   SECRET_PERSISTED_TO_STATE,
   SHADOWED_CONFIGURATION_FILE,
@@ -71,6 +73,7 @@ import { scanNormalizationRules } from "#src/mcp/terraform/normalization";
 import { scanPlanCloudNames } from "#src/mcp/terraform/planCloudNames";
 import { scanProviderLockFiles } from "#src/mcp/terraform/providerLockFiles";
 import { scanProviderVersionRanges } from "#src/mcp/terraform/providerVersionRange";
+import { scanRecovery } from "#src/mcp/terraform/recovery";
 import { scanRepeatedLiterals } from "#src/mcp/terraform/repeatedLiteral";
 import type { NativeRuleScanner } from "#src/mcp/terraform/ruleContext";
 import { scanS3SplitFiles } from "#src/mcp/terraform/s3Split";
@@ -116,6 +119,12 @@ export const NATIVE_RULE_SCANNERS: readonly NativeRuleScanner[] = [
     scan: (ctx) => ({
       concerns: ctx.files.flatMap((f) => scanGovernanceFile(f.hcl, f.path).concerns),
     }),
+  },
+  {
+    name: "recovery",
+    rules: [RECOVERY_DISABLED, RECOVERY_NOT_CONFIGURED],
+    // Only what Checkov and Trivy leave unreported; see [[recovery]] for what they already cover.
+    scan: (ctx) => ({ concerns: scanRecovery(ctx.files) }),
   },
   {
     name: "state-locking",
