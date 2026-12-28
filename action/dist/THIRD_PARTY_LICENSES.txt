@@ -96,7 +96,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-@arkwarden/attest@0.3.4 (AGPL-3.0-only)
+@arkwarden/attest@0.3.5 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
@@ -762,7 +762,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <http://www.gnu.org/licenses/>.
 
 ------------------------------------------------------------------------------
-@arkwarden/core@0.3.4 (AGPL-3.0-only)
+@arkwarden/core@0.3.5 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
@@ -2473,7 +2473,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <http://www.gnu.org/licenses/>.
 
 ------------------------------------------------------------------------------
-@arkwarden/sandbox@0.3.6 (AGPL-3.0-only)
+@arkwarden/sandbox@0.3.7 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
@@ -3139,7 +3139,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <http://www.gnu.org/licenses/>.
 
 ------------------------------------------------------------------------------
-ajv@8.20.0 (MIT)
+ajv@8.21.0 (MIT)
 ------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -3294,7 +3294,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-fast-deep-equal@3.1.3 (MIT)
+fast-deep-equal@3.1.5 (MIT)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -3417,7 +3417,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-table@6.10.2 (BSD-3-Clause)
+table@6.10.4 (BSD-3-Clause)
 ------------------------------------------------------------------------------
 
 Copyright (c) 2018, Gajus Kuizinas (http://gajus.com/)
