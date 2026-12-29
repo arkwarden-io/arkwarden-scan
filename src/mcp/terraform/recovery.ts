@@ -47,6 +47,8 @@ export interface RecoverySite {
   /** 1-based line of the setting, or of the resource when the setting is absent. */
   line: number;
   setting: string;
+  /** the value somebody wrote, or null when the setting is absent. */
+  written: string | null;
   /** what is lost, as a clause that follows the address. */
   loses: string;
   fix: string;
@@ -109,6 +111,7 @@ function cloudSqlSites(resource: HclBlock, own: Map<string, Setting>, address: s
       resourceAddress: address,
       line: protection.line,
       setting: "deletion_protection",
+      written: protection.value,
       loses: "can be destroyed by an apply, and Cloud SQL deletes its automated backups with it",
       fix: "Set `deletion_protection = true`, or remove the line where the environment is short-lived by design and say so.",
     });
@@ -138,6 +141,7 @@ function cloudSqlSites(resource: HclBlock, own: Map<string, Setting>, address: s
         resourceAddress: address,
         line: pitr?.line ?? settingsLine + backup.line - 1,
         setting: `settings.backup_configuration.${argument}`,
+        written: pitr?.value ?? null,
         loses:
           "can only be restored to its last daily backup, so up to a day of writes can be lost",
         fix: `Set \`${argument} = true\`. It stores transaction logs, which cost storage, and turning it on restarts an existing instance.`,
@@ -168,6 +172,7 @@ export function findRecoveryGaps(hcl: string): RecoverySite[] {
           resourceAddress: address,
           line: skip.line,
           setting: "skip_final_snapshot",
+          written: skip.value,
           loses:
             "is deleted without a last snapshot, so what changed since the last backup is gone",
           fix: "Set `skip_final_snapshot = false` and a `final_snapshot_identifier`, which is then required.",
@@ -181,6 +186,7 @@ export function findRecoveryGaps(hcl: string): RecoverySite[] {
           resourceAddress: address,
           line: window.line,
           setting: "recovery_window_in_days",
+          written: window.value,
           loses: "is deleted at once and cannot be restored",
           fix: "Remove the line for the default of 30 days, or set 7 to 30.",
         });
@@ -193,6 +199,7 @@ export function findRecoveryGaps(hcl: string): RecoverySite[] {
           resourceAddress: address,
           line: kept?.line ?? resource.line,
           setting: "snapshot_retention_limit",
+          written: kept?.value ?? null,
           loses: "keeps no snapshots, so its data cannot be restored",
           fix: `Set \`snapshot_retention_limit\` if the cache holds data that cannot be rebuilt; a pure cache does not need it. ${RETENTION_FIX}`,
         });
@@ -205,6 +212,7 @@ export function findRecoveryGaps(hcl: string): RecoverySite[] {
           resourceAddress: address,
           line: pitr?.line ?? resource.line,
           setting: "point_in_time_recovery_enablement",
+          written: pitr?.value ?? null,
           loses: "can be read back for the past hour only, not the past seven days",
           fix: 'Set `point_in_time_recovery_enablement = "POINT_IN_TIME_RECOVERY_ENABLED"`. It is charged as extra storage. A `google_firestore_backup_schedule` keeps copies for longer.',
         });
@@ -228,7 +236,7 @@ export function scanRecovery(files: readonly SourceFile[]): Concern[] {
         severity: BAND_SEVERITY[site.rule === RECOVERY_DISABLED ? "review-required" : "advisory"],
         category: "correctness",
         evidence: `${site.resourceAddress} ${site.loses} (\`${site.setting}\` is ${
-          site.rule === RECOVERY_DISABLED ? "turned off" : "not set, and its default is off"
+          site.written === null ? "not set, and its default is off" : `set to \`${site.written}\``
         })`,
         remediation_hint: `${site.fix} A restore still has to be tested: a setting is not proof of recovery.`,
       }),
