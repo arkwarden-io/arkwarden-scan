@@ -139,6 +139,11 @@ describe("scanRecovery", () => {
       location: { file: "cache.tf", line: 1 },
       severity: "low",
     });
+    // the value as written: "turned off" would say the opposite for `skip_final_snapshot = true`
+    expect(off?.evidence).toContain("(`skip_final_snapshot` is set to `true`)");
+    expect(missing?.evidence).toContain(
+      "(`snapshot_retention_limit` is not set, and its default is off)",
+    );
     for (const c of [off, missing]) {
       expect(c?.remediation_hint).toContain("a setting is not proof of recovery");
     }
