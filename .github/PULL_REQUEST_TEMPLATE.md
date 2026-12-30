@@ -20,4 +20,4 @@ scoped to one concern. See CONTRIBUTING.md for the full guide.
 - [ ] Title follows [Conventional Commits](https://www.conventionalcommits.org/) (e.g. `fix(scanners): ...`); the release changelog relies on it.
 - [ ] `pnpm typecheck`, `pnpm lint:ci`, `pnpm test:coverage`, `pnpm build` and `pnpm knip` pass.
 - [ ] New behaviour has a test.
-- [ ] I have read and signed the [CLA](../CLA.md) (the CLA Assistant check will prompt on first PR).
+- [ ] I have read and signed the [CLA](../CLA.md) (the CLA check will prompt on first PR).
