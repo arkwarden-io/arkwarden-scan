@@ -884,3 +884,7 @@ export function isStringLiteral(value: string): boolean {
   if (!span || span.end !== v.length - 1) return false;
   return !/\$\{/.test(v);
 }
+
+/** The objects at a place in a file in JSON syntax, which allows an array of objects wherever it takes one. */
+export const jsonObjects = (value: unknown): Record<string, unknown>[] =>
+  [value].flat().filter((v): v is Record<string, unknown> => !!v && typeof v === "object");

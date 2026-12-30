@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type GateScanContext, type ScanScanners, scanGate } from "#src/mcp/terraform/gateScan";
+import { localModuleClosure } from "#src/mcp/terraform/localModules";
 import { scanNative } from "#src/mcp/terraform/nativeScan";
 import { keepInScope } from "#src/mcp/terraform/scanners";
 import { scopeFor, treeLayout } from "#src/mcp/terraform/treeLayout";
@@ -256,6 +257,20 @@ describe("a module source the review cannot attribute", () => {
   );
 });
 
+describe("a module call in JSON syntax", () => {
+  const call = { source: "./modules/sg" };
+  it.each([
+    ["an object", { module: { sg: call } }],
+    ["an array of calls", { module: [{ sg: call }] }],
+    ["an array of bodies", { module: { sg: [call] } }],
+    ["an array of files", [{ module: { sg: call } }]],
+  ])("is followed when written as %s", (_name, doc) => {
+    const cwd = makeDir({ "main.tf.json": JSON.stringify(doc), "modules/sg/main.tf": TF });
+    expect(scopeFor([treeLayout(cwd)], ["main.tf.json"])).toEqual(["", "modules/sg"]);
+    expect(localModuleClosure(cwd).calls.map((c) => [c.name, c.exists])).toEqual([["sg", true]]);
+  });
+});
+
 describe("a heredoc before a module call", () => {
   const withHeredoc = (heredoc: string) =>
     `locals {\n  note = ${heredoc}\n}\nmodule "sg" {\n  source = "./modules/sg"\n}\n` +
@@ -316,4 +331,70 @@ describe("a resource still declared in JSON syntax", () => {
       expect(result?.delta?.introduced.map((f) => f.address)).toEqual(["aws_s3_bucket.new"]);
     },
   );
+});
+
+// what terraform 1.16.6 plans for each: a move only when the address it ends on is one the head declares
+describe("the kind of address a move ends on", () => {
+  const bucket = (name: string, repeat = "") =>
+    `resource "aws_s3_bucket" "${name}" {\n${repeat}  bucket = "x"\n}\n`;
+  const move = (from: string, to: string) =>
+    `moved {\n  from = aws_s3_bucket.${from}\n  to   = aws_s3_bucket.${to}\n}\n`;
+  const count = "  count  = 1\n";
+  const each = '  for_each = toset(["x"])\n';
+
+  it.each([
+    [
+      "new: to a string key it does not repeat",
+      bucket("old"),
+      bucket("new") + move("old", 'new["g"]'),
+      1,
+    ],
+    [
+      "new: to a number key it does not repeat",
+      bucket("old"),
+      bucket("new") + move("old", "new[0]"),
+      1,
+    ],
+    [
+      "new: through a keyed address in between",
+      bucket("old"),
+      bucket("new") + move("old", 'mid["g"]') + move("mid", "new"),
+      1,
+    ],
+    [
+      "new: to no key where it repeats",
+      bucket("old"),
+      bucket("new", count) + move("old", "new"),
+      1,
+    ],
+    [
+      "new: from all instances to no key",
+      bucket("old", count),
+      bucket("new") + move("old", "new"),
+      1,
+    ],
+    ["renamed: plain", bucket("old"), bucket("new") + move("old", "new"), 0],
+    [
+      "renamed: to a key it repeats",
+      bucket("old"),
+      bucket("new", each) + move("old", 'new["x"]'),
+      0,
+    ],
+    [
+      "renamed: from one key to none",
+      bucket("old", count),
+      bucket("new") + move("old[0]", "new"),
+      0,
+    ],
+    [
+      "renamed: from all instances to all",
+      bucket("old", count),
+      bucket("new", count) + move("old", "new"),
+      0,
+    ],
+  ])("%s", async (_name, base, head, introduced) => {
+    const repo = prRepo({ "main.tf": base }, { "main.tf": head });
+    const result = await scanGate(makeCtx(repo.cwd), scanners("trivy", [finding("main.tf")]), repo);
+    expect(result?.delta?.introduced).toHaveLength(introduced);
+  });
 });

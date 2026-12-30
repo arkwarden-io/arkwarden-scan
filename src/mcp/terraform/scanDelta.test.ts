@@ -64,6 +64,7 @@ function delta(input: {
       new Set(inDir(dir, input.base).flatMap(([, src]) => declaredAddresses(src))),
     baseRepeated: (dir) =>
       new Set(inDir(dir, input.base).flatMap(([, src]) => repeatedAddresses(src, false))),
+    headRepeated: (dir) => new Set(inDir(dir).flatMap(([, src]) => repeatedAddresses(src, false))),
   };
   const d = computeScanDelta(args);
   const view = (list: typeof d.introduced) =>
@@ -385,7 +386,7 @@ describe("parseMovedBlocks", () => {
     expect(parseMovedBlocks(hcl)).toEqual([
       { from: "aws_s3_bucket.a", to: "aws_s3_bucket.b" },
       { from: "data.aws_iam_policy_document.x", to: "data.aws_iam_policy_document.y" },
-      { from: "aws_instance.web", to: "aws_instance.app", fromKeyed: true },
+      { from: "aws_instance.web", to: "aws_instance.app", fromKeyed: true, toKeyed: true },
     ]);
   });
 

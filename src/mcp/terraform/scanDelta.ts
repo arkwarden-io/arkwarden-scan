@@ -29,7 +29,12 @@
  * Pure: file access goes through the readers the caller passes in.
  */
 import { posix } from "node:path";
-import { blockAddress, parseBlocks, topLevelAssignments } from "#src/mcp/terraform/hcl";
+import {
+  blockAddress,
+  jsonObjects,
+  parseBlocks,
+  topLevelAssignments,
+} from "#src/mcp/terraform/hcl";
 import { namedBlockAt, type ReadRepoFile } from "#src/mcp/terraform/lineage";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
 import { bareRuleOf, type Concern } from "#src/mcp/terraform/types";
@@ -64,6 +69,10 @@ export interface MovedBlock {
   fromKeyed?: true;
   /** `from` names one instance of a module call (`module.m["x"].a.b`). */
   fromModuleKeyed?: true;
+  /** `to` names one instance of a resource. */
+  toKeyed?: true;
+  /** `to` names one instance of a module call. */
+  toModuleKeyed?: true;
 }
 
 /**
@@ -79,22 +88,27 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
   for (const block of parseBlocks(hcl, ["moved"])) {
     const attrs = new Map(topLevelAssignments(block.body).map((a) => [a.name, a.value]));
     const written = attrs.get("from");
+    const target = attrs.get("to");
     const from = resourceOf(written);
-    const to = resourceOf(attrs.get("to"));
+    const to = resourceOf(target);
     if (!from || !to || (from.address === to.address && from.module === to.module)) continue;
     out.push({
       from: from.address,
       to: to.address,
       ...(from.module ? { fromModule: from.module } : {}),
       ...(to.module ? { toModule: to.module } : {}),
-      ...(written?.trim().endsWith("]") ? { fromKeyed: true as const } : {}),
-      ...(/^\s*module\.[A-Za-z_][\w-]*\[/.test(written ?? "")
-        ? { fromModuleKeyed: true as const }
-        : {}),
+      ...(keyed(written) ? { fromKeyed: true as const } : {}),
+      ...(moduleKeyed(written) ? { fromModuleKeyed: true as const } : {}),
+      ...(keyed(target) ? { toKeyed: true as const } : {}),
+      ...(moduleKeyed(target) ? { toModuleKeyed: true as const } : {}),
     });
   }
   return out;
 }
+
+const keyed = (ref: string | undefined): boolean => !!ref?.trim().endsWith("]");
+const moduleKeyed = (ref: string | undefined): boolean =>
+  /^\s*module\.[A-Za-z_][\w-]*\[/.test(ref ?? "");
 
 function resourceOf(ref: string | undefined): { address: string; module?: string } | null {
   if (!ref) return null;
@@ -155,6 +169,9 @@ export interface ScanDeltaInput {
   /** the base resources and module calls (`module.m`) declared with `count` or `for_each`
    *  (`repeatedAddresses`); only they have instances a move can name. Absent = not checked. */
   baseRepeated?: (dir: string) => ReadonlySet<string>;
+  /** the same for the head: a move must end on the kind of address the head declares.
+   *  Absent = not checked. */
+  headRepeated?: (dir: string) => ReadonlySet<string>;
 }
 
 const dirOf = (file: string): string => {
@@ -212,7 +229,7 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     const joined = posix.normalize(posix.join(dir || ".", source));
     return joined === "." ? "" : joined.replace(/\/$/, "");
   };
-  const moves: { fromDir: string; from: string; toDir: string; to: string }[] = [];
+  const moves: (MovedBlock & { fromDir: string; toDir: string })[] = [];
   for (const [dir, list] of input.moved ?? []) {
     for (const m of list) {
       const fromDir = m.fromModule ? moduleDir(dir, m.fromModule) : dir;
@@ -226,7 +243,14 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
       const repeated = input.baseRepeated;
       if (repeated && m.fromKeyed && !repeated(fromDir).has(m.from)) continue;
       if (repeated && m.fromModuleKeyed && !repeated(dir).has(`module.${m.fromModule}`)) continue;
-      moves.push({ fromDir, from: m.from, toDir, to: m.to });
+      // a target in a module call must name an instance exactly when the head repeats the call;
+      // a move inside one call, named without a key, covers all its instances
+      const wholeCall = m.fromModule === m.toModule && !m.fromModuleKeyed && !m.toModuleKeyed;
+      if (input.headRepeated && m.toModule && !wholeCall) {
+        const calls = input.headRepeated(dir).has(`module.${m.toModule}`);
+        if (calls !== !!m.toModuleKeyed) continue;
+      }
+      moves.push({ ...m, fromDir, toDir });
     }
   }
 
@@ -235,11 +259,20 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     // follow a chain (a → b, b → c); the bound stops a cycle
     let dir = place.dir;
     let address = place.address;
+    // whether the object sits at an instance address (`a.b["x"]`): a move without keys keeps it
+    let instance = !!input.baseRepeated?.(dir).has(address);
     for (let hops = 0; hops < moves.length; hops++) {
       const next = moves.find((m) => m.fromDir === dir && m.from === address);
       if (!next) break;
       dir = next.toDir;
       address = next.to;
+      instance = !!next.toKeyed || (instance && !next.fromKeyed);
+    }
+    // Terraform destroys an object moved to `new["x"]` when `new` has no `count` or `for_each`,
+    // or to `new` when it has: a new resource, not a renamed one
+    const repeated = input.headRepeated;
+    if (repeated && address !== place.address && repeated(dir).has(address) !== instance) {
+      return place;
     }
     return { dir, address };
   };
@@ -416,10 +449,6 @@ export function declaredAddresses(hcl: string): string[] {
   return parseBlocks(hcl, ["resource", "data"]).flatMap((block) => blockAddress(block) ?? []);
 }
 
-// JSON syntax allows an array of objects wherever it takes an object
-const objects = (value: unknown): Record<string, unknown>[] =>
-  [value].flat().filter((v): v is Record<string, unknown> => !!v && typeof v === "object");
-
 /** The resources, data sources and module calls of a file in JSON syntax, with their bodies. */
 function jsonDeclarations(json: string): { address: string; body: unknown }[] {
   let doc: unknown;
@@ -428,8 +457,8 @@ function jsonDeclarations(json: string): { address: string; body: unknown }[] {
   } catch {
     return [];
   }
-  const entries = (value: unknown) => objects(value).flatMap((o) => Object.entries(o));
-  return objects(doc).flatMap((file) => [
+  const entries = (value: unknown) => jsonObjects(value).flatMap((o) => Object.entries(o));
+  return jsonObjects(doc).flatMap((file) => [
     ...["resource", "data"].flatMap((keyword) =>
       entries(file[keyword]).flatMap(([type, named]) =>
         entries(named).map(([name, body]) => ({
@@ -455,7 +484,9 @@ const REPEATS = new Set(["count", "for_each"]);
 export function repeatedAddresses(src: string, json: boolean): string[] {
   if (json) {
     return jsonDeclarations(src)
-      .filter((d) => objects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k))))
+      .filter((d) =>
+        jsonObjects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k))),
+      )
       .map((d) => d.address);
   }
   return parseBlocks(src, ["resource", "data", "module"])

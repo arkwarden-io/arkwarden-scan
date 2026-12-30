@@ -677,6 +677,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
   const addresses = addressesByDir(cwd, declared);
   const baseAddresses = addressesByDir(base.cwd, declared);
   const baseRepeated = addressesByDir(base.cwd, repeatedAddresses);
+  const headRepeated = addressesByDir(cwd, repeatedAddresses);
   return computeScanDelta({
     base: baseConcerns.filter((c) => !c.suppression),
     head: head.filter((c) => !c.suppression),
@@ -687,6 +688,7 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     headAddresses: (dir) => addresses.get(dir) ?? new Set(),
     baseAddresses: (dir) => baseAddresses.get(dir) ?? new Set(),
     baseRepeated: (dir) => baseRepeated.get(dir) ?? new Set(),
+    headRepeated: (dir) => headRepeated.get(dir) ?? new Set(),
   });
 }
 

@@ -20,7 +20,7 @@
 import { readdirSync, realpathSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { classifyModuleSource, parseModuleBlocks } from "#src/mcp/modules";
-import { skipNonCode } from "#src/mcp/terraform/hcl";
+import { jsonObjects, skipNonCode } from "#src/mcp/terraform/hcl";
 import { resolveRoots } from "#src/mcp/terraform/paths";
 import { TreeSnapshot } from "#src/mcp/treeSnapshot";
 import { compareText } from "#src/utils/compareText";
@@ -138,13 +138,13 @@ function dirFacts(
     const text = read(snap, cwd, file);
     if (file.endsWith(".json")) {
       try {
-        const doc = JSON.parse(text) as Record<string, unknown>;
-        for (const name of Object.keys((doc.variable as object | undefined) ?? {})) {
-          variables.add(name);
-        }
-        for (const block of Object.values((doc.module as object | undefined) ?? {})) {
-          const source = (block as { source?: unknown }).source;
-          if (typeof source === "string") addSource(source);
+        for (const doc of jsonObjects(JSON.parse(text))) {
+          for (const name of jsonObjects(doc.variable).flatMap(Object.keys)) variables.add(name);
+          for (const call of jsonObjects(doc.module).flatMap((calls) => Object.values(calls))) {
+            for (const { source } of jsonObjects(call)) {
+              if (typeof source === "string") addSource(source);
+            }
+          }
         }
       } catch {
         // configuration that does not parse declares nothing we can use
