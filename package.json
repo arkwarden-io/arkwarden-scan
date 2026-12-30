@@ -11,7 +11,7 @@
     "tflint",
     "trivy"
   ],
-  "homepage": "https://github.com/arkwarden-io/arkwarden-scan#readme",
+  "homepage": "https://arkwarden.io/docs/scan",
   "bugs": {
     "url": "https://github.com/arkwarden-io/arkwarden-scan/issues"
   },
