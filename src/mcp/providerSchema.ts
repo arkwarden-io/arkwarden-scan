@@ -9,6 +9,7 @@ import { SUBPROCESS_TIMEOUT_MS } from "#src/mcp/terraform/subprocess";
 import { runTerraformSandboxedSync, terraformRoute } from "#src/mcp/terraform/tfSandbox";
 import { untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
 import { workspaceToolBinary } from "#src/mcp/workspaceTool";
+import { withChildPath } from "#src/utils/engineProgram";
 
 /**
  * Provider-schema awareness. A "correct" fix for the wrong provider
@@ -191,7 +192,7 @@ function providersSchemaOutput(root: string): { status: number; stdout: string }
   const r = spawnSync(terraform, args, {
     cwd: root,
     encoding: "utf-8",
-    env: resolveEnv("restricted") as NodeJS.ProcessEnv,
+    env: withChildPath(resolveEnv("restricted") as NodeJS.ProcessEnv, root),
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 256 * 1024 * 1024,
     // bound a hung `terraform providers schema` (e.g. provider plugin install

@@ -673,7 +673,7 @@ describe("what stays on the host", () => {
     const { subprocess } = await load();
     finishNext("main.tf");
     await subprocess.runTfAsync(["fmt", "-check"], "/work/repo");
-    expect(spawned().cmd).toBe("terraform");
+    expect(spawned().cmd).toMatch(/(^|\/)terraform$/);
   });
 
   it("runs everything directly when the workflow set tools_network to open", async () => {
@@ -682,7 +682,7 @@ describe("what stays on the host", () => {
     sandbox.configureTerraformSandbox(egress.parseToolsNetwork("allowlist,terraform=open"));
     finishNext("ok");
     await subprocess.runTfAsync(["init"], "/work/repo");
-    expect(spawned().cmd).toBe("terraform");
+    expect(spawned().cmd).toMatch(/(^|\/)terraform$/);
   });
 
   it("runs directly outside CI, as the shell does", async () => {
@@ -691,7 +691,7 @@ describe("what stays on the host", () => {
     const { subprocess } = await load();
     finishNext("ok");
     await subprocess.runTfAsync(["init"], "/work/repo");
-    expect(spawned().cmd).toBe("terraform");
+    expect(spawned().cmd).toMatch(/(^|\/)terraform$/);
   });
 
   it("is on unless the input says open, and an unset input is the allow-list", async () => {

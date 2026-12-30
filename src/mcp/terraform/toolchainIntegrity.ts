@@ -6,6 +6,7 @@ import {
   compromisedToolMessage as sharedCompromisedToolMessage,
 } from "@arkwarden/attest/toolchainIntegrity";
 import { PRODUCT_NAME } from "#src/brand";
+import { TFLINT_VERSION_ENV } from "#src/mcp/terraform/scannerEgress";
 import { run } from "#src/mcp/terraform/subprocess";
 
 /**
@@ -65,7 +66,8 @@ let probeSpawn: ProbeSpawn | undefined;
  */
 const integrity = createToolchainIntegrity({
   probe: (tool, args, cwd) => {
-    const spawn = probeSpawn?.(args) ?? { cmd: tool, args, env: undefined };
+    const env = tool === "tflint" ? { ...TFLINT_VERSION_ENV } : undefined;
+    const spawn = probeSpawn?.(args) ?? { cmd: tool, args, env };
     return run(spawn.cmd, spawn.args, cwd, spawn.env);
   },
   table: COMPROMISED_RELEASES,

@@ -29,6 +29,18 @@
  * with the shell's network allow-list (see `tfSandbox.ts`). `deny` is the older
  * spelling of the same policy and is still read.
  */
+import { devNull } from "node:os";
+import { join } from "node:path";
+
+/**
+ * What `tflint --version` runs with, on every tree. Without it tflint starts the plugins a
+ * `.tflint.hcl` in its working directory names to print their versions: an empty config and a
+ * plugin directory that cannot exist leave it none.
+ */
+export const TFLINT_VERSION_ENV: Readonly<Record<string, string>> = {
+  TFLINT_CONFIG_FILE: devNull,
+  TFLINT_PLUGIN_DIR: join(devNull, "plugins"),
+};
 
 /** `deny` is what `allowlist` is called inside: the documented hosts only, everything else refused. */
 export type EgressPolicy = "open" | "deny";

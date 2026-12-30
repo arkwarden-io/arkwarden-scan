@@ -30,7 +30,6 @@
  * `applySuppressions` all build new arrays and spread new Concern objects rather
  * than writing through to the originals.
  */
-import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -52,6 +51,7 @@ import { MAX_TF_FILE_BYTES } from "#src/mcp/modules";
 import { planDigest } from "#src/mcp/terraform/plan";
 import { type RunScannersOptions, runScanners } from "#src/mcp/terraform/scanners";
 import { findCommittedStateFiles } from "#src/mcp/terraform/stateFiles";
+import { run } from "#src/mcp/terraform/subprocess";
 import type { ScannerOutcome } from "#src/mcp/terraform/types";
 import { TreeSnapshot } from "#src/mcp/treeSnapshot";
 
@@ -95,7 +95,14 @@ const HASH_CHUNK = Buffer.allocUnsafe(64 * 1024);
 
 /** The Terraform files the scan's snapshot holds, so the readers that follow the key do not read
  *  them again. Every other file is hashed by streaming it. */
-const SNAPSHOT_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tfvars", ".tfvars.json"] as const;
+const SNAPSHOT_SUFFIXES = [
+  ".tf",
+  ".tf.json",
+  ".tofu",
+  ".tofu.json",
+  ".tfvars",
+  ".tfvars.json",
+] as const;
 
 /** Directories no scanner reads that a scan itself writes to or that hold other tools' trees:
  *  version control, `terraform init`'s output, the module cache and the dependency tree. Keying on
@@ -187,7 +194,9 @@ function referencesIn(
   }
   for (const m of source.matchAll(MODULE_SOURCE)) {
     const src = m[1] as string;
-    if (src === "." || src === ".." || /^\.\.?\//.test(src)) both(src);
+    // an escaped source is not read as written, so it is not followed
+    if (!json && src.includes("\\")) unresolvable = true;
+    else if (src === "." || src === ".." || /^\.\.?\//.test(src)) both(src);
     else if (isAbsoluteLike(src)) unresolvable = true;
   }
   return { paths, unresolvable };
@@ -198,14 +207,7 @@ function referencesIn(
 function boundaryOf(root: string): string {
   const under = (path: string, top: string): boolean => path === top || path.startsWith(top + sep);
   try {
-    const top = realpathSync(
-      execFileSync("git", ["rev-parse", "--show-toplevel"], {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 10_000,
-      }).trim(),
-    );
+    const top = realpathSync(run("git", ["rev-parse", "--show-toplevel"], root).stdout.trim());
     if (under(root, top)) return top;
   } catch {
     // not a repository, or git is not there: the directory scanned is the whole boundary

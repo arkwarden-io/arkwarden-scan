@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, posix, relative } from "node:path";
 import { errorMessage } from "@arkwarden/core/errors";
 import { type } from "arktype";
@@ -87,7 +87,7 @@ import {
   buildConcern,
   type Concern,
   dedupe,
-  isTerraformFile,
+  isReviewedTerraformFile,
   lowerSeverity,
   rebaseConcern,
   type ScannerOutcome,
@@ -100,6 +100,7 @@ import { TreeSnapshot } from "#src/mcp/treeSnapshot";
 import { log } from "#src/utils/cli";
 import { mapWithConcurrency } from "#src/utils/concurrency";
 import { type ResolvedToolSelection, scannerToolId } from "#src/utils/config/toolSelection";
+import { engineProgram, withChildPath } from "#src/utils/engineProgram";
 import { isCiRun, liveEnv, runnerEnv } from "#src/utils/processEnv";
 import { bootstrapArkwardenDataDir, fencedScratchDir } from "#src/utils/setup/fencedScratch";
 import { ARKWARDEN_DATA_DIR } from "#src/utils/setup/stateGuard";
@@ -387,6 +388,7 @@ export function initConcurrency(env: NodeJS.ProcessEnv = liveEnv()): number {
 /** shape a `terraform fmt` result into an outcome. */
 function fmtOutcome(r: RunResult, cwd: string): ScannerOutcome {
   if (r.missing) return skipped("terraform-fmt", "terraform (or tofu) not installed");
+  if (r.notStarted) return skipped("terraform-fmt", `\`terraform fmt\` did not run: ${r.stderr}`);
   // exit 0 = all formatted; exit 3 = files need formatting (lists them on stdout). Anything else
   // is fmt not having judged the tree: exit 2 (a file it could not parse), a timeout (-1) or a
   // kill (a signal) print no list, which would read as "ran, nothing to format". That is a
@@ -967,7 +969,7 @@ async function ensureTflintInit(cwd: string, extraEnv?: Record<string, string>):
   // ruleset plugins install; everything else dies at the blackhole proxy. The
   // fetch needs a route, so it never runs in the namespace — which is what makes
   // a denied tflint `partial` whenever the repo ships a `.tflint.hcl`.
-  const init = scannerSpawn("tflint", ["--init"], extraEnv ?? null, true);
+  const init = scannerSpawn("tflint", ["--init"], extraEnv ?? null, true, cwd);
   const r = await runAsync(init.cmd, init.args, cwd, extraEnv);
   if (r.status !== 0 && !r.missing) {
     log.info(
@@ -1198,6 +1200,19 @@ const UNTRUSTED_TRIVY_FILES = {
   trivyignore: "# engine-owned: the checked-out tree's .trivyignore is not read\n",
 } as const;
 
+/**
+ * How git runs under a scanner that resolves the module sources of an untrusted tree: https
+ * only (no SSH, `git://` or local path), no SSH program, and no user or system configuration,
+ * whose `insteadOf` rewrites and credential helpers are the runner's, not the author's to use.
+ */
+const UNTRUSTED_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_ALLOW_PROTOCOL: "https",
+  GIT_SSH_COMMAND: "false",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
 /** checkov reads its config from the scanned directory, then its working directory. */
 const CHECKOV_CONFIG_NAMES = [".checkov.yaml", ".checkov.yml"] as const;
 
@@ -1209,7 +1224,7 @@ export async function scanTflint(
   // so from inside the parallel phase — `runScanners` lets that rejection
   // propagate rather than folding it into an outcome.
   const egress = egressEnvFor("tflint", network);
-  assertToolchainIntegrity("tflint", cwd, probeUnder("tflint", egress));
+  assertToolchainIntegrity("tflint", cwd, probeUnder("tflint", egress, cwd));
   // `tflint --init` installs ruleset plugins outside the scanned tree, and is
   // awaited before the scan proper, so it neither races the other scanners nor
   // reorders within this one.
@@ -1245,7 +1260,7 @@ export async function scanTflint(
       return tflintOutcome(r, cwd, egress);
     }
   }
-  const scan = scannerSpawn("tflint", args, overlay, operatorHostsAdmitted(network));
+  const scan = scannerSpawn("tflint", args, overlay, operatorHostsAdmitted(network), cwd);
   // the agent can reach the temp dir: nothing may have been dropped into the
   // plugin dir or changed in the config since they were written
   if (setup && !setup.intact()) {
@@ -1352,7 +1367,7 @@ async function scanTrivy(
   // Supply-chain gate: refuse to execute a known-compromised trivy build
   // (GHSA-69fq-xp46-6x23). Throws — a backdoored scanner is not a 'skip'.
   const egress = egressEnvFor("trivy", network);
-  assertToolchainIntegrity("trivy", cwd, probeUnder("trivy", egress));
+  assertToolchainIntegrity("trivy", cwd, probeUnder("trivy", egress, cwd));
   // `trivy config` runs the checks built into the pinned binary (`--skip-check-update` and an empty
   // cache directory of its own, see trivyArgs), so neither a changed bundle upstream nor one an
   // earlier run left on this host can change a finding. It still resolves remote Terraform
@@ -1375,7 +1390,7 @@ async function scanTrivy(
     );
   }
   try {
-    return await scanTrivyIn(cwd, layout, scope, egress, setup, cacheDir);
+    return await scanTrivyIn(cwd, layout, scope, egress, network, setup, cacheDir);
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }
@@ -1387,9 +1402,16 @@ async function scanTrivyIn(
   layout: TreeLayout,
   scope: readonly string[] | undefined,
   egress: ReturnType<typeof egressEnvFor>,
+  network: ToolsNetworkDirective | undefined,
   setup: UntrustedScannerDir | undefined,
   cacheDir: string,
 ): Promise<ScannerOutcome> {
+  // On an untrusted tree (`setup`) the module sources are the author's, and the proxy overlay
+  // stops neither SSH nor git://: git speaks https only, and trivy gets no network at all where
+  // the runner can give it none. An operator's `allow=` host needs the route.
+  const env = setup ? { ...egress, ...UNTRUSTED_GIT_ENV } : (egress ?? undefined);
+  const overlay = egress && env ? env : null;
+  const needsNetwork = !setup || operatorHostsAdmitted(network);
   const runTrivy = async (args: string[]) => {
     if (setup && !setup.intact()) return notRunChangedConfig("trivy");
     // `--ignorefile` belongs to the `config` subcommand, so both go after it
@@ -1406,10 +1428,11 @@ async function scanTrivyIn(
             ...rest,
           ]
         : args,
-      egress,
-      true,
+      overlay,
+      needsNetwork,
+      cwd,
     );
-    return trivyOutcome(await runAsync(scan.cmd, scan.args, cwd, egress ?? undefined), cwd, egress);
+    return trivyOutcome(await runAsync(scan.cmd, scan.args, cwd, env), cwd, egress);
   };
   const plan = trivyRuns(layout, scope);
   const [whole, ...perRoot] = plan;
@@ -1858,7 +1881,7 @@ async function scanCheckov(
     network,
     downloadExternalModules ? DEFAULT_SHELL_NETWORK_HOSTS : [],
   );
-  assertToolchainIntegrity("checkov", cwd, probeUnder("checkov", egress));
+  assertToolchainIntegrity("checkov", cwd, probeUnder("checkov", egress, cwd));
   // the fenced dir when there is one; else the temp dir, since without a download directory the
   // scan would silently stop looking inside the modules it was asked to adopt
   const downloadDir = downloadExternalModules
@@ -1963,9 +1986,21 @@ async function checkovRuns(
       args,
       egress,
       downloadDir !== undefined || operatorHostsAdmitted(network),
+      cwd,
     );
-    const r = await runAsync(scan.cmd, scan.args, setup ? setup.dir : cwd, {
+    // from the engine's directory the spawn cannot tell which tree to keep the program out of
+    let program = scan.cmd;
+    try {
+      if (setup) program = engineProgram(scan.cmd, cwd);
+    } catch (error) {
+      return skipped("checkov", `not run: ${errorMessage(error)}`);
+    }
+    // an untrusted tree's module sources reach a downloading checkov: https only
+    const r = await runAsync(program, scan.args, setup ? setup.dir : cwd, {
       ...egress,
+      ...(untrusted ? UNTRUSTED_GIT_ENV : {}),
+      // started in the engine's directory: the scanned tree's PATH entries are dropped here
+      ...(setup && runnerEnv.PATH ? withChildPath({ PATH: runnerEnv.PATH as string }, cwd) : {}),
       PYTHONUTF8: "1",
     });
     return checkovOutcome(r, join(cwd, dir), egress, downloadDir, skipRules !== undefined);
@@ -2227,7 +2262,7 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
   for (const path of diff.stdout.split("\0")) {
     if (!path) continue;
     const f = relativeToScanDir(path, prefix);
-    // `isTerraformFile`, not a fourth private copy of the extension list. This
+    // `isReviewedTerraformFile`, not a fourth private copy of the extension list. This
     // set filters which concerns a `scan_scope: "diff"` run keeps, so it must
     // admit exactly what `buildConcernResult` admits: a dialect this misses is
     // one whose concerns vanish from a diff-scoped scan — including the VERIFY
@@ -2235,7 +2270,7 @@ export function changedTerraformFiles(cwd: string): Set<string> | null {
     // indistinguishable from one that was actually fixed. That is a false ✗→✓,
     // the same finding-laundering the `download_external_modules` note guards
     // against one file over.
-    if (isTerraformFile(f)) files.push(f);
+    if (isReviewedTerraformFile(f)) files.push(f);
   }
   return new Set(files);
 }

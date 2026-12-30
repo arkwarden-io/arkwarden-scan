@@ -44,6 +44,14 @@ describe("scanFmt", () => {
     expect(outcome.skipped_reason).toMatch(reason);
   });
 
+  it("says why when the program was not started, not that it timed out", async () => {
+    const why = "terraform is on PATH only inside the checkout, so it is not run";
+    answer.result = { ...result(-1, "", why), notStarted: true };
+    const outcome = await scanFmt("/work");
+    expect(outcome.ran).toBe(false);
+    expect(outcome.skipped_reason).toBe(`\`terraform fmt\` did not run: ${why}`);
+  });
+
   it("is a missing tool, not a pass, when terraform is not installed", async () => {
     answer.result = { status: -1, stdout: "", stderr: "", missing: true };
     expect((await scanFmt("/work")).ran).toBe(false);

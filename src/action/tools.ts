@@ -30,6 +30,8 @@ import {
   TOOL_PINS,
 } from "#src/action/toolPins";
 import type { Flavor } from "#src/gate/flavor";
+import { TFLINT_VERSION_ENV } from "#src/mcp/terraform/scannerEgress";
+import { withChildPath } from "#src/utils/engineProgram";
 
 const execFileP = promisify(execFile);
 
@@ -39,7 +41,12 @@ export interface InstallDeps {
     url: string,
   ) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
   /** run a program by absolute path; resolves with its stdout, rejects on a non-zero exit */
-  exec: (cmd: string, args: readonly string[], env?: NodeJS.ProcessEnv) => Promise<string>;
+  exec: (
+    cmd: string,
+    args: readonly string[],
+    env?: NodeJS.ProcessEnv,
+    cwd?: string,
+  ) => Promise<string>;
   /** find `tar` or `unzip` in a root-owned directory */
   system: (name: string) => string | undefined;
   log: (line: string) => void;
@@ -63,8 +70,8 @@ export interface InstallOptions {
 
 const defaultDeps: InstallDeps = {
   fetch: (url) => fetch(url, { redirect: "follow" }),
-  exec: async (cmd, args, env) =>
-    (await execFileP(cmd, [...args], { env, maxBuffer: 16 * 1024 * 1024 })).stdout,
+  exec: async (cmd, args, env, cwd) =>
+    (await execFileP(cmd, [...args], { env, cwd, maxBuffer: 16 * 1024 * 1024 })).stdout,
   system: trustedBinary,
   log: () => {},
 };
@@ -157,9 +164,16 @@ export async function installTools(
   rmSync(options.root, { recursive: true, force: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(downloads, { recursive: true });
+  // every program runs from the install root, never the checkout, whose files (a `.tflint.hcl`
+  // and its plugins) some tools load from the working directory
+  const outside = deps.exec;
+  deps = { ...deps, exec: (cmd, args, env) => outside(cmd, args, env, options.root) };
   const env: NodeJS.ProcessEnv = {
     ...options.env,
-    PATH: [bin, options.env.PATH].filter(Boolean).join(delimiter),
+    // no entry in the checkout: these programs look others up by name
+    PATH: [bin, withChildPath({ PATH: options.env.PATH }, process.cwd()).PATH]
+      .filter(Boolean)
+      .join(delimiter),
     // `terraform version` would otherwise ask HashiCorp whether a newer release exists
     CHECKPOINT_DISABLE: "1",
   };
@@ -199,7 +213,7 @@ export async function installTools(
     `TFLint version ${pins.tflint.version}`,
     "first",
     deps,
-    env,
+    { ...env, ...TFLINT_VERSION_ENV },
   );
   deps.log(`installed tflint ${pins.tflint.version}`);
 

@@ -43,9 +43,10 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveEnv } from "@arkwarden/core/secrets";
+import { TFLINT_VERSION_ENV } from "#src/mcp/terraform/scannerEgress";
 import { SUBPROCESS_TIMEOUT_MS } from "#src/mcp/terraform/subprocess";
 import { log } from "#src/utils/cli";
-import { engineProgram } from "#src/utils/engineProgram";
+import { engineProgram, withChildPath } from "#src/utils/engineProgram";
 import { isCiRun, runnerEnv } from "#src/utils/processEnv";
 
 /** The egress bound a scanner outcome ran under, when its policy was deny. */
@@ -199,7 +200,8 @@ function realHost(): NetnsHost {
     dockerHost: runnerEnv.DOCKER_HOST,
     status: (cmd, args) => {
       try {
-        return spawnSync(cmd, args, { stdio: "ignore", timeout: 5000 }).status;
+        const program = engineProgram(cmd, process.cwd());
+        return spawnSync(program, args, { stdio: "ignore", timeout: 5000 }).status;
       } catch {
         return null;
       }
@@ -228,13 +230,19 @@ function whichOnPath(cmd: string, path: string | undefined): string | null {
 }
 
 let cachedNetns: Netns | undefined;
-/** {@link engineProgram}'s absolute path where it gives one (CI), else the PATH lookup. */
-function scannerBinary(cmd: string, path: string | undefined): string | null {
-  const program = engineProgram(cmd);
-  return program.startsWith("/") ? program : whichOnPath(cmd, path);
+/** the scanner's absolute path, outside the tree it scans ({@link engineProgram}), or null. */
+function scannerBinary(cmd: string, path: string | undefined, cwd = process.cwd()): string | null {
+  try {
+    const program = engineProgram(cmd, cwd);
+    return program.startsWith("/") ? program : whichOnPath(cmd, path);
+  } catch {
+    // only inside the tree: left as the bare name, which the spawn refuses with the reason
+    return null;
+  }
 }
 
-let resolveBinary: (cmd: string, path: string | undefined) => string | null = scannerBinary;
+let resolveBinary: (cmd: string, path: string | undefined, cwd?: string) => string | null =
+  scannerBinary;
 /** tools whose binary has executed outside a network namespace this process. */
 const exposed = new Set<string>();
 
@@ -271,6 +279,8 @@ export function scannerSpawn(
   args: string[],
   overlay: Record<string, string> | null,
   needsNetwork: boolean,
+  /** the directory it will be started in */
+  cwd?: string,
 ): { cmd: string; args: string[] } {
   const bare = { cmd: engineProgram(tool), args };
   const netns = overlay && !needsNetwork ? scannerNetns() : NONE;
@@ -278,18 +288,25 @@ export function scannerSpawn(
     exposed.add(tool);
     return bare;
   }
-  const env = resolveEnv(overlay ?? "restricted");
-  const abs = resolveBinary(tool, env.PATH);
+  // under `sudo` the environment is restated from this, so the launcher's filter does not reach it
+  const env = withChildPath(
+    resolveEnv(overlay ?? "restricted") as NodeJS.ProcessEnv,
+    cwd ?? process.cwd(),
+  );
+  const abs = resolveBinary(tool, env.PATH, cwd);
   if (!abs) return bare;
   return netnsCommand(netns, abs, args, env);
 }
 
 /** The integrity probe's spawn under `tool`'s egress policy. `--version` needs
  * no network, so under deny it runs in the namespace whenever the host has one. */
-export function probeUnder(tool: string, egress: Record<string, string> | null) {
+export function probeUnder(tool: string, egress: Record<string, string> | null, cwd?: string) {
+  // under `sudo` only the overlay reaches the program, so tflint's settings go into it
+  const env =
+    tool === "tflint" ? { ...egress, ...TFLINT_VERSION_ENV } : egress ? { ...egress } : undefined;
   return (args: string[]) => ({
-    ...scannerSpawn(tool, args, egress, false),
-    env: egress ?? undefined,
+    ...scannerSpawn(tool, args, egress && env ? env : null, false, cwd),
+    env,
   });
 }
 
