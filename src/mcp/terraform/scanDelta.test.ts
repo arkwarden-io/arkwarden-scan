@@ -890,4 +890,41 @@ describe("computeScanDelta — a move across a repeated module call", () => {
     });
     expect(d.introduced).toHaveLength(introduced);
   });
+
+  it.each([
+    ["through another call of the same module is new", "n", 1],
+    ["through one call is not", "m", 0],
+  ])("a chain %s", (_name, back, introduced) => {
+    const main =
+      bucket("c") +
+      call("") +
+      call("").replace('"m"', '"n"') +
+      move("aws_s3_bucket.a", "module.m.aws_s3_bucket.x") +
+      move(`module.${back}.aws_s3_bucket.x`, "aws_s3_bucket.c");
+    const d = delta({
+      base: { "main.tf": bucket("a") },
+      head: { "main.tf": main, "m/main.tf": "" },
+      baseConcerns: [concern("main.tf", 1)],
+      headConcerns: [concern("main.tf", 1)],
+      moved: { "": parseMovedBlocks(main) },
+    });
+    expect(d.introduced).toHaveLength(introduced);
+  });
+
+  it("reads a long key list in linear time", () => {
+    const names = `${'"a" '.repeat(50_000)}!`;
+    const over = `  for_each = toset([${names}])\n`;
+    const main =
+      bucket("new").replace("{\n", `{\n${over}`) +
+      move("aws_s3_bucket.old", 'aws_s3_bucket.new["a"]');
+    const start = performance.now();
+    delta({
+      base: { "main.tf": bucket("old") },
+      head: { "main.tf": main },
+      baseConcerns: [concern("main.tf", 1)],
+      headConcerns: [concern("main.tf", 1)],
+      moved: { "": parseMovedBlocks(main) },
+    });
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 });

@@ -107,6 +107,16 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
   return out;
 }
 
+/** A moved block with both sides resolved to a module directory. */
+interface Move extends MovedBlock {
+  /** the module directory that declares it. */
+  dir: string;
+  fromDir: string;
+  toDir: string;
+  /** inside one module call and written without its key: it covers every instance of the call. */
+  wholeCall: boolean;
+}
+
 interface MoveSide {
   address: string;
   key?: string;
@@ -237,7 +247,7 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     const joined = posix.normalize(posix.join(dir || ".", source));
     return joined === "." ? "" : joined.replace(/\/$/, "");
   };
-  const moves: (MovedBlock & { fromDir: string; toDir: string })[] = [];
+  const moves: Move[] = [];
   for (const [dir, list] of input.moved ?? []) {
     for (const m of list) {
       const fromDir = m.fromModule ? moduleDir(dir, m.fromModule) : dir;
@@ -253,14 +263,14 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
       if (m.fromModule && !wholeCall && input.baseRepeated) {
         const over = input.baseRepeated(dir).get(`module.${m.fromModule}`);
         if (!over !== !m.fromModuleKey) continue;
-        if (over && hasKey(over, m.fromModuleKey) === false) continue;
+        if (over && !hadKey(over, m.fromModuleKey)) continue;
       }
       if (m.toModule && !wholeCall && input.headRepeated) {
         const over = input.headRepeated(dir).get(`module.${m.toModule}`);
         if (!over !== !m.toModuleKey) continue;
         if (over && hasKey(over, m.toModuleKey) !== true) continue;
       }
-      moves.push({ ...m, fromDir, toDir });
+      moves.push({ ...m, dir, fromDir, toDir, wholeCall });
     }
   }
 
@@ -277,11 +287,23 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     const applies = (m: MovedBlock): boolean => {
       if (!input.baseRepeated) return true;
       if (!m.fromKey) return !m.toKey || (!all && !key);
-      return all ? hasKey(over ?? "", m.fromKey) !== false : key === m.fromKey;
+      return all ? hadKey(over ?? "", m.fromKey) : key === m.fromKey;
     };
+    // a chain goes on in the same call of the module it reached, or in that module's own files
+    let last: Move | undefined;
+    const goesOn = (m: Move): boolean =>
+      !last ||
+      (!m.fromModule && m.dir === dir) ||
+      (m.dir === last.dir &&
+        m.fromModule === last.toModule &&
+        (m.wholeCall || m.fromModuleKey === last.toModuleKey));
     for (let hops = 0; hops < moves.length; hops++) {
-      const next = moves.find((m) => m.fromDir === dir && m.from === address && applies(m));
+      const next = moves.find(
+        (m) => m.fromDir === dir && m.from === address && applies(m) && goesOn(m),
+      );
       if (!next) break;
+      const through = next.wholeCall ? last?.toModuleKey : undefined;
+      last = through ? { ...next, toModuleKey: through } : next;
       dir = next.toDir;
       address = next.to;
       if (next.fromKey || next.toKey) {
@@ -531,12 +553,19 @@ export function repetitions(src: string, json: boolean): Map<string, string> {
 /** Whether something repeated `over` (`repetitions`) has the instance `key`; null when only an
  *  evaluation could tell. */
 function hasKey(over: string, key: string | undefined): boolean | null {
+  if (over.startsWith("count ") !== /^\d+$/.test(key ?? "")) return false;
   const count = /^count (\d+)$/.exec(over);
-  if (count) return /^\d+$/.test(key ?? "") && Number(key) < Number(count[1]);
-  const set = /^for_each toset\(\s*\[((?:\s*"[^"\\$%]*"\s*,?)*)\s*\]\s*\)$/.exec(over);
-  if (set) return [...(set[1] ?? "").matchAll(/"[^"]*"/g)].some((m) => m[0] === key);
+  if (count) return Number(key) < Number(count[1]);
+  const set = /^for_each toset\(\s*\[([^\]]*)\]\s*\)$/.exec(over)?.[1]?.split(",");
+  const names = set?.map((name) => name.trim()).filter((name) => name !== "");
+  if (names?.every((name) => /^"[^"\\$%]*"$/.test(name))) return names.includes(key ?? "");
   return null;
 }
+
+/** Whether a move can take the instance `key` from what was repeated `over`: known to be there, or the
+ *  only one of a conditional `count` (`var.on ? 1 : 0`). */
+const hadKey = (over: string, key: string | undefined): boolean =>
+  hasKey(over, key) ?? (over.startsWith("count ") && key === "0");
 
 /** A scan delta pinned to the commits it compared. */
 export interface GateDelta extends ScanDelta {

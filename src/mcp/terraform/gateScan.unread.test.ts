@@ -426,6 +426,18 @@ describe("the kind of address a move ends on", () => {
       bucket("new") + move("old[7]", "new"),
       1,
     ],
+    [
+      "new: from a key only an evaluation could confirm",
+      bucket("old", "  for_each = var.names\n"),
+      bucket("new") + move('old["g"]', "new"),
+      1,
+    ],
+    [
+      "renamed: from the one instance of a conditional count",
+      bucket("old", "  count = var.on ? 1 : 0\n"),
+      bucket("new") + move("old[0]", "new"),
+      0,
+    ],
     ["renamed: plain", bucket("old"), bucket("new") + move("old", "new"), 0],
     [
       "renamed: to a key it repeats",
