@@ -11039,6 +11039,8 @@ function isStringLiteral(value) {
 	if (!span || span.end !== v.length - 1) return false;
 	return !/\$\{/.test(v);
 }
+/** The objects at a place in a file in JSON syntax, which allows an array of objects wherever it takes one. */
+const jsonObjects = (value) => [value].flat().filter((v) => !!v && typeof v === "object");
 // node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/utils.js
 /**
 * Sanitizes an input into a string so it can be passed into issueCommand safely
@@ -38809,13 +38811,12 @@ function callsIn(file, snap) {
 	const text = snap.text(file, Number.POSITIVE_INFINITY);
 	if (text === null) return [];
 	if (file.endsWith(".json")) try {
-		const doc = JSON.parse(text);
-		return Object.entries(doc.module ?? {}).flatMap(([name, block]) => typeof block?.source === "string" && /^\.\.?[\\/]/.test(block.source) ? [{
+		return jsonObjects(JSON.parse(text)).flatMap((doc) => jsonObjects(doc.module)).flatMap((calls) => Object.entries(calls)).flatMap(([name, call]) => jsonObjects(call).flatMap(({ source }) => typeof source === "string" && /^\.\.?[\\/]/.test(source) ? [{
 			file,
 			line: null,
 			name,
-			source: block.source
-		}] : []);
+			source
+		}] : []));
 	} catch {
 		return [];
 	}
@@ -40150,11 +40151,9 @@ function dirFacts(snap, cwd, files) {
 		const text = read(snap, cwd, file);
 		if (file.endsWith(".json")) {
 			try {
-				const doc = JSON.parse(text);
-				for (const name of Object.keys(doc.variable ?? {})) variables.add(name);
-				for (const block of Object.values(doc.module ?? {})) {
-					const source = block.source;
-					if (typeof source === "string") addSource(source);
+				for (const doc of jsonObjects(JSON.parse(text))) {
+					for (const name of jsonObjects(doc.variable).flatMap(Object.keys)) variables.add(name);
+					for (const call of jsonObjects(doc.module).flatMap((calls) => Object.values(calls))) for (const { source } of jsonObjects(call)) if (typeof source === "string") addSource(source);
 				}
 			} catch {}
 			continue;
@@ -86601,20 +86600,25 @@ function parseMovedBlocks(hcl) {
 	for (const block of parseBlocks(hcl, ["moved"])) {
 		const attrs = new Map(topLevelAssignments(block.body).map((a) => [a.name, a.value]));
 		const written = attrs.get("from");
+		const target = attrs.get("to");
 		const from = resourceOf(written);
-		const to = resourceOf(attrs.get("to"));
+		const to = resourceOf(target);
 		if (!from || !to || from.address === to.address && from.module === to.module) continue;
 		out.push({
 			from: from.address,
 			to: to.address,
 			...from.module ? { fromModule: from.module } : {},
 			...to.module ? { toModule: to.module } : {},
-			...written?.trim().endsWith("]") ? { fromKeyed: true } : {},
-			.../^\s*module\.[A-Za-z_][\w-]*\[/.test(written ?? "") ? { fromModuleKeyed: true } : {}
+			...keyed(written) ? { fromKeyed: true } : {},
+			...moduleKeyed(written) ? { fromModuleKeyed: true } : {},
+			...keyed(target) ? { toKeyed: true } : {},
+			...moduleKeyed(target) ? { toModuleKeyed: true } : {}
 		});
 	}
 	return out;
 }
+const keyed = (ref) => !!ref?.trim().endsWith("]");
+const moduleKeyed = (ref) => /^\s*module\.[A-Za-z_][\w-]*\[/.test(ref ?? "");
 function resourceOf(ref) {
 	if (!ref) return null;
 	const bare = ref.replace(/\[[^\]]*\]/g, "");
@@ -86709,23 +86713,30 @@ function computeScanDelta(input) {
 		const repeated = input.baseRepeated;
 		if (repeated && m.fromKeyed && !repeated(fromDir).has(m.from)) continue;
 		if (repeated && m.fromModuleKeyed && !repeated(dir).has(`module.${m.fromModule}`)) continue;
+		const wholeCall = m.fromModule === m.toModule && !m.fromModuleKeyed && !m.toModuleKeyed;
+		if (input.headRepeated && m.toModule && !wholeCall) {
+			if (input.headRepeated(dir).has(`module.${m.toModule}`) !== !!m.toModuleKeyed) continue;
+		}
 		moves.push({
+			...m,
 			fromDir,
-			from: m.from,
-			toDir,
-			to: m.to
+			toDir
 		});
 	}
 	const renamed = (place) => {
 		if (place.address === null) return place;
 		let dir = place.dir;
 		let address = place.address;
+		let instance = !!input.baseRepeated?.(dir).has(address);
 		for (let hops = 0; hops < moves.length; hops++) {
 			const next = moves.find((m) => m.fromDir === dir && m.from === address);
 			if (!next) break;
 			dir = next.toDir;
 			address = next.to;
+			instance = !!next.toKeyed || instance && !next.fromKeyed;
 		}
+		const repeated = input.headRepeated;
+		if (repeated && address !== place.address && repeated(dir).has(address) !== instance) return place;
 		return {
 			dir,
 			address
@@ -86845,7 +86856,6 @@ function byLocation(a, b) {
 function declaredAddresses(hcl) {
 	return parseBlocks(hcl, ["resource", "data"]).flatMap((block) => blockAddress(block) ?? []);
 }
-const objects = (value) => [value].flat().filter((v) => !!v && typeof v === "object");
 /** The resources, data sources and module calls of a file in JSON syntax, with their bodies. */
 function jsonDeclarations(json) {
 	let doc;
@@ -86854,8 +86864,8 @@ function jsonDeclarations(json) {
 	} catch {
 		return [];
 	}
-	const entries = (value) => objects(value).flatMap((o) => Object.entries(o));
-	return objects(doc).flatMap((file) => [...["resource", "data"].flatMap((keyword) => entries(file[keyword]).flatMap(([type, named]) => entries(named).map(([name, body]) => ({
+	const entries = (value) => jsonObjects(value).flatMap((o) => Object.entries(o));
+	return jsonObjects(doc).flatMap((file) => [...["resource", "data"].flatMap((keyword) => entries(file[keyword]).flatMap(([type, named]) => entries(named).map(([name, body]) => ({
 		address: keyword === "data" ? `data.${type}.${name}` : `${type}.${name}`,
 		body
 	})))), ...entries(file.module).map(([name, body]) => ({
@@ -86870,7 +86880,7 @@ function declaredJsonAddresses(json) {
 const REPEATS = /* @__PURE__ */ new Set(["count", "for_each"]);
 /** The resources, data sources and module calls a file declares with `count` or `for_each`. */
 function repeatedAddresses(src, json) {
-	if (json) return jsonDeclarations(src).filter((d) => objects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k)))).map((d) => d.address);
+	if (json) return jsonDeclarations(src).filter((d) => jsonObjects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k)))).map((d) => d.address);
 	return parseBlocks(src, [
 		"resource",
 		"data",
@@ -88777,6 +88787,7 @@ function deltaOf(cwd, base, head, baseConcerns) {
 	const addresses = addressesByDir(cwd, declared);
 	const baseAddresses = addressesByDir(base.cwd, declared);
 	const baseRepeated = addressesByDir(base.cwd, repeatedAddresses);
+	const headRepeated = addressesByDir(cwd, repeatedAddresses);
 	return computeScanDelta({
 		base: baseConcerns.filter((c) => !c.suppression),
 		head: head.filter((c) => !c.suppression),
@@ -88786,7 +88797,8 @@ function deltaOf(cwd, base, head, baseConcerns) {
 		moduleSources: (dir) => modules.get(dir) ?? /* @__PURE__ */ new Map(),
 		headAddresses: (dir) => addresses.get(dir) ?? /* @__PURE__ */ new Set(),
 		baseAddresses: (dir) => baseAddresses.get(dir) ?? /* @__PURE__ */ new Set(),
-		baseRepeated: (dir) => baseRepeated.get(dir) ?? /* @__PURE__ */ new Set()
+		baseRepeated: (dir) => baseRepeated.get(dir) ?? /* @__PURE__ */ new Set(),
+		headRepeated: (dir) => headRepeated.get(dir) ?? /* @__PURE__ */ new Set()
 	});
 }
 /**
