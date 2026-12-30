@@ -488,8 +488,10 @@ codebase inherited rather than authored is exactly where one is likely to be sit
 major bump adds, renames and removes the resources it manages, so this is the constraint kind where
 floating costs the most.
 
-Git-sourced modules are not judged here: a `?ref=` pins by tag or SHA and has no major to cross.
-That question is module **provenance**, and is reported there.
+Git-sourced modules are not judged here, or by any other rule in this pack: a `?ref=` pins by tag or
+SHA and has no major to cross. The scanners ArkWarden runs do report them: Checkov when the source
+has no commit hash (`CKV_TF_1`) or no version tag (`CKV_TF_2`), and TFLint when it has no `ref` or
+names a default branch (`terraform_module_pinned_source`).
 
 ### Scope, and the fallback that matters
 

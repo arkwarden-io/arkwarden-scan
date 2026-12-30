@@ -80841,8 +80841,8 @@ function spansMajors(constraint) {
 * or they disagree about the same file.
 *
 * REGISTRY MODULES ONLY. A git module pins through `?ref=`, which has entirely
-* different semantics — a ref has no major to cross — and is [[classifyRef]]'s
-* question, reported through module provenance rather than here.
+* different semantics: a ref has no major to cross. No native rule judges it;
+* Checkov (CKV_TF_1, CKV_TF_2) and TFLint (terraform_module_pinned_source) do.
 */
 /** the 1-based line of a `module "<name>"` header in a file. */
 function moduleLine(hcl, name) {
