@@ -34,6 +34,7 @@ import {
   jsonObjects,
   parseBlocks,
   topLevelAssignments,
+  topLevelEntries,
 } from "#src/mcp/terraform/hcl";
 import { namedBlockAt, type ReadRepoFile } from "#src/mcp/terraform/lineage";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
@@ -65,18 +66,18 @@ export interface MovedBlock {
   fromModule?: string;
   /** `to` lives in this module call of the declaring module. */
   toModule?: string;
-  /** `from` names one instance of a resource (`a.b["x"]`). */
-  fromKeyed?: true;
-  /** `from` names one instance of a module call (`module.m["x"].a.b`). */
-  fromModuleKeyed?: true;
-  /** `to` names one instance of a resource. */
-  toKeyed?: true;
-  /** `to` names one instance of a module call. */
-  toModuleKeyed?: true;
+  /** the key as written when `from` names one instance of a resource (`a.b["x"]` → `"x"`). */
+  fromKey?: string;
+  /** the key when `from` goes through one instance of a module call (`module.m["x"].a.b`). */
+  fromModuleKey?: string;
+  /** the key when `to` names one instance of a resource. */
+  toKey?: string;
+  /** the key when `to` goes through one instance of a module call. */
+  toModuleKey?: string;
 }
 
 /**
- * The resource-level `moved {}` blocks in one file, with instance keys dropped:
+ * The resource-level `moved {}` blocks in one file, addressed without instance keys:
  * a `count` → `for_each` migration moves `a[0]` to `a["x"]`, which is the same
  * resource to a finding. A side inside one module call (`module.data.aws_s3_bucket.raw`)
  * keeps the call's name, so a move into or out of a local module can be followed.
@@ -97,28 +98,36 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
       to: to.address,
       ...(from.module ? { fromModule: from.module } : {}),
       ...(to.module ? { toModule: to.module } : {}),
-      ...(keyed(written) ? { fromKeyed: true as const } : {}),
-      ...(moduleKeyed(written) ? { fromModuleKeyed: true as const } : {}),
-      ...(keyed(target) ? { toKeyed: true as const } : {}),
-      ...(moduleKeyed(target) ? { toModuleKeyed: true as const } : {}),
+      ...(from.key ? { fromKey: from.key } : {}),
+      ...(from.moduleKey ? { fromModuleKey: from.moduleKey } : {}),
+      ...(to.key ? { toKey: to.key } : {}),
+      ...(to.moduleKey ? { toModuleKey: to.moduleKey } : {}),
     });
   }
   return out;
 }
 
-const keyed = (ref: string | undefined): boolean => !!ref?.trim().endsWith("]");
-const moduleKeyed = (ref: string | undefined): boolean =>
-  /^\s*module\.[A-Za-z_][\w-]*\[/.test(ref ?? "");
+interface MoveSide {
+  address: string;
+  key?: string;
+  module?: string;
+  moduleKey?: string;
+}
 
-function resourceOf(ref: string | undefined): { address: string; module?: string } | null {
+function resourceOf(ref: string | undefined): MoveSide | null {
   if (!ref) return null;
-  const bare = ref.replace(/\[[^\]]*\]/g, "");
-  const m = /^(?:module\.([A-Za-z_][\w-]*)\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)$/.exec(
-    bare,
-  );
+  const m =
+    /^\s*(?:module\.([A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\s*$/.exec(
+      ref,
+    );
   // `module.a` alone is a whole-module move, not a resource named "a"
-  if (!m?.[2] || m[2].startsWith("module.")) return null;
-  return m[1] ? { address: m[2], module: m[1] } : { address: m[2] };
+  if (!m?.[3] || m[3].startsWith("module.")) return null;
+  return {
+    address: m[3],
+    ...(m[4] ? { key: m[4].trim() } : {}),
+    ...(m[1] ? { module: m[1] } : {}),
+    ...(m[2] ? { moduleKey: m[2].trim() } : {}),
+  };
 }
 
 /**
@@ -166,12 +175,11 @@ export interface ScanDeltaInput {
   /** every resource address declared in a base module directory; a resource
    *  already there is not the new end of a rename. Absent = not checked. */
   baseAddresses?: (dir: string) => ReadonlySet<string>;
-  /** the base resources and module calls (`module.m`) declared with `count` or `for_each`
-   *  (`repeatedAddresses`); only they have instances a move can name. Absent = not checked. */
-  baseRepeated?: (dir: string) => ReadonlySet<string>;
-  /** the same for the head: a move must end on the kind of address the head declares.
-   *  Absent = not checked. */
-  headRepeated?: (dir: string) => ReadonlySet<string>;
+  /** the base resources and module calls (`module.m`) declared with `count` or `for_each`, with
+   *  what they repeat over (`repetitions`). Absent = the keys of a move are not checked. */
+  baseRepeated?: (dir: string) => ReadonlyMap<string, string>;
+  /** the same for the head. Absent = not checked. */
+  headRepeated?: (dir: string) => ReadonlyMap<string, string>;
 }
 
 const dirOf = (file: string): string => {
@@ -239,16 +247,18 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
       // the base already declared was not renamed into place: such a block hides nothing
       if (input.headAddresses?.(fromDir).has(m.from)) continue;
       if (input.baseAddresses?.(toDir).has(m.to)) continue;
-      // nor can it name an instance of what the base never repeated
-      const repeated = input.baseRepeated;
-      if (repeated && m.fromKeyed && !repeated(fromDir).has(m.from)) continue;
-      if (repeated && m.fromModuleKeyed && !repeated(dir).has(`module.${m.fromModule}`)) continue;
-      // a target in a module call must name an instance exactly when the head repeats the call;
-      // a move inside one call, named without a key, covers all its instances
-      const wholeCall = m.fromModule === m.toModule && !m.fromModuleKeyed && !m.toModuleKeyed;
-      if (input.headRepeated && m.toModule && !wholeCall) {
-        const calls = input.headRepeated(dir).has(`module.${m.toModule}`);
-        if (calls !== !!m.toModuleKeyed) continue;
+      // a side inside a module call names an instance exactly when that call is repeated; a move
+      // inside one call, written without keys, covers all its instances
+      const wholeCall = m.fromModule === m.toModule && !m.fromModuleKey && !m.toModuleKey;
+      if (m.fromModule && !wholeCall && input.baseRepeated) {
+        const over = input.baseRepeated(dir).get(`module.${m.fromModule}`);
+        if (!over !== !m.fromModuleKey) continue;
+        if (over && hasKey(over, m.fromModuleKey) === false) continue;
+      }
+      if (m.toModule && !wholeCall && input.headRepeated) {
+        const over = input.headRepeated(dir).get(`module.${m.toModule}`);
+        if (!over !== !m.toModuleKey) continue;
+        if (over && hasKey(over, m.toModuleKey) !== true) continue;
       }
       moves.push({ ...m, fromDir, toDir });
     }
@@ -259,20 +269,32 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     // follow a chain (a → b, b → c); the bound stops a cycle
     let dir = place.dir;
     let address = place.address;
-    // whether the object sits at an instance address (`a.b["x"]`): a move without keys keeps it
-    let instance = !!input.baseRepeated?.(dir).has(address);
+    // what the base repeats it over, and the one instance a move picked: a move that writes a key on
+    // either side moves one instance, one that writes none moves whatever is there
+    const over = input.baseRepeated?.(dir).get(address);
+    let all = over !== undefined;
+    let key: string | undefined;
+    const applies = (m: MovedBlock): boolean => {
+      if (!input.baseRepeated) return true;
+      if (!m.fromKey) return !m.toKey || (!all && !key);
+      return all ? hasKey(over ?? "", m.fromKey) !== false : key === m.fromKey;
+    };
     for (let hops = 0; hops < moves.length; hops++) {
-      const next = moves.find((m) => m.fromDir === dir && m.from === address);
+      const next = moves.find((m) => m.fromDir === dir && m.from === address && applies(m));
       if (!next) break;
       dir = next.toDir;
       address = next.to;
-      instance = !!next.toKeyed || (instance && !next.fromKeyed);
+      if (next.fromKey || next.toKey) {
+        all = false;
+        key = next.toKey;
+      }
     }
-    // Terraform destroys an object moved to `new["x"]` when `new` has no `count` or `for_each`,
-    // or to `new` when it has: a new resource, not a renamed one
-    const repeated = input.headRepeated;
-    if (repeated && address !== place.address && repeated(dir).has(address) !== instance) {
-      return place;
+    // Terraform destroys an object moved to an address the head does not have (`new["x"]` without
+    // that key, `new` with a `count`) and creates another: a new resource, not a renamed one
+    if (input.headRepeated && address !== place.address) {
+      const now = input.headRepeated(dir).get(address);
+      const kept = key ? !!now && hasKey(now, key) === true : now === (all ? over : undefined);
+      if (!kept) return place;
     }
     return { dir, address };
   };
@@ -480,20 +502,40 @@ export function declaredJsonAddresses(json: string): string[] {
 
 const REPEATS = new Set(["count", "for_each"]);
 
-/** The resources, data sources and module calls a file declares with `count` or `for_each`. */
-export function repeatedAddresses(src: string, json: boolean): string[] {
+/** The resources, data sources and module calls a file declares with `count` or `for_each`, by
+ *  address, with what each repeats over as written (`count 2`, `for_each toset(["a"])`). */
+export function repetitions(src: string, json: boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  const add = (address: string, name: string, value: string | null) => {
+    if (REPEATS.has(name)) out.set(address, `${name} ${(value ?? "").trim()}`);
+  };
   if (json) {
-    return jsonDeclarations(src)
-      .filter((d) =>
-        jsonObjects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k))),
-      )
-      .map((d) => d.address);
+    for (const { address, body } of jsonDeclarations(src)) {
+      for (const [name, value] of jsonObjects(body).flatMap((o) => Object.entries(o))) {
+        const text = typeof value === "string" ? value : JSON.stringify(value);
+        add(address, name, text.replace(/^\$\{([^{}]*)\}$/, "$1"));
+      }
+    }
+    return out;
   }
-  return parseBlocks(src, ["resource", "data", "module"])
-    .filter((block) => topLevelAssignments(block.body).some((a) => REPEATS.has(a.name)))
-    .flatMap((block) =>
-      block.keyword === "module" ? `module.${block.labels[0]}` : (blockAddress(block) ?? []),
-    );
+  for (const block of parseBlocks(src, ["resource", "data", "module"])) {
+    const address = block.keyword === "module" ? `module.${block.labels[0]}` : blockAddress(block);
+    if (!address) continue;
+    for (const entry of topLevelEntries(block.body)) {
+      if (entry.kind === "attr") add(address, entry.name, entry.value);
+    }
+  }
+  return out;
+}
+
+/** Whether something repeated `over` (`repetitions`) has the instance `key`; null when only an
+ *  evaluation could tell. */
+function hasKey(over: string, key: string | undefined): boolean | null {
+  const count = /^count (\d+)$/.exec(over);
+  if (count) return /^\d+$/.test(key ?? "") && Number(key) < Number(count[1]);
+  const set = /^for_each toset\(\s*\[((?:\s*"[^"\\$%]*"\s*,?)*)\s*\]\s*\)$/.exec(over);
+  if (set) return [...(set[1] ?? "").matchAll(/"[^"]*"/g)].some((m) => m[0] === key);
+  return null;
 }
 
 /** A scan delta pinned to the commits it compared. */

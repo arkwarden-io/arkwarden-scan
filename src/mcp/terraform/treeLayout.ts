@@ -117,6 +117,24 @@ export function isWithin(dir: string, ancestor: string): boolean {
   return ancestor === "" || dir === ancestor || dir.startsWith(`${ancestor}/`);
 }
 
+/** The keys written in a JSON text, repeated ones included. */
+function writtenKeys(json: string): number {
+  let keys = 0;
+  for (const m of json.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)) if (m[1]) keys++;
+  return keys;
+}
+
+function keyCount(value: unknown): number {
+  let keys = 0;
+  const queue = [value];
+  for (let v = queue.pop(); v !== undefined; v = queue.pop()) {
+    if (!v || typeof v !== "object") continue;
+    if (!Array.isArray(v)) keys += Object.keys(v).length;
+    for (const inner of Object.values(v)) queue.push(inner);
+  }
+  return keys;
+}
+
 /** Local module sources and declared variable names of one directory's configuration. */
 function dirFacts(
   snap: TreeSnapshot,
@@ -138,11 +156,15 @@ function dirFacts(
     const text = read(snap, cwd, file);
     if (file.endsWith(".json")) {
       try {
-        for (const doc of jsonObjects(JSON.parse(text))) {
+        const parsed: unknown = JSON.parse(text);
+        // Terraform merges a key written twice; JSON.parse keeps the last and hides the first
+        if (writtenKeys(text) !== keyCount(parsed)) unattributable.push(`${file} (a repeated key)`);
+        for (const doc of jsonObjects(parsed)) {
           for (const name of jsonObjects(doc.variable).flatMap(Object.keys)) variables.add(name);
           for (const call of jsonObjects(doc.module).flatMap((calls) => Object.values(calls))) {
             for (const { source } of jsonObjects(call)) {
               if (typeof source === "string") addSource(source);
+              else unattributable.push(`${file} (a module call without a source)`);
             }
           }
         }

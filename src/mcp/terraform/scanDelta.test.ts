@@ -8,7 +8,7 @@ import {
   localModuleSources,
   type MovedBlock,
   parseMovedBlocks,
-  repeatedAddresses,
+  repetitions,
   type ScanDeltaInput,
   undeclaredRenames,
 } from "#src/mcp/terraform/scanDelta";
@@ -63,8 +63,8 @@ function delta(input: {
     baseAddresses: (dir) =>
       new Set(inDir(dir, input.base).flatMap(([, src]) => declaredAddresses(src))),
     baseRepeated: (dir) =>
-      new Set(inDir(dir, input.base).flatMap(([, src]) => repeatedAddresses(src, false))),
-    headRepeated: (dir) => new Set(inDir(dir).flatMap(([, src]) => repeatedAddresses(src, false))),
+      new Map(inDir(dir, input.base).flatMap(([, src]) => [...repetitions(src, false)])),
+    headRepeated: (dir) => new Map(inDir(dir).flatMap(([, src]) => [...repetitions(src, false)])),
   };
   const d = computeScanDelta(args);
   const view = (list: typeof d.introduced) =>
@@ -199,12 +199,10 @@ describe("computeScanDelta — base/head pairs", () => {
   });
 
   it("reads which declarations are repeated, in both syntaxes", () => {
-    expect(
-      repeatedAddresses('module "m" {\n  for_each = var.x\n}\nresource "a" "b" {\n}\n', false),
-    ).toEqual(["module.m"]);
-    expect(repeatedAddresses('{"resource": {"a": {"b": {"count": 2}, "c": {}}}}', true)).toEqual([
-      "a.b",
-    ]);
+    const hcl = 'module "m" {\n  for_each = toset([\n    "x"\n  ])\n}\nresource "a" "b" {\n}\n';
+    expect([...repetitions(hcl, false).keys()]).toEqual(["module.m"]);
+    const json = '{"resource": {"a": {"b": {"count": 2}, "c": {}}}}';
+    expect([...repetitions(json, true)]).toEqual([["a.b", "count 2"]]);
   });
 
   it("a rename declared with moved {} is not new", () => {
@@ -386,7 +384,7 @@ describe("parseMovedBlocks", () => {
     expect(parseMovedBlocks(hcl)).toEqual([
       { from: "aws_s3_bucket.a", to: "aws_s3_bucket.b" },
       { from: "data.aws_iam_policy_document.x", to: "data.aws_iam_policy_document.y" },
-      { from: "aws_instance.web", to: "aws_instance.app", fromKeyed: true, toKeyed: true },
+      { from: "aws_instance.web", to: "aws_instance.app", fromKey: "0", toKey: '"a"' },
     ]);
   });
 
@@ -848,5 +846,48 @@ describe("parseMovedBlocks and declaredAddresses — edges", () => {
     const hcl =
       'resource "aws_s3_bucket" "a" {}\ndata "aws_iam_policy_document" "p" {}\nresource "broken" {}\n';
     expect(declaredAddresses(hcl)).toEqual(["aws_s3_bucket.a", "data.aws_iam_policy_document.p"]);
+  });
+});
+
+describe("computeScanDelta — a move across a repeated module call", () => {
+  const call = (repeat: string) => `module "m" {\n  source = "./m"\n${repeat}}\n`;
+  const count = "  count  = 1\n";
+  const move = (from: string, to: string) => `moved {\n  from = ${from}\n  to   = ${to}\n}\n`;
+  const inside = (key = "") => `module.m${key}.aws_s3_bucket.b`;
+
+  it.each([
+    ["out of a counted call without its key is new", count, inside(), 1],
+    ["out of a key the call does not have is new", count, inside("[3]"), 1],
+    ["out of a key of a plain call is new", "", inside("[0]"), 1],
+    ["out of its one instance is not", count, inside("[0]"), 0],
+    ["out of a plain call is not", "", inside(), 0],
+  ])("%s", (_name, repeat, from, introduced) => {
+    const main = bucket("b") + call(repeat) + move(from, "aws_s3_bucket.b");
+    const d = delta({
+      base: { "main.tf": call(repeat), "m/main.tf": bucket("b") },
+      head: { "main.tf": main, "m/main.tf": "" },
+      baseConcerns: [concern("m/main.tf", 1)],
+      headConcerns: [concern("main.tf", 1)],
+      moved: { "": parseMovedBlocks(main) },
+    });
+    expect(d.introduced).toHaveLength(introduced);
+  });
+
+  it.each([
+    ["into a counted call without a key is new", count, inside(), 1],
+    ["into a key of a plain call is new", "", inside('["g"]'), 1],
+    ["into a key the call does not have is new", count, inside("[1]"), 1],
+    ["into its one instance is not", count, inside("[0]"), 0],
+    ["into a plain call is not", "", inside(), 0],
+  ])("%s", (_name, repeat, to, introduced) => {
+    const main = call(repeat) + move("aws_s3_bucket.b", to);
+    const d = delta({
+      base: { "main.tf": bucket("b") },
+      head: { "main.tf": main, "m/main.tf": bucket("b") },
+      baseConcerns: [concern("main.tf", 1)],
+      headConcerns: [concern("m/main.tf", 1)],
+      moved: { "": parseMovedBlocks(main) },
+    });
+    expect(d.introduced).toHaveLength(introduced);
   });
 });

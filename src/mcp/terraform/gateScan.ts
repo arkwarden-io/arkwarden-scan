@@ -19,7 +19,7 @@ import {
   localModuleSources,
   type MovedBlock,
   parseMovedBlocks,
-  repeatedAddresses,
+  repetitions,
 } from "#src/mcp/terraform/scanDelta";
 import { runScannersCached } from "#src/mcp/terraform/scannerCache";
 import {
@@ -639,24 +639,29 @@ async function secretsOf(
 }
 
 /** What `declaredIn` reads from each module directory's configuration, in HCL or JSON syntax. */
-function addressesByDir(
+function byDir<T>(
   cwd: string,
-  declaredIn: (src: string, json: boolean) => string[],
-): Map<string, Set<string>> {
+  read: (src: string, json: boolean) => ReadonlyMap<string, T>,
+): Map<string, Map<string, T>> {
   const { calledFiles, outsideFiles } = treeLayout(cwd);
-  const read = repoFileReader(cwd);
-  const out = new Map<string, Set<string>>();
+  const readFile = repoFileReader(cwd);
+  const out = new Map<string, Map<string, T>>();
   for (const rel of [...configurationFiles(cwd), ...calledFiles, ...outsideFiles]) {
-    const src = read(rel);
+    const src = readFile(rel);
     if (src === null) continue;
     const dir = posix.dirname(rel.replace(/\\/g, "/"));
     const key = dir === "." ? "" : dir;
-    const set = out.get(key) ?? new Set<string>();
-    for (const a of declaredIn(src, rel.endsWith(".json"))) set.add(a);
-    out.set(key, set);
+    out.set(key, new Map([...(out.get(key) ?? []), ...read(src, rel.endsWith(".json"))]));
   }
   return out;
 }
+
+const addressesByDir = (cwd: string, declaredIn: (src: string, json: boolean) => string[]) =>
+  new Map(
+    [...byDir(cwd, (src, json) => new Map(declaredIn(src, json).map((a) => [a, true])))].map(
+      ([dir, found]) => [dir, new Set(found.keys())],
+    ),
+  );
 
 /** Match the two scans (`scanDelta.ts`), with what the head's configuration says moved. */
 function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns: Concern[]) {
@@ -676,8 +681,8 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     json ? declaredJsonAddresses(src) : declaredAddresses(src);
   const addresses = addressesByDir(cwd, declared);
   const baseAddresses = addressesByDir(base.cwd, declared);
-  const baseRepeated = addressesByDir(base.cwd, repeatedAddresses);
-  const headRepeated = addressesByDir(cwd, repeatedAddresses);
+  const baseRepeated = byDir(base.cwd, repetitions);
+  const headRepeated = byDir(cwd, repetitions);
   return computeScanDelta({
     base: baseConcerns.filter((c) => !c.suppression),
     head: head.filter((c) => !c.suppression),
@@ -687,8 +692,8 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     moduleSources: (dir) => modules.get(dir) ?? new Map(),
     headAddresses: (dir) => addresses.get(dir) ?? new Set(),
     baseAddresses: (dir) => baseAddresses.get(dir) ?? new Set(),
-    baseRepeated: (dir) => baseRepeated.get(dir) ?? new Set(),
-    headRepeated: (dir) => headRepeated.get(dir) ?? new Set(),
+    baseRepeated: (dir) => baseRepeated.get(dir) ?? new Map(),
+    headRepeated: (dir) => headRepeated.get(dir) ?? new Map(),
   });
 }
 

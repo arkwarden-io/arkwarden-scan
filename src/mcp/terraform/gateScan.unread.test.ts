@@ -264,10 +264,27 @@ describe("a module call in JSON syntax", () => {
     ["an array of calls", { module: [{ sg: call }] }],
     ["an array of bodies", { module: { sg: [call] } }],
     ["an array of files", [{ module: { sg: call } }]],
+    ["nested arrays", { module: [[{ sg: [[call]] }]] }],
   ])("is followed when written as %s", (_name, doc) => {
     const cwd = makeDir({ "main.tf.json": JSON.stringify(doc), "modules/sg/main.tf": TF });
     expect(scopeFor([treeLayout(cwd)], ["main.tf.json"])).toEqual(["", "modules/sg"]);
     expect(localModuleClosure(cwd).calls.map((c) => [c.name, c.exists])).toEqual([["sg", true]]);
+  });
+});
+
+describe("a JSON file that hides a module call", () => {
+  it.each([
+    [
+      "behind a second module key",
+      '{"module": {"sg": {"source": "./modules/sg"}}, "module": {"x": {"source": "a/b/aws"}}}',
+      1,
+    ],
+    ["behind an escaped second key", '{"module": {}, "\\u006dodule": {}}', 1],
+    ["behind a source that is no string", '{"module": {"sg": {"source": ["./modules/sg"]}}}', 1],
+    ["(control) with a colon in a string", '{"locals": {"a": "x\\": y", "b": "\\":"}}', 0],
+  ])("is unattributable: %s", (_name, json, gaps) => {
+    const cwd = makeDir({ "main.tf.json": json, "modules/sg/main.tf": TF });
+    expect(treeLayout(cwd).unattributableSources).toHaveLength(gaps);
   });
 });
 
@@ -373,6 +390,42 @@ describe("the kind of address a move ends on", () => {
       bucket("new") + move("old", "new"),
       1,
     ],
+    [
+      "new: to a number it does not reach",
+      bucket("old"),
+      bucket("new", count) + move("old", "new[5]"),
+      1,
+    ],
+    [
+      "new: to a key it does not have",
+      bucket("old"),
+      bucket("new", each) + move("old", 'new["g"]'),
+      1,
+    ],
+    [
+      "new: to a key only an evaluation could confirm",
+      bucket("old"),
+      bucket("new", "  for_each = var.names\n") + move("old", 'new["x"]'),
+      1,
+    ],
+    [
+      "new: from all instances to one",
+      bucket("old", count),
+      bucket("new", each) + move("old", 'new["x"]'),
+      1,
+    ],
+    [
+      "new: from all instances to others",
+      bucket("old", count),
+      bucket("new", each) + move("old", "new"),
+      1,
+    ],
+    [
+      "new: from a number it does not reach",
+      bucket("old", count),
+      bucket("new") + move("old[7]", "new"),
+      1,
+    ],
     ["renamed: plain", bucket("old"), bucket("new") + move("old", "new"), 0],
     [
       "renamed: to a key it repeats",
@@ -384,6 +437,12 @@ describe("the kind of address a move ends on", () => {
       "renamed: from one key to none",
       bucket("old", count),
       bucket("new") + move("old[0]", "new"),
+      0,
+    ],
+    [
+      "renamed: from one instance to one, through another",
+      bucket("old", count),
+      bucket("new", each) + move("old[0]", 'mid["m"]') + move('mid["m"]', 'new["x"]'),
       0,
     ],
     [
