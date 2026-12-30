@@ -47,7 +47,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/errors.js
+// node_modules/.pnpm/@arkwarden+core@0.3.7/node_modules/@arkwarden/core/dist/errors.js
 /**
 * The one definition of "turn an unknown thrown value into a string".
 *
@@ -182,7 +182,7 @@ function flavorToolSelection(flavor, options) {
 	if (extra) tokens.push(extra);
 	return tokens.length > 0 ? tokens.join(",") : void 0;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/allowList.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/allowList.js
 /**
 * The syntax of a network allow-list: what an entry may be, how a written list is read, and the
 * policy a sandboxed command's network follows. Pure, with no imports, so a host's
@@ -284,7 +284,7 @@ function isShellNetworkHost(entry) {
 function assertShellNetworkHosts(hosts) {
 	for (const entry of hosts) if (typeof entry !== "string" || !isShellNetworkHost(entry)) throw new Error(`the shell network allow-list entry ${JSON.stringify(entry)} is not valid (a lower-case host name, or "*." and one; never a bare "*", an IP address or a wildcard over a public suffix such as "*.co.uk"); refusing to start with it`);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/egressProxy.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/egressProxy.js
 /**
 * The one way out of a sandboxed shell's network namespace.
 *
@@ -639,7 +639,7 @@ function defaultOpen(address, family) {
 		family
 	});
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/host.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/host.js
 let installed$1;
 /** The installed host's `credentialEnv`, as it was when the host was set. */
 let installedCredentials;
@@ -681,7 +681,7 @@ function hostCredentialEnv() {
 	getSandboxHost();
 	return installedCredentials;
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/logger.js
+// node_modules/.pnpm/@arkwarden+core@0.3.7/node_modules/@arkwarden/core/dist/logger.js
 /**
 * The injectable logger seam.
 *
@@ -713,8 +713,8 @@ function format(args) {
 		}
 	}).join(" ");
 }
-const RUNNER_COMMAND_AT_LINE_START = new RegExp(`^([\\t\\v\\f \\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\ufeff\\u0085${String.fromCharCode(28, 29, 30, 31)}]*)(?=::|##\\[)`, "gmu");
-const RUNNER_COMMAND_ANYWHERE = /(##)(?=vso\[)/giu;
+const RUNNER_COMMAND_AT_LINE_START = new RegExp(`^([\\t\\v\\f \\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\ufeff\\u0085${String.fromCharCode(28, 29, 30, 31)}]*)(?=::)`, "gmu");
+const RUNNER_COMMAND_ANYWHERE = /(##)(?=(?:vso)?\[)/giu;
 /**
 * `text` with a zero-width space inside anything a runner would read as a command, so it
 * stays readable but is no longer one. Applying it twice changes nothing more.
@@ -765,7 +765,7 @@ const log$1 = {
 	success: (...args) => current.success(...defused(args)),
 	debug: (...args) => current.debug(...defused(args))
 };
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/network.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/network.js
 /**
 * The network of a sandboxed shell.
 *
@@ -1192,7 +1192,7 @@ function defaultShellNetworkPolicy() {
 		extra: []
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/env.js
+// node_modules/.pnpm/@arkwarden+core@0.3.7/node_modules/@arkwarden/core/dist/env.js
 /**
 * A directory path held in `envVar`, or undefined when unset. Unlike
 * {@link readEnv} this does NOT trim: a path may legitimately end in a space on
@@ -1360,7 +1360,7 @@ function readInputs(env) {
 		apiToken: input(env, "api-token")
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
 /** The directories the sandbox's launcher programs are looked up in, in order. */
 const TRUSTED_DIRS = [
 	"/usr/sbin",
@@ -1482,7 +1482,7 @@ function findBinaryOutsideRoots(name, pathValue, roots, probe) {
 		} catch {}
 	}
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/seal.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/seal.js
 /** wrap `s` as a single-quoted shell token (`'` → `'\''`). */
 function shSingleQuote(s) {
 	return `'${s.replace(/'/g, "'\\''")}'`;
@@ -1747,7 +1747,7 @@ function reenterCommand(cwd) {
 * Directories and files under the runner's real home that hold credentials a step may have
 * left there: the CLIs' config (`gh`, gcloud and the rest live in `.config`), the cloud
 * credentials, the container and cluster configs, ssh and gpg keys, and the plain-text
-* credential files of git, npm, yarn, pip, cargo, Maven, Terraform and OpenTofu, Vault, Postgres
+* credential files of git, npm, yarn, pip, gem, NuGet, wget, cargo, Maven, Gradle, Terraform and OpenTofu, Vault, Postgres
 * and curl. It must stay a superset of `RUNNER_HOME_READ_TARGETS` in `nativeFsDenies.ts`, the
 * files the agent's native Read is denied (a test holds the two together). The host adds the ones
 * its own tools write (`HomeCredentialPaths`); it cannot take one of these away.
@@ -1761,7 +1761,8 @@ const HOME_HIDDEN_DIRS = [
 	".ssh",
 	".gnupg",
 	".terraform.d",
-	".tofu.d"
+	".tofu.d",
+	".nuget/NuGet"
 ];
 const HOME_HIDDEN_FILES = [
 	".netrc",
@@ -1776,8 +1777,15 @@ const HOME_HIDDEN_FILES = [
 	".cargo/credentials.toml",
 	".m2/settings.xml",
 	".m2/settings-security.xml",
+	".gradle/gradle.properties",
 	".bunfig.toml",
-	".pgpass"
+	".pgpass",
+	".pip/pip.conf",
+	".wgetrc",
+	".curlrc",
+	".gemrc",
+	".gem/credentials",
+	".local/share/gem/credentials"
 ];
 /**
 * `name` as a path inside a home, or a throw: a cover meant for the home must stay in it. A
@@ -1809,7 +1817,7 @@ function homeRelative(name) {
 * holds or sits inside a workspace is left alone, and one that exists but cannot be covered
 * ends the launch. A host path that is not inside the home throws, whatever the home.
 */
-function homeSealCommands(home, workspaces, mount, hostPaths = {}, exists = isDirectory) {
+function homeSealCommands(home, workspaces, mount, hostPaths = {}, exists = isDirectory$1) {
 	const hostDirs = (hostPaths.dirs ?? []).map(homeRelative);
 	const hostFiles = (hostPaths.files ?? []).map(homeRelative);
 	if (!home || !isAbsolute(home)) return "";
@@ -1854,7 +1862,7 @@ function privateHomeCommands(home, mount, owner) {
 	const failed = shSingleQuote(`the sandbox could not give the command a home of its own at ${home}, so it was not started`);
 	return `${shSingleQuote(mount)} -t tmpfs -o mode=0700,uid=${owner.uid},gid=${owner.gid} tmpfs ${shSingleQuote(home)} || { echo ${failed} >&2; exit 125; };`;
 }
-function isDirectory(path) {
+function isDirectory$1(path) {
 	try {
 		return statSync(path).isDirectory();
 	} catch {
@@ -1872,7 +1880,11 @@ function toolInstallDirs(env, workspaces, probe = {}) {
 	const realpath = probe.realpath ?? ((path) => realpathSync(path));
 	const roots = workspaces.filter(Boolean).map((root) => safeRealpath(root, realpath));
 	const out = /* @__PURE__ */ new Set();
-	for (const entry of [env.PIPX_HOME, env.PIPX_BIN_DIR]) {
+	for (const entry of [
+		env.PIPX_HOME,
+		env.PIPX_BIN_DIR,
+		env.RUNNER_TOOL_CACHE
+	]) {
 		if (!entry || !isAbsolute(entry)) continue;
 		try {
 			const real = realpath(entry);
@@ -1882,6 +1894,106 @@ function toolInstallDirs(env, workspaces, probe = {}) {
 		} catch {}
 	}
 	return [...out];
+}
+/** Directories too wide to seal as one tool's install: the file alone is sealed there. */
+const SHARED_DIRS = [
+	"/",
+	"/home",
+	"/opt",
+	"/tmp",
+	"/usr",
+	"/usr/lib",
+	"/usr/lib64",
+	"/usr/local",
+	"/usr/local/lib",
+	"/usr/local/share",
+	"/usr/share",
+	"/var"
+];
+/**
+* The installs behind the links in the PATH directories. A read-only `bin` does not protect a
+* tool whose link points at a file somewhere else, so for each link to a file that the user
+* could change, what holds that file is sealed too: the outermost `node_modules` it is in, else
+* the parent of its `bin` directory, else its directory, and the file alone where that would be
+* a shared directory, the home, or one that holds a workspace. A target inside a workspace is
+* the agent's to write and is left alone, as is one only root can change.
+*
+* A directory that holds a link on the way (`current -> v1`) is sealed as well, or the link
+* could be pointed elsewhere. Not where it is shared, the home, or holds a workspace.
+*/
+function linkedToolDirs(pathValue, workspaces, home, probe = {}) {
+	const rootControlled = probe.isRootControlled ?? ((path) => isRootControlled(path));
+	const realpath = (path) => realpathSync(path);
+	const roots = workspaces.filter(Boolean).map((root) => safeRealpath(root, realpath));
+	const shared = new Set(SHARED_DIRS);
+	if (home && isAbsolute(home)) shared.add(safeRealpath(home, realpath));
+	const out = /* @__PURE__ */ new Set();
+	const holders = /* @__PURE__ */ new Set();
+	const entries = new Set((pathValue ?? "").split(":").filter((entry) => isAbsolute(entry)));
+	for (const entry of entries) {
+		for (const holder of linkHolders(entry)) holders.add(holder);
+		let links;
+		try {
+			links = readdirSync(entry, { withFileTypes: true }).filter((item) => item.isSymbolicLink()).map((item) => join(entry, item.name));
+		} catch {
+			continue;
+		}
+		for (const link of links) {
+			let target;
+			try {
+				target = realpathSync(link);
+				if (!statSync(target).isFile()) continue;
+			} catch {
+				continue;
+			}
+			for (const holder of linkHolders(link)) holders.add(holder);
+			if (roots.some((root) => within$2(target, root)) || rootControlled(target)) continue;
+			const install = installRoot(target);
+			const tooWide = shared.has(install) || roots.some((root) => within$2(root, install));
+			out.add(tooWide ? target : install);
+		}
+	}
+	for (const entry of entries) holders.delete(safeRealpath(entry, realpath));
+	for (const holder of holders) if (!roots.some((root) => within$2(holder, root) || within$2(root, holder)) && !shared.has(holder) && !rootControlled(holder)) out.add(holder);
+	return [...out];
+}
+/** the real path of every directory that holds a symlink met on the way along `path`. */
+function linkHolders(path) {
+	const out = [];
+	let pending = path.split(sep);
+	let current = sep;
+	for (let hops = 0; pending.length > 0 && hops <= 40;) {
+		const part = pending.shift();
+		if (!part || part === ".") continue;
+		if (part === "..") {
+			current = dirname(current);
+			continue;
+		}
+		const next = join(current, part);
+		try {
+			if (!lstatSync(next).isSymbolicLink()) {
+				current = next;
+				continue;
+			}
+			const to = readlinkSync(next);
+			out.push(current);
+			hops++;
+			if (isAbsolute(to)) current = sep;
+			pending = [...to.split(sep), ...pending];
+		} catch {
+			break;
+		}
+	}
+	return out;
+}
+function installRoot(file) {
+	const modules = `${sep}node_modules`;
+	const at = file.indexOf(`${modules}${sep}`);
+	if (at >= 0) return file.slice(0, at + modules.length);
+	const dir = dirname(file);
+	if (basename(dir) !== "bin") return dir;
+	const parent = dirname(dir);
+	return SHARED_DIRS.includes(parent) ? dir : parent;
 }
 /** A numeric HTTP status carried on an error (some clients set `.status`/`.statusCode`). */
 function statusOf(error) {
@@ -10309,7 +10421,7 @@ function ruleDocUrl(concern) {
 	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
 	return null;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/pathMatch.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/pathMatch.js
 /**
 * The path handling that sits around the glob compiler, written once.
 *
@@ -33417,7 +33529,7 @@ function isCiRun$1() {
 // src/utils/globals.ts
 const isGitHubActions = !!runnerEnv.GITHUB_ACTIONS;
 existsSync("/.dockerenv");
-// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/secrets.js
+// node_modules/.pnpm/@arkwarden+core@0.3.7/node_modules/@arkwarden/core/dist/secrets.js
 /**
 * Secret detection and env filtering utilities
 *
@@ -33455,13 +33567,21 @@ const SENSITIVE_PATTERNS = [
 	/_KEYS$/i,
 	/_SECRETS$/i,
 	/_PASSWORDS$/i,
-	/(?:ACCESS|AUTH|API)TOKEN$/i
+	/(?:ACCESS|AUTH|API)TOKEN$/i,
+	/_ACCESS_KEY_ID$/i,
+	/_(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIALS)_(?:BASE64|B64)$/i,
+	/_(?:SERVICE_ACCOUNT|SA|CREDENTIALS|CREDS)_JSON$/i,
+	/^ORG_GRADLE_PROJECT_.*(?:PASSWORD|TOKEN|SECRET|KEY)$/i
 ];
 const SENSITIVE_ENV_PREFIXES = [
 	"ACTIONS_ID_TOKEN_REQUEST_",
 	"TF_TOKEN_",
 	"GIT_CONFIG_VALUE_",
-	"AWS_BEARER_TOKEN_"
+	"AWS_BEARER_TOKEN_",
+	"BUNDLE_GEMS__",
+	"BUNDLE_RUBYGEMS__",
+	"NUGETPACKAGESOURCECREDENTIALS_",
+	"POETRY_PYPI_TOKEN_"
 ];
 const SENSITIVE_ENV_NAMES = /* @__PURE__ */ new Set([
 	"PGPASSWORD",
@@ -33478,6 +33598,15 @@ const SENSITIVE_ENV_NAMES = /* @__PURE__ */ new Set([
 	"TOKENS",
 	"APIKEY",
 	"CREDENTIALS",
+	"SSHPASS",
+	"SQLCMDPASSWORD",
+	"KUBE_CONFIG",
+	"KUBE_CONFIG_DATA",
+	"KUBECONFIG_DATA",
+	"KUBE_CLIENT_KEY_DATA",
+	"VSS_NUGET_EXTERNAL_FEED_ENDPOINTS",
+	"ARTIFACTS_CREDENTIALPROVIDER_EXTERNAL_FEED_ENDPOINTS",
+	"YARN_NPM_AUTH_IDENT",
 	"SSH_AUTH_SOCK",
 	"KUBECONFIG",
 	"NETRC"
@@ -33542,11 +33671,20 @@ function isCredentialPointerName(key) {
 	if (CREDENTIAL_POINTER_PREFIXES.some((p) => upper.startsWith(p))) return true;
 	return CREDENTIAL_POINTER_PATTERNS.some((p) => p.test(upper));
 }
-const SAFE_ENV_PREFIXES = [
-	"RUNNER_",
-	"JAVA_HOME_",
-	"GOROOT_"
-];
+const SAFE_ENV_PREFIXES = ["JAVA_HOME_", "GOROOT_"];
+const SAFE_RUNNER_ENV_NAMES = /* @__PURE__ */ new Set([
+	"RUNNER_ARCH",
+	"RUNNER_DEBUG",
+	"RUNNER_ENVIRONMENT",
+	"RUNNER_NAME",
+	"RUNNER_OS",
+	"RUNNER_PERFLOG",
+	"RUNNER_TEMP",
+	"RUNNER_TOOL_CACHE",
+	"RUNNER_TRACKING_ID",
+	"RUNNER_USER",
+	"RUNNER_WORKSPACE"
+]);
 const SAFE_GITHUB_ENV_NAMES = /* @__PURE__ */ new Set([
 	"GITHUB_ACTION",
 	"GITHUB_ACTION_PATH",
@@ -33698,6 +33836,7 @@ const RUNNER_COMMAND_FILES = /* @__PURE__ */ new Set([
 function isSafeEnvVar(key) {
 	if (SAFE_ENV_NAMES.has(key)) return true;
 	if (SAFE_GITHUB_ENV_NAMES.has(key)) return true;
+	if (SAFE_RUNNER_ENV_NAMES.has(key)) return true;
 	if (SAFE_AZURE_DEVOPS_ENV_NAMES.has(key)) return true;
 	if (SAFE_GITLAB_ENV_NAMES.has(key)) return true;
 	return SAFE_ENV_PREFIXES.some((p) => key.startsWith(p));
@@ -33749,7 +33888,7 @@ function resolveEnv(mode) {
 		...mode
 	};
 }
-// node_modules/.pnpm/@arkwarden+core@0.3.5/node_modules/@arkwarden/core/dist/redact.js
+// node_modules/.pnpm/@arkwarden+core@0.3.7/node_modules/@arkwarden/core/dist/redact.js
 /**
 * Sink-independent secret redaction for log output.
 *
@@ -33782,13 +33921,10 @@ const REDACTED$1 = "***";
 * registry, or the per-line scan over it, without bound. Past it `registerSecret` THROWS and
 * registers nothing: dropping the oldest instead would silently stop masking the values
 * registered first, which are the process-lifetime ones (a signing key, the run token). A
-* one-shot process registers a handful; a host that needs more should scope them with
-* `withSecrets`, which has no cap because its values leave when the scope ends.
+* one-shot process, which every consumer is, registers a handful.
 */
 const MAX_REGISTERED_SECRETS = 1024;
 const registeredSecrets = /* @__PURE__ */ new Set();
-new AsyncLocalStorage();
-const scopedSecrets = /* @__PURE__ */ new Map();
 let orderedSecrets = null;
 /** The strings to scrub for one secret value: the value itself, and each line of a multi-line one. */
 function literalsOf(value) {
@@ -33809,14 +33945,12 @@ function literalsOf(value) {
 * {@link MAX_REGISTERED_SECRETS} distinct literals are kept: a registration that would pass
 * it throws a `RangeError` and registers none of the value's literals (a multi-line value
 * adds one per line), so masking never fails without the caller hearing of it. A value
-* already registered adds nothing and never throws. A long-lived host that mints a
-* credential per run or per tenant should use `withSecrets` instead, so the registry does
-* not grow with every run and a later run does not consult an earlier one's secrets.
+* already registered adds nothing and never throws.
 */
 function registerSecret(value) {
 	if (typeof value !== "string") return;
 	const fresh = new Set(literalsOf(value).filter((literal) => !registeredSecrets.has(literal)));
-	if (registeredSecrets.size + fresh.size > 1024) throw new RangeError(`registerSecret: more than ${MAX_REGISTERED_SECRETS} secret literals are registered, so this value could not be masked. Register per-run values with withSecrets instead.`);
+	if (registeredSecrets.size + fresh.size > 1024) throw new RangeError(`registerSecret: more than ${MAX_REGISTERED_SECRETS} secret literals are registered, so this value could not be masked.`);
 	for (const literal of fresh) registeredSecrets.add(literal);
 	orderedSecrets = null;
 }
@@ -34084,7 +34218,7 @@ function maskShapes(text) {
 function redactSecrets(text) {
 	if (!text) return text;
 	let out = text;
-	orderedSecrets ??= [.../* @__PURE__ */ new Set([...registeredSecrets, ...scopedSecrets.keys()])].sort((a, b) => b.length - a.length);
+	orderedSecrets ??= [...registeredSecrets].sort((a, b) => b.length - a.length);
 	for (const secret of orderedSecrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED$1);
 	out = maskPrivateKeys(out);
 	return maskShapes(out);
@@ -35103,7 +35237,7 @@ function classifyRootDirs(byDir) {
 		via: "no-root-found"
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/exitHandler.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/exitHandler.js
 /** How long the exit handlers get to finish before the process exits anyway. */
 const HANDLER_DEADLINE_MS = 1e4;
 const handlers = /* @__PURE__ */ new Set();
@@ -35138,7 +35272,7 @@ function installSignalHandlers() {
 function exitWithSignal(signal) {
 	process.exit(128 + os$1.constants.signals[signal]);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/subprocess.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/subprocess.js
 const activeChildren = /* @__PURE__ */ new Map();
 function trackChild(options) {
 	installSignalHandler();
@@ -35465,6 +35599,84 @@ const GIT_CONFIG_ISOLATION_ENV = Object.freeze({
 	GIT_PROXY_COMMAND: ""
 });
 /**
+* the top of the repository that holds `cwd`, for `safe.directory`. git matches that
+* setting against the repository root, so the working directory only works when it is
+* the root; in a monorepo subdirectory of a repository owned by another user (a job
+* container) it would still report "dubious ownership".
+*
+* the root is found by walking up to the nearest `.git` (a directory, or a file for a
+* worktree or submodule), not by running `git rev-parse --show-toplevel`: that command
+* would read the untrusted repository's own config, and it fails with the very error
+* this setting is there to prevent. nothing is executed and nothing is read from the
+* repository. when no `.git` is found, or the check throws, the working directory is
+* used, which is what was passed before.
+*
+* git compares `safe.directory` with the real path of the repository, so the walk starts
+* from the real path of `cwd` and the result is a real path (a symlinked checkout would
+* otherwise still report "dubious ownership", or resolve to the repository the link's name
+* sits in rather than the one it points to).
+*
+* a `.git` that is trusted is one a checkout could have made: the walk does not leave
+* `GITHUB_WORKSPACE` when `cwd` is inside it, and never accepts the filesystem root or a
+* shared temporary directory itself, where any local user can plant a `.git` and have it
+* declared safe.
+*/
+function gitRepositoryRoot(cwd) {
+	try {
+		const start = realPathOfDeepest(resolve(cwd));
+		const ceiling = workspaceCeiling(start);
+		const shared = sharedDirectories();
+		let dir = start;
+		for (;;) {
+			const parent = dirname(dir);
+			if (parent === dir || shared.has(dir)) return cwd;
+			if (existsSync(join(dir, ".git"))) return dir;
+			if (dir === ceiling) return cwd;
+			dir = parent;
+		}
+	} catch {
+		return cwd;
+	}
+}
+/** `path` with the symlinks of its deepest existing ancestor resolved; what does not exist is kept as written. */
+function realPathOfDeepest(path) {
+	const missing = [];
+	let dir = path;
+	for (;;) try {
+		return join(realpathSync(dir), ...missing.reverse());
+	} catch {
+		const parent = dirname(dir);
+		if (parent === dir) return path;
+		missing.push(basename(dir));
+		dir = parent;
+	}
+}
+/** The real path of `GITHUB_WORKSPACE` when `start` is inside it: the walk goes no higher. */
+function workspaceCeiling(start) {
+	const workspace = process.env.GITHUB_WORKSPACE;
+	if (!workspace) return void 0;
+	try {
+		const real = realpathSync(resolve(workspace));
+		const inside = relative(real, start);
+		return inside === "" || !inside.startsWith("..") && !isAbsolute(inside) ? real : void 0;
+	} catch {
+		return;
+	}
+}
+/** Directories every local user can write to, as real paths. */
+function sharedDirectories() {
+	const shared = /* @__PURE__ */ new Set();
+	for (const candidate of [
+		tmpdir(),
+		"/tmp",
+		"/var/tmp",
+		"/dev/shm"
+	]) try {
+		shared.add(realpathSync(candidate));
+	} catch {}
+	return shared;
+}
+/**
 * Repository-config keys that make git run a program, pinned on the command line, which
 * wins over anything in the repository's `.git/config`. A workspace an agent can write to
 * can hold `core.fsmonitor`, a hook (`core.hooksPath` or `.git/hooks`), `core.sshCommand`, a
@@ -35501,12 +35713,165 @@ const GIT_PROGRAM_PINS = Object.freeze([
 	"sequence.editor=true",
 	"core.alternateRefsCommand="
 ].flatMap((setting) => ["-c", setting]));
-Object.freeze([
+/** `GIT_PROGRAM_PINS` and the hooks directory, for a call that never runs a hook. */
+const GIT_PINNED_CONFIG = Object.freeze([
 	"-c",
 	`core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
 	...GIT_PROGRAM_PINS
 ]);
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/gitExec.js
+/**
+* The keys that declare a hook in git's configuration (git 2.54 and later). `core.hooksPath`
+* does not turn these off.
+*/
+const GIT_CONFIG_HOOK_KEYS = "^hook\\..+\\.(command|event)$";
+/** `hook.<name>.enabled=false` for every hook that `keys` (config key names) declare. */
+function configHooksOff(keys) {
+	const off = {};
+	for (const key of keys) {
+		if (!/^hook\..+\.(command|event)$/.test(key)) continue;
+		off[`${key.slice(0, key.lastIndexOf("."))}.enabled`] = "false";
+	}
+	return off;
+}
+/** `path` as git reaches it from `base`: symlinks are followed before any `..` after them. */
+function reachedFrom(base, path) {
+	if (path === "") return base;
+	const joined = isAbsolute(path) ? path : `${base}/${path}`;
+	try {
+		return realpathSync.native(joined);
+	} catch {
+		return joined;
+	}
+}
+/** Where git will work for `args`: the global options before the subcommand can move it. */
+function gitTarget(args, cwd, env) {
+	let dir = cwd;
+	const out = { ...env };
+	let bare = false;
+	for (let i = 0; args[i]?.startsWith("-"); i++) {
+		const arg = args[i];
+		const equals = arg.indexOf("=");
+		const name = equals < 0 ? arg : arg.slice(0, equals);
+		const value = () => equals < 0 ? args[++i] ?? "" : arg.slice(equals + 1);
+		if (arg === "-C") dir = reachedFrom(dir, args[++i] ?? "");
+		else if (name === "--git-dir") out.GIT_DIR = value();
+		else if (name === "--work-tree") out.GIT_WORK_TREE = value();
+		else if (arg === "--bare") bare = true;
+		else if ([
+			"-c",
+			"--namespace",
+			"--config-env",
+			"--attr-source"
+		].includes(arg)) i++;
+	}
+	if (bare) out.GIT_DIR ??= dir;
+	for (const key of ["GIT_DIR", "GIT_WORK_TREE"]) {
+		const path = out[key];
+		if (path) out[key] = reachedFrom(dir, path);
+	}
+	return {
+		cwd: dir,
+		env: out
+	};
+}
+/**
+* Whether git refused because the `.git` it found is not a repository it can use. Only what git
+* printed is read, from its first character: the error's message also holds the command line, and
+* with it a directory name the repository chose.
+*/
+function isUnusableRepository(error) {
+	const { status, stderr } = error;
+	return status === 128 && /^fatal: (?:not a git repository|invalid gitfile format|gitfile does not point to a valid repository)/.test(String(stderr));
+}
+function isDirectory(path) {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+/**
+* The directories whose repository configuration one git call can act on, each with the
+* environment to read it under: `cwd`, and every checked-out submodule below its repository,
+* because `status`, `diff` and `add` run git inside them. `-C`, `--git-dir` and `--work-tree`
+* in `args` are followed. Throws when git cannot list them.
+*/
+function gitRepositoriesEntered(git, cwd, env, args = []) {
+	const target = gitTarget(args, cwd, env);
+	if (target.cwd !== cwd && !isDirectory(target.cwd)) return [];
+	const { GIT_DIR: gitDir, GIT_WORK_TREE: workTree } = target.env;
+	const found = gitRepositoryRoot(target.cwd);
+	const root = workTree || (gitDir ? target.cwd : found);
+	const entered = [[target.cwd, target.env]];
+	if (!gitDir && !existsSync(join(found, ".git"))) return entered;
+	const topEnv = workTree && !gitDir ? {
+		...target.env,
+		GIT_DIR: join(found, ".git")
+	} : target.env;
+	const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, ...inner } = target.env;
+	const seen = /* @__PURE__ */ new Set();
+	const visit = (dir, listEnv) => {
+		const real = realpathSync(dir);
+		if (seen.has(real)) return;
+		seen.add(real);
+		let listed;
+		try {
+			listed = execFileSync(git, [
+				...GIT_PINNED_CONFIG,
+				"-c",
+				`safe.directory=${dir}`,
+				"ls-files",
+				"-z",
+				"--stage"
+			], {
+				cwd: dir,
+				encoding: "utf-8",
+				env: {
+					...listEnv,
+					LC_ALL: "C"
+				},
+				stdio: [
+					"ignore",
+					"pipe",
+					"pipe"
+				],
+				maxBuffer: 268435456,
+				timeout: 1e4
+			});
+		} catch (error) {
+			if (isUnusableRepository(error)) return;
+			throw error;
+		}
+		const entries = listed.split("\0");
+		const isThisOne = (entry) => entry.startsWith("160000 ") && entry.endsWith("	./");
+		if (listEnv === inner && entries.some(isThisOne)) return;
+		if (listEnv === inner) entered.push([dir, inner]);
+		const paths = /* @__PURE__ */ new Set();
+		for (const entry of entries) if (entry.startsWith("160000 ")) paths.add(join(dir, entry.slice(entry.indexOf("	") + 1)));
+		for (const path of paths) {
+			if (!existsSync(join(path, ".git"))) continue;
+			visit(path, inner);
+		}
+	};
+	if (isDirectory(root)) visit(root, topEnv);
+	return entered;
+}
+/**
+* The end of a git call that was not run because its repository configuration could not be
+* read: reported as a failed command is, so `onError` hears of it, else it throws.
+*/
+function unreadConfig(cmd, args, options, error) {
+	const failed = error;
+	return settle(cmd, args, options, {
+		status: failed.status ?? null,
+		stdout: "",
+		stderr: failed.stderr ?? "",
+		code: failed.code,
+		signal: void 0,
+		errorMessage: failed.message
+	});
+}
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/gitExec.js
 /**
 * The host's own `git`, run with no user or system configuration and none of the programs a
 * repository's configuration can name.
@@ -35526,7 +35891,8 @@ Object.freeze([
 * file, and speaks only https (`GIT_TRANSPORT_ENV`).
 *
 * Some keys name the program in their own subsection, so no fixed list can pin them: the
-* `filter.<name>.clean|smudge|process` a `.gitattributes` line selects (run by add, checkout,
+* `hook.<name>.command` git 2.54 runs whatever `core.hooksPath` says (switched off with
+* `hook.<name>.enabled=false`), the `filter.<name>.clean|smudge|process` a `.gitattributes` line selects (run by add, checkout,
 * status, diff), `diff.<name>.textconv|command` and `merge.<name>.driver`. Those are found in
 * the repository's configuration (and what it includes) before each call, and each one found is
 * replaced on the command-line scope with a harmless value; `diff`, `log` and `show` also run
@@ -35587,8 +35953,8 @@ const GIT_TRANSPORT_ENV = Object.freeze({
 	GIT_ALLOW_PROTOCOL: "https",
 	GIT_PROXY_COMMAND: ""
 });
-/** the repository keys that name a program in a subsection of their own */
-const DRIVER_KEYS = "^(filter|diff|merge)\\..+\\.(clean|smudge|process|textconv|command|driver)$";
+/** the repository keys that name a program in a subsection of their own, config hooks included */
+const DRIVER_KEYS = `^(filter|diff|merge)\\..+\\.(clean|smudge|process|textconv|command|driver)$|${GIT_CONFIG_HOOK_KEYS}`;
 /** what each driver key is replaced with: a filter or textconv that passes content through, nothing to run otherwise */
 const NEUTRAL_DRIVER_VALUE = {
 	clean: "cat",
@@ -35599,37 +35965,44 @@ const NEUTRAL_DRIVER_VALUE = {
 	driver: ""
 };
 /** `repositoryDriverConfig`, run with the git program `git`. */
-function driverConfig(git, cwd) {
-	let output;
-	try {
-		output = execFileSync(git, [
-			"config",
-			"--includes",
-			"--get-regexp",
-			"-z",
-			DRIVER_KEYS
-		], {
-			cwd,
-			encoding: "utf-8",
-			env: {
-				PATH: process.env.PATH ?? "",
-				...isolatedGitEnv()
-			},
-			stdio: [
-				"ignore",
-				"pipe",
-				"ignore"
-			],
-			timeout: 1e4
-		});
-	} catch {
-		return {};
-	}
+function driverConfig(git, cwd, env, args = []) {
+	const callEnv = {
+		...filterEnv(),
+		...isolatedGitEnv(env ? { env } : {})
+	};
+	const output = gitRepositoriesEntered(git, cwd ?? process.cwd(), callEnv, args).map(([dir, dirEnv]) => {
+		try {
+			return execFileSync(git, [
+				"config",
+				"--includes",
+				"--get-regexp",
+				"-z",
+				DRIVER_KEYS
+			], {
+				cwd: dir,
+				encoding: "utf-8",
+				env: dirEnv,
+				stdio: [
+					"ignore",
+					"pipe",
+					"pipe"
+				],
+				timeout: 1e4
+			});
+		} catch (error) {
+			if (error.status === 1) return "";
+			throw error;
+		}
+	}).join("");
 	const neutral = {};
 	for (const entry of output.split("\0")) {
 		const key = entry.split("\n", 1)[0];
 		if (!key) continue;
 		const parts = key.split(".");
+		if (parts[0] === "hook") {
+			Object.assign(neutral, configHooksOff([key]));
+			continue;
+		}
 		const variable = parts[parts.length - 1] ?? "";
 		const replacement = NEUTRAL_DRIVER_VALUE[variable];
 		if (replacement === void 0) continue;
@@ -35686,9 +36059,10 @@ function isolatedGitEnv(options = {}) {
 */
 function createGitExec(options) {
 	const { program } = options;
-	const repositoryDriverConfig = (cwd) => driverConfig(program(), cwd);
-	const invocation = (call) => {
+	const repositoryDriverConfig = (cwd, env) => driverConfig(program(), cwd, env);
+	const invocation = (args, call) => {
 		const { env, config, ...rest } = call;
+		const drivers = driverConfig(program(), call.cwd, env, args);
 		return {
 			...rest,
 			env: isolatedGitEnv({
@@ -35699,18 +36073,36 @@ function createGitExec(options) {
 				config: {
 					...config,
 					...GIT_PROGRAM_CONFIG,
-					...repositoryDriverConfig(call.cwd)
+					...drivers
 				}
 			})
 		};
 	};
 	return {
-		gitExec: (args, call = {}) => $(program(), withoutDiffPrograms(args), invocation(call)),
-		gitExecAsync: (args, call = {}) => $async(program(), withoutDiffPrograms(args), invocation(call)),
+		gitExec: (args, call = {}) => {
+			const git = program();
+			let shell;
+			try {
+				shell = invocation(args, call);
+			} catch (error) {
+				return unreadConfig(git, args, call, error);
+			}
+			return $(git, withoutDiffPrograms(args), shell);
+		},
+		gitExecAsync: (args, call = {}) => {
+			const git = program();
+			let shell;
+			try {
+				shell = invocation(args, call);
+			} catch (error) {
+				return new Promise((done) => done(unreadConfig(git, args, call, error)));
+			}
+			return $async(git, withoutDiffPrograms(args), shell);
+		},
 		repositoryDriverConfig
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/home.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/home.js
 /**
 * The home directory a sandboxed shell runs with.
 *
@@ -37511,7 +37903,7 @@ var require_subset = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 function packageManagerBinDir(tmpdir) {
 	return join(tmpdir, "pm-bin");
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
 /**
 * Credential files a workflow step left in the workspace or the runner's temp dir, hidden from
 * the sandboxed shell the same way `homeSealCommands` hides the ones under the runner's home.
@@ -37573,13 +37965,12 @@ const CREDENTIAL_POINTER_VARS = [
 	"NPM_CONFIG_GLOBALCONFIG",
 	"TF_CLI_CONFIG_FILE"
 ];
-/** Base names of credential files, wherever in a workspace they sit. */
 const CREDENTIAL_FILE_NAMES = [
-	/^gha-creds-.+\.json$/,
-	/^application_default_credentials\.json$/,
-	/^\.git-credentials$/,
-	/^git-credentials-.+\.config$/
-];
+	"gha-creds-*.json",
+	"application_default_credentials.json",
+	".git-credentials",
+	"git-credentials-*.config"
+].map((glob) => new RegExp(`^${glob.replace(/\./g, "\\.").replace(/\*/g, ".+")}$`));
 /** The one directory never entered: git's own store, which the sandbox makes read-only. */
 const SKIPPED_DIRS = /* @__PURE__ */ new Set([".git"]);
 /**
@@ -37785,7 +38176,7 @@ function credentialCover(hostPointers, hostFiles = []) {
 		credentialHideCommands: (env, workspaces, mount, probe = {}) => hideCommands(pointers, files, env, workspaces, mount, probe)
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/runner.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/runner.js
 /**
 * The namespace runner: how a sandboxed command is started.
 *
@@ -37915,20 +38306,61 @@ function envReader(keepStdin) {
 * for a remote shell daemon's and then reads `~/.bashrc`, as whoever it runs as.
 */
 function openUnlinkedFile(data) {
-	const dir = mkdtempSync(join(tmpdir(), "sbx-stdin-"));
+	const path = join(launchStdinDir(), randomUUID());
 	try {
-		const path = join(dir, "stdin");
 		writeFileSync(path, data, {
 			flag: "wx",
 			mode: 384
 		});
 		return openSync(path, "r");
 	} finally {
-		rmSync(dir, {
-			recursive: true,
-			force: true
-		});
+		rmSync(path, { force: true });
 	}
+}
+/** the directory the launch files are made in, and the `dev:ino` it was made with. */
+let stdinDir;
+/**
+* The one directory the launch files are made in. Every launch covers it with an empty tmpfs
+* (see `stdinDirCover`), the first one included, so no sandboxed command ever sees a file that
+* holds another command's environment, not even for the moment it has a name. Made once per
+* process, before the first command starts. Throws when the path no longer names that
+* directory: commands already running cover the one that was made, not a replacement.
+*/
+function launchStdinDir() {
+	if (stdinDir === void 0) {
+		const path = mkdtempSync(join(tmpdir(), "sbx-stdin-"));
+		stdinDir = {
+			path,
+			id: directoryId(path)
+		};
+		process.once("exit", () => {
+			try {
+				rmSync(path, {
+					recursive: true,
+					force: true
+				});
+			} catch {}
+		});
+	} else if (directoryId(stdinDir.path) !== stdinDir.id) throw new Error(`the sandbox's launch directory ${stdinDir.path} was replaced; refusing to start a command`);
+	return stdinDir.path;
+}
+function directoryId(path) {
+	const stat = lstatSync(path);
+	if (!stat.isDirectory()) throw new Error(`the sandbox's launch directory ${path} is not a directory`);
+	return `${stat.dev}:${stat.ino}`;
+}
+/**
+* Cover the launch directory inside the command's namespace. Each directory above it is bound
+* onto itself first, so none can be renamed away from under the path. A launch that cannot
+* make the cover does not start.
+*/
+function stdinDirCover(bins) {
+	const dir = launchStdinDir();
+	const mount = shSingleQuote(bins.mount);
+	return [...ancestorsOf(dir).map((parent) => {
+		const q = shSingleQuote(parent);
+		return `[ -d ${q} ] && ${mount} --rbind ${q} ${q} 2>/dev/null;`;
+	}), `${mount} -t tmpfs tmpfs ${shSingleQuote(dir)} || exit 125;`].join(" ");
 }
 /** `use` with a descriptor over `data` (see {@link openUnlinkedFile}), closed after. */
 function withStdinFile(data, use) {
@@ -38083,7 +38515,21 @@ function egressBindScript(bins, boundPath, mountpointId, socketPath) {
 }
 function socketCleanup(bins) {
 	const mount = shSingleQuote(bins.mount);
-	return [...CONTAINER_SOCKETS.map((path) => `${mount} --bind /dev/null ${path} 2>/dev/null;`), hostDaemonSocketCleanup(mount)].join(" ");
+	return [
+		...CONTAINER_SOCKETS.map((path) => `${mount} --bind /dev/null ${path} 2>/dev/null;`),
+		hostDaemonSocketCleanup(mount),
+		sshAgentSocketCleanup(mount)
+	].join(" ");
+}
+function sshAgentSocketCleanup(mount) {
+	const cover = (socket) => `d="\${${socket}%/*}"; ${mount} --rbind "$d" "$d" 2>/dev/null; ${mount} --bind /dev/null "$${socket}" 2>/dev/null`;
+	const globs = [.../* @__PURE__ */ new Set(["/tmp", tmpdir()])].map((dir) => `${shSingleQuote(dir)}/ssh-*/agent.*`);
+	const home = process.env.HOME;
+	if (home && isAbsolute(home)) globs.push(`${shSingleQuote(join(home, ".ssh", "agent"))}/*`);
+	const found = `shopt -s nullglob; for s in ${globs.join(" ")}; do [ -S "$s" ] && { ${cover("s")}; }; done; shopt -u nullglob;`;
+	const named = process.env.SSH_AUTH_SOCK;
+	if (!named || !isAbsolute(named)) return found;
+	return `a=${shSingleQuote(named)}; if [ -S "$a" ]; then ${cover("a")} || exit 125; fi; ${found}`;
 }
 const HOST_DAEMON_SOCKET_DIRS = [
 	"/run/systemd",
@@ -38112,8 +38558,10 @@ function buildFsMounts(repoDir, bins) {
 		...writablePathDirs(process.env.PATH, workspaces),
 		...toolInstallDirs({
 			PIPX_HOME: process.env.PIPX_HOME,
-			PIPX_BIN_DIR: process.env.PIPX_BIN_DIR
+			PIPX_BIN_DIR: process.env.PIPX_BIN_DIR,
+			RUNNER_TOOL_CACHE: process.env.RUNNER_TOOL_CACHE
 		}, workspaces),
+		...linkedToolDirs(process.env.PATH, workspaces, process.env.HOME),
 		...actionRootDirs(process.env.GITHUB_ACTION_PATH, process.argv[1], workspaces)
 	];
 	return [
@@ -38322,7 +38770,7 @@ function sandboxInvocation(method, params) {
 	const relaySocket = net ? egressBoundSocketPath() : "";
 	const homeMount = params.privateHome === void 0 ? "" : privateHomeCommands(params.privateHome, root.mount, userInfo());
 	const homeInit = params.privateHome === void 0 ? "" : `mkdir -p -m 0700 ${privateHomeDirs(params.privateHome).map(shSingleQuote).join(" ")}; `;
-	const setup = `${rootPath} ${procCleanup(root)} ${socketCleanup(root)} ${fsMounts} ${homeMount} ${proxyCover} ${reenter}`;
+	const setup = `${rootPath} ${procCleanup(root)} ${socketCleanup(root)} ${stdinDirCover(root)} ${fsMounts} ${homeMount} ${proxyCover} ${reenter}`;
 	const pathRestore = "export PATH=\"${SANDBOX_PATH:-$PATH}\"; ";
 	const sandboxPath = env.PATH ?? "";
 	const { PATH: _commandPath, ...envWithoutPath } = env;
@@ -38722,7 +39170,7 @@ function runSandboxedOfflineSync(params) {
 		...result.error ? { error: result.error.message } : {}
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/shellEnv.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/shellEnv.js
 /**
 * The environment of the sandboxed shell and of the lifecycle hooks that run in it.
 *
@@ -49701,7 +50149,7 @@ function resolveGateSettings(cwd, explicit, env) {
 		config
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.7/node_modules/@arkwarden/sandbox/dist/glob.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/glob.js
 /**
 * Glob → anchored RegExp, for path allow/deny lists.
 *
@@ -84720,7 +85168,7 @@ function egressIsolationOf(tool) {
 function noteScannerExposed(tool) {
 	exposed.add(tool);
 }
-// node_modules/.pnpm/@arkwarden+attest@0.3.5/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
+// node_modules/.pnpm/@arkwarden+attest@0.3.7/node_modules/@arkwarden/attest/dist/toolchainIntegrity.js
 /**
 * Compromised-toolchain gate.
 *
@@ -84745,7 +85193,10 @@ function noteScannerExposed(tool) {
 * KNOWN-COMPROMISED tool is the opposite: continuing would mean knowingly
 * executing malware, so this throws and the run stops.
 *
-* WHAT IS GENERIC AND WHAT IS NOT. The probe/assert/cache MACHINERY is generic
+* NO CACHE. Every check runs the tool again, in the directory it will run in: a
+* version-manager shim is one unchanged file that picks the release per directory.
+*
+* WHAT IS GENERIC AND WHAT IS NOT. The probe/assert MACHINERY is generic
 * and lives here. The DENYLIST is per-product data — one product's advisories
 * are about IaC scanners, another's about a mutation engine — so the table is
 * supplied by the caller, along with the product name that appears in the
@@ -84784,49 +85235,17 @@ function compromisedToolMessage(rel, version, productName) {
 	return `refusing to run ${rel.tool} ${version}: this release is known-compromised (${rel.advisory}). ${rel.guidance} ${productName} fails closed here rather than execute a scanner it knows is backdoored — the scan did not run and no findings were produced.`;
 }
 /**
-* The binary `tool` names, the way a spawn would find it: a name with a separator is taken
-* relative to `cwd`, a bare name is looked up on `PATH` (with `PATHEXT` on Windows). Returns
-* the real path and the modification and change times of the file there, or null when no
-* file is found.
-*/
-function toolIdentity(tool, cwd) {
-	const candidates = [];
-	if (isAbsolute(tool) || /[\\/]/.test(tool)) candidates.push(resolve(cwd, tool));
-	else {
-		const exts = process.platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
-		for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-			if (!dir) continue;
-			for (const ext of exts) candidates.push(join(dir, tool + ext));
-		}
-	}
-	for (const candidate of candidates) try {
-		const real = realpathSync.native(candidate);
-		const st = statSync(real, { bigint: true });
-		if (!st.isFile()) continue;
-		return `${real}\0${st.mtimeNs}\0${st.ctimeNs}`;
-	} catch {}
-	return null;
-}
-/**
 * Build a toolchain-integrity gate.
 *
-* The probe cache is per-instance rather than module-global (the action's copy
-* used a module-level `Map`). Same behaviour for a host that builds one gate at
-* startup, and it means two gates with different denylists can coexist without
-* one poisoning the other's cache.
+* The provenance record is per-instance rather than module-global, so two gates with
+* different denylists can coexist.
 */
 function createToolchainIntegrity(options) {
 	const probed = /* @__PURE__ */ new Map();
 	function detectToolVersion(tool, cwd) {
-		const identity = toolIdentity(tool, cwd);
-		const cached = probed.get(tool);
-		if (cached && cached.version !== null && identity !== null && cached.identity === identity) return cached.version;
 		const r = options.probe(tool, ["--version"], cwd);
 		const version = r.missing ? null : parseToolVersion(`${r.stdout}\n${r.stderr}`);
-		probed.set(tool, {
-			version,
-			identity
-		});
+		if (version !== null || !probed.has(tool)) probed.set(tool, version);
 		return version;
 	}
 	return {
@@ -84837,7 +85256,7 @@ function createToolchainIntegrity(options) {
 			if (rel && version) throw new Error(compromisedToolMessage(rel, version, options.productName));
 		},
 		probedToolVersions() {
-			return [...probed.entries()].map(([tool, { version }]) => ({
+			return [...probed.entries()].map(([tool, version]) => ({
 				tool,
 				version
 			})).sort((a, b) => a.tool.localeCompare(b.tool));
