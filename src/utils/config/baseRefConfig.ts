@@ -361,7 +361,8 @@ export function resolveConfigAcrossRefs(args: {
   }
 
   // the base ref's file is authoritative for the gate keys: one that does not parse cleanly
-  // (a misspelt key, an unknown preset) would silently default them, so it stops the run
+  // (a misspelt key, an unknown preset) would silently default them, so it stops the run. A bad
+  // suppression entry there is only not applied: stopping would block the change that fixes it.
   let baseValues: ArkwardenFileValues = {};
   if (source.kind === "file") {
     const parsed = parseArkwardenConfig(source.raw, source.format);
@@ -369,6 +370,12 @@ export function resolveConfigAcrossRefs(args: {
       throw invalidConfigError(`${CONFIG_FILE} at ${source.ref}`, parsed.warnings);
     }
     baseValues = parsed.values;
+    if (parsed.entryWarnings.length > 0) {
+      notes.push(
+        `at the base ref (${source.ref}), a suppression is not applied: ` +
+          parsed.entryWarnings.join("; "),
+      );
+    }
   }
   const values: ArkwardenFileValues = { ...headValues };
   const changed: string[] = [];

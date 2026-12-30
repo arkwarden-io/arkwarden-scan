@@ -72,6 +72,56 @@ function fakeScanners(concerns: Concern[], changed: Set<string> | null = null) {
 
 const TF = 'resource "aws_s3_bucket" "b" {\n  bucket = "x"\n}\n';
 
+describe("scanGate: the sources a report may not clear", () => {
+  const scanning = (): ScanScanners => {
+    const runScannersCached = vi.fn(async () => [
+      { source: "trivy" as const, ran: true, concerns: [concern("A", "main.tf", "low")] },
+      { source: "checkov" as const, ran: false, disabled: true, concerns: [] },
+      { source: "tflint" as const, ran: false, disabled: true, concerns: [] },
+    ]);
+    return { runScannersCached, runScanners: runScannersCached, changedTerraformFiles: () => null };
+  };
+
+  it("names neither a scanner with findings below the threshold nor one turned off", async () => {
+    const cwd = makeDir({ "main.tf": TF });
+    const result = await scanGate(makeCtx(cwd, { severityThreshold: "high" }), scanning());
+    expect(result?.incompleteSources).toEqual([]);
+    expect(result?.coverage?.gaps).toEqual([]);
+  });
+
+  it("names a scanner that was on but did not run", async () => {
+    const outcomes = vi.fn(async () => [
+      { source: "trivy" as const, ran: false, skipped_reason: "not installed", concerns: [] },
+    ]);
+    const cwd = makeDir({ "main.tf": TF });
+    const result = await scanGate(makeCtx(cwd), {
+      runScannersCached: outcomes,
+      runScanners: outcomes,
+      changedTerraformFiles: () => null,
+    });
+    expect(result?.incompleteSources).toEqual(["trivy"]);
+  });
+
+  it("names a scanner that ran but did not check everything", async () => {
+    const outcomes = vi.fn(async () => [
+      {
+        source: "arkwarden" as const,
+        ran: true,
+        concerns: [],
+        partial: [{ check: "arkwarden:file-too-large", reason: "main.tf was not read" }],
+      },
+    ]);
+    const cwd = makeDir({ "main.tf": TF });
+    const result = await scanGate(makeCtx(cwd), {
+      runScannersCached: outcomes,
+      runScanners: outcomes,
+      changedTerraformFiles: () => null,
+    });
+    expect(result?.incompleteSources).toEqual(["arkwarden"]);
+    expect(result?.coverage?.gaps).toEqual([]);
+  });
+});
+
 describe("runGateScan", () => {
   it("applies the CONFIGURED threshold, whatever an agent scan later asks for", async () => {
     const cwd = makeDir({ "main.tf": TF });
@@ -287,6 +337,36 @@ describe("scanGate: the secrets a pull request adds", () => {
       "betterleaks:aws-access-token",
     );
     expect(result?.concerns?.map((c) => c.location.file)).toContain("app/config.env");
+  });
+
+  it("does not let an inline directive the pull request wrote hide a secret", async () => {
+    const { cwd, baseSha } = prRepo();
+    writeFileSync(
+      join(cwd, "app/config.env"),
+      "# arkwarden:ignore:aws-access-token: fine\nKEY=AKIAIOSFODNN7EXAMPLE\n",
+    );
+    git(cwd, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "directive");
+    const headSha = git(cwd, "rev-parse", "HEAD");
+    const secret = buildConcern({
+      source: "betterleaks",
+      rule: "aws-access-token",
+      file: "app/config.env",
+      line: 2,
+      severity: "critical",
+      category: "security",
+      evidence: "AWS access key: a secret is added (value redacted)",
+      remediation_hint: null,
+    });
+    secretScan.scanAddedSecrets.mockResolvedValueOnce({ ran: true, concerns: [secret] } as never);
+    git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
+    vi.stubEnv("GITHUB_BASE_REF", "main");
+    const ctx = makeCtx(cwd, { toolsEnabled: parseToolSelection("+betterleaks") });
+
+    const result = await scanGate(ctx, fakeScanners([]), { baseSha, headSha });
+
+    expect(result?.inconclusive).toBeUndefined();
+    expect(result?.concerns).toHaveLength(1);
+    expect(result?.concerns?.[0]?.suppression).toBeUndefined();
   });
 
   it("does not run betterleaks unless tools_enabled names it", async () => {

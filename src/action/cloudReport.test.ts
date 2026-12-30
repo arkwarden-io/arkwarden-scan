@@ -227,6 +227,34 @@ describe("buildReportBody", () => {
     expect(buildReportBody(gateRun(), CTX).run).not.toHaveProperty("incomplete_sources");
   });
 
+  it("names the sources the gate did not read in full, with the ones the cap cut", () => {
+    const many = Array.from({ length: WIRE_LIMITS.findings + 1 }, () => concern());
+    const body = buildReportBody(
+      gateRun({ concerns: many, incompleteSources: ["trivy", "checkov"] }),
+      CTX,
+    );
+    expect(body.run.incomplete_sources).toEqual(["checkov", "trivy"]);
+  });
+
+  it("does not assert an advisory native rule as a failure", () => {
+    const c = concern({ source: "arkwarden", rule_id: "repeated-literal" });
+    const body = buildReportBody(gateRun({ concerns: [c] }), CTX);
+    expect(body.findings[0]?.assessability).toBe("not-code-verifiable");
+    // the posture the Cloud derives from the same findings
+    expect(body.posture).not.toBe("action-required");
+  });
+
+  it("asserts a wildcard the code shows as a failure, although its fix is a human decision", () => {
+    const c = concern({
+      rule_id: "checkov:CKV_AWS_63",
+      evidence: 'Ensure no IAM policies documents allow "*" as a statement\'s actions',
+      severity: "high",
+    });
+    const body = buildReportBody(gateRun({ concerns: [c] }), CTX);
+    expect(body.findings[0]?.assessability).toBe("fail");
+    expect(body.posture).toBe("action-required");
+  });
+
   it("sends only the fields the report contract carries", () => {
     const contract = reportWireContract() as { fields: Record<string, string[]> };
     const body = buildReportBody(

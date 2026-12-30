@@ -67,6 +67,12 @@ describe("resolveConfigAcrossRefs", () => {
     expect(() => resolve({}, base("tools_enabled: [unterminated"))).toThrow(/not valid YAML/);
   });
 
+  it("runs on a base ref with a bad suppression entry, and says so", () => {
+    // the pull request that removes the field must be able to pass
+    const r = resolve({}, base("suppressions:\n  - rule: a\n    reason: b\n    ticket: JIRA-1\n"));
+    expect(r.notes).toEqual([expect.stringMatching(/not applied.*unknown field "ticket"/)]);
+  });
+
   it("takes the BASE value when a PR raises severity_threshold to hide findings", () => {
     const r = resolve({ severity_threshold: "critical" }, base("severity_threshold: low"));
     expect(r.values.severity_threshold).toBe("low");

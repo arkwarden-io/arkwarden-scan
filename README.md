@@ -86,6 +86,11 @@ everything anyway, `--details counts` counts everything. `--format json` and
 `--format sarif` print the whole document either way. `arkwarden-scan --help`
 lists every option.
 
+The secret scan reads the lines a change adds, in files of any kind under the scanned directory, not
+only Terraform. A comment in the change cannot silence it: `betterleaks:allow` and `gitleaks:allow`
+comments are ignored, and an inline `arkwarden:ignore` comment applies only once the base branch has
+it. Lines added only while resolving a merge are not read.
+
 ## The GitHub Action
 
 ```yaml
@@ -294,6 +299,17 @@ result to ArkWarden Cloud, where it becomes the repository's current findings an
 pull request, a merge group or any other event reports nothing, so a fork never can, and a scan
 that found no Terraform or failed reports nothing rather than clear the repository's findings.
 
+A finding is sent as `fail`, or as `not-code-verifiable` when code cannot prove it either way: a
+native rule in the `review-required` or `advisory` [band](docs/native-rules.md#bands).
+
+A report also names the scanners whose findings it does not hold in full, and ArkWarden Cloud keeps
+what it already holds from them. Those are a scanner that was on but did not run, one that could not
+check everything (a native rule with no provider schema, a file too large to read), and one whose
+findings exceed the report's limit. Naming them does not change the verdict.
+
+A scanner you turned off is not named, and neither is a `severity_threshold` above `low`. Their
+earlier findings are not in the report, so ArkWarden Cloud clears them.
+
 With a `working-directory`, a report replaces only the findings in that directory and in the local
 modules it calls, so a matrix can report one directory per job. A run without one replaces them all.
 
@@ -354,6 +370,13 @@ branch. On a tree that is not trusted (the CLI without `--trust-tree`, or
 `trust-tree: auto` deciding the event is untrusted) with no base branch to read,
 the tree's own values for them are ignored and the defaults apply: a
 `tools_enabled: -trivy` in a fork's file does not turn Trivy off.
+
+The same file holds the `suppressions:` list. Each entry takes `rule` and `reason`, and may take
+`expires` (`YYYY-MM-DD`), `paths`, `resource` and `resources`; the last three take a string or a
+list of strings and narrow what the entry covers. An entry with any other field, or with one of
+those three empty or in another form, is not applied. In the tree being scanned, the verdict is then
+`inconclusive` with an error that names the entry and the field. On the base branch of a pull
+request, the run warns and goes on, so the pull request that fixes the entry can pass.
 
 ## The library
 

@@ -106,3 +106,22 @@ export function unverifiableSources(
   }
   return out;
 }
+
+/**
+ * The scanners whose findings a report does not carry in full, for the Cloud report's
+ * `run.incomplete_sources`: a finding of theirs that is absent has not been fixed. Those are a
+ * scanner that was on but did not run, and one that ran but did not check everything. A scanner
+ * the configuration turned off is not one, nor are findings below `severity_threshold`. None of
+ * this is a gap for the gate ({@link coverageGaps}).
+ */
+export function incompleteSources(outcomes: readonly ScannerOutcome[]): string[] {
+  const out = outcomes
+    .filter(
+      (o) =>
+        (!o.ran && !o.disabled) ||
+        // it ran but did not check everything, such as a native rule with no provider schema
+        o.partial?.length,
+    )
+    .map((o) => o.source);
+  return [...new Set(out)].sort();
+}

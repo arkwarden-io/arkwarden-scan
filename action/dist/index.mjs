@@ -2693,6 +2693,14 @@ const BAND_SEVERITY = {
 	"review-required": "medium",
 	advisory: "low"
 };
+/** The reason text a non-`verified` band carries into the five-status verdict. */
+function bandVerdictReason(rule) {
+	switch (rule.band) {
+		case "verified": return null;
+		case "review-required": return `${rule.doesNotAssert} — reported for review, not as a violation`;
+		case "advisory": return `${rule.doesNotAssert} — reported as advisory, not as a violation`;
+	}
+}
 // node_modules/.pnpm/@ark+util@0.56.9/node_modules/@ark/util/out/arrays.js
 const liftArray = (data) => Array.isArray(data) ? data : [data];
 /**
@@ -39704,6 +39712,15 @@ function cloudReportSkip(env, payload, run) {
 		return `the scan did not cover everything (${n} coverage gap${n === 1 ? "" : "s"}), and a partial snapshot would replace the findings held in ${PRODUCT_NAME} Cloud`;
 	}
 }
+/**
+* `not-code-verifiable` for a finding code cannot prove either way: a native rule below the
+* verified band. The same answer ArkWarden Refactor gives, so one repository reads the same from
+* either.
+*/
+function assessabilityOf(c) {
+	const rule = nativeRuleOf(c.rule_id);
+	return rule && bandVerdictReason(rule) !== null ? "not-code-verifiable" : "fail";
+}
 /** One finding as the report carries it: no source lines, the message with secrets redacted. */
 function findingOf(c) {
 	const hint = c.remediation_hint?.trim();
@@ -39716,7 +39733,7 @@ function findingOf(c) {
 		rule_id: clipField("finding", "rule_id", c.rule_id),
 		severity: c.severity,
 		category: c.category,
-		assessability: "fail",
+		assessability: assessabilityOf(c),
 		evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
 		...description ? { description: clipField("finding", "description", redactSecrets(description)) } : {},
 		file: clipField("finding", "file", c.location.file),
@@ -39771,7 +39788,7 @@ function outsideModuleDirs(cwd, relDir) {
 function buildReportBody(run, ctx) {
 	const rebase = (c) => rebaseConcern(c, ctx.relDir);
 	const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
-	const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
+	const cut = [.../* @__PURE__ */ new Set([...run.incompleteSources ?? [], ...run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source)])].sort();
 	const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
 	const engine = {
 		name: CLI_BIN,
@@ -39782,7 +39799,7 @@ function buildReportBody(run, ctx) {
 		...ctx.sha ? { commit_sha: capWire(ctx.sha, WIRE_LIMITS.commit_sha) } : {},
 		posture: derivePosture(run.concerns.map((c) => ({
 			severity: c.severity,
-			assessability: "fail",
+			assessability: assessabilityOf(c),
 			suppressed: c.suppression !== void 0
 		}))),
 		findings: concerns.map(findingOf),
@@ -47003,8 +47020,9 @@ function normalizeExtends(value) {
 * value of the wrong shape, an unknown preset, a symlink, a non-regular file or an
 * oversized one — stops the run with an error naming the file. A gate setting that
 * silently fell back to its default would report a pass for a gate that is off.
-* (`parseArkwardenConfig` itself stays pure and returns the problems as `warnings`
-* for callers that only describe, such as `explain`.)
+* (`parseArkwardenConfig` itself stays pure and returns the problems as `warnings`,
+* and a bad `suppressions:` entry as `entryWarnings`, for callers that only describe,
+* such as `explain`.)
 */
 /** filenames checked, in order; the first that exists wins. `.arkwarden.json` is
 * listed first so the JSON form takes precedence if a repo (mis)commits both. */
@@ -47035,6 +47053,31 @@ const KEY_SET = /* @__PURE__ */ new Set([
 	"shell_network"
 ]);
 const STRUCTURED_KEYS = /* @__PURE__ */ new Set(["suppressions", "extends"]);
+/** The fields of one `suppressions:` entry; the last three narrow what it covers. */
+const SUPPRESSION_FIELDS = [
+	"rule",
+	"reason",
+	"expires",
+	"paths",
+	"resource",
+	"resources"
+];
+const SCOPE_FIELDS = SUPPRESSION_FIELDS.slice(3);
+/**
+* Why a `suppressions:` entry cannot be read whole, or null. Such an entry is not applied: a
+* misspelt or unreadable `paths` would otherwise leave it covering the whole repository.
+*/
+function suppressionEntryProblem(entry) {
+	const unknown = Object.keys(entry).filter((k) => !SUPPRESSION_FIELDS.includes(k));
+	if (unknown.length > 0) return `has unknown field ${unknown.map((k) => `"${k}"`).join(", ")} (valid fields: ${SUPPRESSION_FIELDS.join(", ")})`;
+	for (const [key, value] of Object.entries(entry)) {
+		if (!SCOPE_FIELDS.includes(key)) continue;
+		const names = Array.isArray(value) ? value : typeof value === "string" ? [value.replace(/,/g, " ")] : [];
+		if (names.length > 0 && names.every((v) => typeof v === "string" && v.trim() !== "")) continue;
+		return `"${key}" must be a non-empty string or list of strings`;
+	}
+	return null;
+}
 /**
 * Normalize a YAML value to the string shape the action-input parsers expect:
 * a scalar → its trimmed string; a list → newline-joined (the tool-selection,
@@ -47070,14 +47113,16 @@ function parseArkwardenConfig(raw, format = "yaml") {
 	if (format === "json") {
 		if (raw.trim() === "") return {
 			values: {},
-			warnings: []
+			warnings: [],
+			entryWarnings: []
 		};
 		try {
 			doc = JSON.parse(raw);
 		} catch {
 			return {
 				values: {},
-				warnings: [`${label} is not valid JSON — ignored`]
+				warnings: [`${label} is not valid JSON — ignored`],
+				entryWarnings: []
 			};
 		}
 	} else try {
@@ -47088,22 +47133,34 @@ function parseArkwardenConfig(raw, format = "yaml") {
 		const where = [typeof code === "string" ? code : void 0, typeof line === "number" ? `line ${line}` : void 0].filter(Boolean);
 		return {
 			values: {},
-			warnings: [`${label} is not valid YAML — ignored${where.length > 0 ? ` (${where.join(", ")})` : ""}`]
+			warnings: [`${label} is not valid YAML — ignored${where.length > 0 ? ` (${where.join(", ")})` : ""}`],
+			entryWarnings: []
 		};
 	}
 	if (doc === null || doc === void 0) return {
 		values: {},
-		warnings: []
+		warnings: [],
+		entryWarnings: []
 	};
 	if (typeof doc !== "object" || Array.isArray(doc)) return {
 		values: {},
-		warnings: [`${label} must be a ${format === "json" ? "JSON object" : "YAML mapping (key: value)"} — ignored`]
+		warnings: [`${label} must be a ${format === "json" ? "JSON object" : "YAML mapping (key: value)"} — ignored`],
+		entryWarnings: []
 	};
 	const record = doc;
 	const warnings = [];
 	const presets = resolvePresets(normalizeExtends(record.extends));
 	warnings.push(...presets.warnings);
 	const values = { ...presets.values };
+	const entryWarnings = [];
+	if (Array.isArray(record.suppressions)) record.suppressions.forEach((entry, idx) => {
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return;
+		const problem = suppressionEntryProblem(entry);
+		if (!problem) return;
+		const rule = entry.rule;
+		const named = typeof rule === "string" ? ` (rule ${rule})` : "";
+		entryWarnings.push(`${label}: suppression entry ${idx + 1}${named} ${problem}`);
+	});
 	for (const [key, value] of Object.entries(record)) {
 		if (STRUCTURED_KEYS.has(key)) continue;
 		if (!KEY_SET.has(key)) {
@@ -47120,7 +47177,8 @@ function parseArkwardenConfig(raw, format = "yaml") {
 	}
 	return {
 		values,
-		warnings
+		warnings,
+		entryWarnings
 	};
 }
 /** The most a config file may weigh; real ones are a few hundred bytes. */
@@ -47161,8 +47219,9 @@ function loadArkwardenConfig(cwd) {
 	for (const name of ARKWARDEN_CONFIG_FILENAMES) {
 		const raw = readConfigFile(join(root, name), name);
 		if (raw === null) continue;
-		const { values, warnings } = parseArkwardenConfig(raw, name.endsWith(".json") ? "json" : "yaml");
-		if (warnings.length > 0) throw invalidConfigError(name, warnings);
+		const { values, warnings, entryWarnings } = parseArkwardenConfig(raw, name.endsWith(".json") ? "json" : "yaml");
+		const problems = [...warnings, ...entryWarnings];
+		if (problems.length > 0) throw invalidConfigError(name, problems);
 		if (Object.keys(values).length > 0) log.info(`» loaded ${name} (${Object.keys(values).join(", ")})`);
 		return values;
 	}
@@ -48077,6 +48136,7 @@ function resolveConfigAcrossRefs(args) {
 		const parsed = parseArkwardenConfig(source.raw, source.format);
 		if (parsed.warnings.length > 0) throw invalidConfigError(`${CONFIG_FILE} at ${source.ref}`, parsed.warnings);
 		baseValues = parsed.values;
+		if (parsed.entryWarnings.length > 0) notes.push(`at the base ref (${source.ref}), a suppression is not applied: ` + parsed.entryWarnings.join("; "));
 	}
 	const values = { ...headValues };
 	const changed = [];
@@ -49263,6 +49323,11 @@ function parseSuppressionPolicy(raw, format) {
 	block.forEach((entry, idx) => {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
 			warnings.push(`${label}: suppressions[${idx}] must be a mapping — ignored`);
+			return;
+		}
+		const problem = suppressionEntryProblem(entry);
+		if (problem) {
+			warnings.push(`${label}: suppressions[${idx}] ${problem} — entry ignored`);
 			return;
 		}
 		const e = entry;
@@ -81483,6 +81548,17 @@ function coverageGaps(outcomes, initFailures = [], { countsOnly = false } = {}) 
 function ranSet(outcomes) {
 	return outcomes.filter((o) => o.ran).map((o) => o.source).sort().join(",");
 }
+/**
+* The scanners whose findings a report does not carry in full, for the Cloud report's
+* `run.incomplete_sources`: a finding of theirs that is absent has not been fixed. Those are a
+* scanner that was on but did not run, and one that ran but did not check everything. A scanner
+* the configuration turned off is not one, nor are findings below `severity_threshold`. None of
+* this is a gap for the gate ({@link coverageGaps}).
+*/
+function incompleteSources(outcomes) {
+	const out = outcomes.filter((o) => !o.ran && !o.disabled || o.partial?.length).map((o) => o.source);
+	return [...new Set(out)].sort();
+}
 // src/mcp/terraform/planCloudNames.ts
 /**
 * `name-invalid` and `name-off-convention` for a name a variable builds, read from
@@ -86470,6 +86546,9 @@ function failedToRun(outcome) {
 * 2.0.3 OR LATER. v2 changed the command line and the report format, and its
 * final releases replaced the pre-releases' `--log-opts` with `--revision`. An
 * older binary is reported as not run rather than parsed wrongly.
+*
+* NO ALLOW COMMENTS. A `betterleaks:allow` or `gitleaks:allow` comment on the
+* line is written by the change under review, so both are switched off.
 */
 /** `name = "…"` or `"name": '…',` and nothing else, not even a comment */
 const ONE_ASSIGNMENT = /^\s*(?:"[\w.-]+"|'[\w.-]+'|[\w.-]+)\s*[=:]\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*,?\s*$/;
@@ -86550,6 +86629,7 @@ async function scanAddedSecrets(cwd, mergeBase, tmp) {
 			"--validate=false",
 			"--analyze=false",
 			"--redact",
+			"--no-allow-signatures",
 			"--silent",
 			"--exit-code=0",
 			"-o",
@@ -87332,6 +87412,7 @@ async function gateScanOf(ctx, scanners) {
 	const failures = initFailures(cwd);
 	return {
 		head,
+		incompleteSources: incompleteSources(outcomes),
 		gaps: coverageGaps(outcomes, failures),
 		counted: coverageGaps(outcomes, failures, { countsOnly: true })
 	};
@@ -87390,6 +87471,18 @@ function reviewedInlineKeys(base) {
 		for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
 	}
 	return keys;
+}
+/** Whether the base's copy of its file, of any kind, already carries an inline directive. */
+function inlineInBase(cwd, baseCwd) {
+	const readHead = repoFileReader(cwd);
+	const readBase = repoFileReader(baseCwd);
+	return (d) => {
+		const file = d.file ?? "";
+		const before = existsSync(baseCwd) ? readBase(file) : null;
+		if (before === null) return false;
+		const key = inlineDirectiveKey(readHead(file) ?? "", d);
+		return inlineDirectivesOf(before, file).some((b) => inlineDirectiveKey(before, b) === key);
+	};
 }
 /** The head's inline directives that the base does not carry, as `file:line rule`. */
 function unreviewedInlineDirectives(cwd, reviewed) {
@@ -87615,7 +87708,8 @@ async function secretsOf(ctx, cwd, base, gaps) {
 	return annotateConcerns(scan.concerns, {
 		cwd,
 		minRank: SEVERITY_RANK[threshold],
-		isTerraform: () => true
+		isTerraform: () => true,
+		inlineAccepted: inlineInBase(cwd, base.cwd)
 	});
 }
 /** Match the two scans (`scanDelta.ts`), with what the head's configuration says moved. */
@@ -87698,6 +87792,7 @@ async function scanGateInner(ctx, scanners, review) {
 		}
 		const concerns = scanned.head;
 		if (scanned.delta) result.delta = scanned.delta;
+		if (scanned.incompleteSources) result.incompleteSources = scanned.incompleteSources;
 		const cwd = ctx.payload.cwd ?? process.cwd();
 		result.baseline = loadBaselineForRun(cwd);
 		const lineageOf = lineageResolver(repoFileReader(cwd));
@@ -87887,6 +87982,7 @@ function judge(result, options) {
 		newConcerns: gate.newConcerns,
 		gating: gate.gating,
 		gaps,
+		...result.incompleteSources ? { incompleteSources: result.incompleteSources } : {},
 		hasBaseline: !delta && gate.hasBaseline,
 		baselineNote: delta ? void 0 : baseline.note,
 		reviewed: delta !== void 0,

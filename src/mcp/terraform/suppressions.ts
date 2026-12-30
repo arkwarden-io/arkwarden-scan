@@ -13,7 +13,11 @@ import {
 } from "#src/mcp/terraform/types";
 import { neutralizeMarkup } from "#src/mcp/untrustedContent";
 import { log } from "#src/utils/cli";
-import { ARKWARDEN_CONFIG_FILENAMES, readConfigFile } from "#src/utils/config/arkwardenConfig";
+import {
+  ARKWARDEN_CONFIG_FILENAMES,
+  readConfigFile,
+  suppressionEntryProblem,
+} from "#src/utils/config/arkwardenConfig";
 import { readConfigAtBaseRef } from "#src/utils/config/baseRefConfig";
 import { readFileAtBaseRef } from "#src/utils/config/baseRefRead";
 import { gateBase } from "#src/utils/config/gateBaseRef";
@@ -325,6 +329,11 @@ export function parseSuppressionPolicy(raw: string, format: "yaml" | "json"): Pa
   block.forEach((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       warnings.push(`${label}: suppressions[${idx}] must be a mapping — ignored`);
+      return;
+    }
+    const problem = suppressionEntryProblem(entry);
+    if (problem) {
+      warnings.push(`${label}: suppressions[${idx}] ${problem} — entry ignored`);
       return;
     }
     const e = entry as RawPolicyEntry;

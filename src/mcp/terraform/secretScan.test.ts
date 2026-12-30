@@ -159,6 +159,8 @@ describe("scanAddedSecrets", () => {
         "--validate=false",
         "--analyze=false",
         "--redact",
+        // a `betterleaks:allow` or `gitleaks:allow` comment is the change's own
+        "--no-allow-signatures",
       ]),
     );
     // in v2 `-v` no longer means verbose: it sends found credentials to their providers

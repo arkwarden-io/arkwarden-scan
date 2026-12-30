@@ -27,6 +27,7 @@ import type { Workflow } from "#src/action/workflow";
 import { CLI_BIN, CLOUD_URL, OIDC_AUDIENCE, PRODUCT_NAME } from "#src/brand";
 import type { FindingsGateRun } from "#src/gate/findingsGate";
 import { ruleDocUrl } from "#src/mcp/terraform/decisions";
+import { bandVerdictReason, nativeRuleOf } from "#src/mcp/terraform/nativeRules";
 import { isOutsideScanDir, treeLayout } from "#src/mcp/terraform/treeLayout";
 import { type Concern, concernKeyOf, rebaseConcern } from "#src/mcp/terraform/types";
 import { redactSecrets, registerSecret } from "#src/utils/redact";
@@ -84,6 +85,18 @@ export function cloudReportSkip(
   return undefined;
 }
 
+/**
+ * `not-code-verifiable` for a finding code cannot prove either way: a native rule below the
+ * verified band. The same answer ArkWarden Refactor gives, so one repository reads the same from
+ * either.
+ */
+function assessabilityOf(c: Concern) {
+  const rule = nativeRuleOf(c.rule_id);
+  return rule && bandVerdictReason(rule) !== null
+    ? ("not-code-verifiable" as const)
+    : ("fail" as const);
+}
+
 /** One finding as the report carries it: no source lines, the message with secrets redacted. */
 function findingOf(c: Concern) {
   const hint = c.remediation_hint?.trim();
@@ -96,8 +109,7 @@ function findingOf(c: Concern) {
     rule_id: clipField("finding", "rule_id", c.rule_id),
     severity: c.severity,
     category: c.category,
-    // the scanners report what the code says; this scanner maps no control it cannot see
-    assessability: "fail" as const,
+    assessability: assessabilityOf(c),
     evidence: clipField("finding", "evidence", redactSecrets(c.evidence)),
     ...(description
       ? { description: clipField("finding", "description", redactSecrets(description)) }
@@ -193,8 +205,14 @@ export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
   // the Cloud keys a finding by its path in the repository, not in the scanned directory
   const rebase = (c: Concern) => rebaseConcern(c, ctx.relDir);
   const concerns = run.concerns.slice(0, WIRE_LIMITS.findings).map(rebase);
-  // findings past the cap are not fixed: naming their scanners keeps the Cloud's stored ones
-  const cut = [...new Set(run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source))].sort();
+  // what is past the cap, or from a scanner that did not check everything, is not fixed: naming
+  // those scanners keeps the Cloud's stored findings
+  const cut = [
+    ...new Set([
+      ...(run.incompleteSources ?? []),
+      ...run.concerns.slice(WIRE_LIMITS.findings).map((c) => c.source),
+    ]),
+  ].sort();
   const runNumber = Number(ctx.env.GITHUB_RUN_NUMBER);
   const engine: ReportEngine = { name: CLI_BIN, version: ctx.version };
   const gate = ctx.sha ? gateBlock(run, ctx.sha, rebase) : undefined;
@@ -203,7 +221,7 @@ export function buildReportBody(run: FindingsGateRun, ctx: ReportContext) {
     posture: derivePosture(
       run.concerns.map((c) => ({
         severity: c.severity,
-        assessability: "fail" as const,
+        assessability: assessabilityOf(c),
         suppressed: c.suppression !== undefined,
       })),
     ),
