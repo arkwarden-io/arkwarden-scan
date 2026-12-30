@@ -2827,7 +2827,7 @@ const flatMorph = (o, flatMapEntry) => {
 const entriesOf = Object.entries;
 const keysOf = (o) => Object.keys(o);
 const isKeyOf = (k, o) => k in o;
-const hasKey = (o, k) => k in o;
+const hasKey$1 = (o, k) => k in o;
 var DynamicBase = class {
 	constructor(properties) {
 		Object.assign(this, properties);
@@ -6046,7 +6046,7 @@ const implementation$9 = implementNode({
 		domain: {},
 		numberAllowsNaN: {}
 	},
-	normalize: (schema) => typeof schema === "string" ? { domain: schema } : hasKey(schema, "numberAllowsNaN") && schema.domain !== "number" ? throwParseError(Domain.writeBadAllowNanMessage(schema.domain)) : schema,
+	normalize: (schema) => typeof schema === "string" ? { domain: schema } : hasKey$1(schema, "numberAllowsNaN") && schema.domain !== "number" ? throwParseError(Domain.writeBadAllowNanMessage(schema.domain)) : schema,
 	applyConfig: (schema, config) => schema.numberAllowsNaN === void 0 && schema.domain === "number" && config.numberAllowsNaN ? {
 		...schema,
 		numberAllowsNaN: true
@@ -6446,7 +6446,7 @@ const implementation$6 = implementNode({
 			proto: builtinConstructors[schema.proto]
 		} : schema;
 		if (typeof normalized.proto !== "function") throwParseError(Proto.writeInvalidSchemaMessage(normalized.proto));
-		if (hasKey(normalized, "dateAllowsInvalid") && normalized.proto !== Date) throwParseError(Proto.writeBadInvalidDateMessage(normalized.proto));
+		if (hasKey$1(normalized, "dateAllowsInvalid") && normalized.proto !== Date) throwParseError(Proto.writeBadInvalidDateMessage(normalized.proto));
 		return normalized;
 	},
 	applyConfig: (schema, config) => {
@@ -6631,7 +6631,7 @@ var UnionNode = class extends BaseRoot {
 	innerToJsonSchema(ctx) {
 		if (this.branchGroups.length === 1 && this.branchGroups[0].equals($ark.intrinsic.boolean)) return { type: "boolean" };
 		const jsonSchemaBranches = this.branchGroups.map((group) => group.toJsonSchemaRecurse(ctx));
-		if (jsonSchemaBranches.every((branch) => Object.keys(branch).length === 1 && hasKey(branch, "const"))) return { enum: jsonSchemaBranches.map((branch) => branch.const) };
+		if (jsonSchemaBranches.every((branch) => Object.keys(branch).length === 1 && hasKey$1(branch, "const"))) return { enum: jsonSchemaBranches.map((branch) => branch.const) };
 		return { anyOf: jsonSchemaBranches };
 	}
 	traverseAllows = (data, ctx) => this.branches.some((b) => b.traverseAllows(data, ctx));
@@ -11039,8 +11039,9 @@ function isStringLiteral(value) {
 	if (!span || span.end !== v.length - 1) return false;
 	return !/\$\{/.test(v);
 }
-/** The objects at a place in a file in JSON syntax, which allows an array of objects wherever it takes one. */
-const jsonObjects = (value) => [value].flat().filter((v) => !!v && typeof v === "object");
+/** The objects at a place in a file in JSON syntax, which allows an array of
+*  objects wherever it takes one. */
+const jsonObjects = (value) => [value].flat(Number.POSITIVE_INFINITY).filter((v) => !!v && typeof v === "object");
 // node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/utils.js
 /**
 * Sanitizes an input into a string so it can be passed into issueCommand safely
@@ -40137,6 +40138,22 @@ function read(snap, cwd, rel) {
 function isWithin(dir, ancestor) {
 	return ancestor === "" || dir === ancestor || dir.startsWith(`${ancestor}/`);
 }
+/** The keys written in a JSON text, repeated ones included. */
+function writtenKeys(json) {
+	let keys = 0;
+	for (const m of json.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)) if (m[1]) keys++;
+	return keys;
+}
+function keyCount(value) {
+	let keys = 0;
+	const queue = [value];
+	for (let v = queue.pop(); v !== void 0; v = queue.pop()) {
+		if (!v || typeof v !== "object") continue;
+		if (!Array.isArray(v)) keys += Object.keys(v).length;
+		for (const inner of Object.values(v)) queue.push(inner);
+	}
+	return keys;
+}
 /** Local module sources and declared variable names of one directory's configuration. */
 function dirFacts(snap, cwd, files) {
 	const modules = [];
@@ -40151,9 +40168,12 @@ function dirFacts(snap, cwd, files) {
 		const text = read(snap, cwd, file);
 		if (file.endsWith(".json")) {
 			try {
-				for (const doc of jsonObjects(JSON.parse(text))) {
+				const parsed = JSON.parse(text);
+				if (writtenKeys(text) !== keyCount(parsed)) unattributable.push(`${file} (a repeated key)`);
+				for (const doc of jsonObjects(parsed)) {
 					for (const name of jsonObjects(doc.variable).flatMap(Object.keys)) variables.add(name);
 					for (const call of jsonObjects(doc.module).flatMap((calls) => Object.values(calls))) for (const { source } of jsonObjects(call)) if (typeof source === "string") addSource(source);
+					else unattributable.push(`${file} (a module call without a source)`);
 				}
 			} catch {}
 			continue;
@@ -86588,7 +86608,7 @@ function inChangedFiles(changed) {
 * Pure: file access goes through the readers the caller passes in.
 */
 /**
-* The resource-level `moved {}` blocks in one file, with instance keys dropped:
+* The resource-level `moved {}` blocks in one file, addressed without instance keys:
 * a `count` → `for_each` migration moves `a[0]` to `a["x"]`, which is the same
 * resource to a finding. A side inside one module call (`module.data.aws_s3_bucket.raw`)
 * keeps the call's name, so a move into or out of a local module can be followed.
@@ -86609,25 +86629,24 @@ function parseMovedBlocks(hcl) {
 			to: to.address,
 			...from.module ? { fromModule: from.module } : {},
 			...to.module ? { toModule: to.module } : {},
-			...keyed(written) ? { fromKeyed: true } : {},
-			...moduleKeyed(written) ? { fromModuleKeyed: true } : {},
-			...keyed(target) ? { toKeyed: true } : {},
-			...moduleKeyed(target) ? { toModuleKeyed: true } : {}
+			...from.key ? { fromKey: from.key } : {},
+			...from.moduleKey ? { fromModuleKey: from.moduleKey } : {},
+			...to.key ? { toKey: to.key } : {},
+			...to.moduleKey ? { toModuleKey: to.moduleKey } : {}
 		});
 	}
 	return out;
 }
-const keyed = (ref) => !!ref?.trim().endsWith("]");
-const moduleKeyed = (ref) => /^\s*module\.[A-Za-z_][\w-]*\[/.test(ref ?? "");
 function resourceOf(ref) {
 	if (!ref) return null;
-	const bare = ref.replace(/\[[^\]]*\]/g, "");
-	const m = /^(?:module\.([A-Za-z_][\w-]*)\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)$/.exec(bare);
-	if (!m?.[2] || m[2].startsWith("module.")) return null;
-	return m[1] ? {
-		address: m[2],
-		module: m[1]
-	} : { address: m[2] };
+	const m = /^\s*(?:module\.([A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\s*$/.exec(ref);
+	if (!m?.[3] || m[3].startsWith("module.")) return null;
+	return {
+		address: m[3],
+		...m[4] ? { key: m[4].trim() } : {},
+		...m[1] ? { module: m[1] } : {},
+		...m[2] ? { moduleKey: m[2].trim() } : {}
+	};
 }
 /**
 * The local module calls in one file, by name: `module "data" { source = "./modules/data" }`
@@ -86710,12 +86729,16 @@ function computeScanDelta(input) {
 		if (fromDir === null || toDir === null) continue;
 		if (input.headAddresses?.(fromDir).has(m.from)) continue;
 		if (input.baseAddresses?.(toDir).has(m.to)) continue;
-		const repeated = input.baseRepeated;
-		if (repeated && m.fromKeyed && !repeated(fromDir).has(m.from)) continue;
-		if (repeated && m.fromModuleKeyed && !repeated(dir).has(`module.${m.fromModule}`)) continue;
-		const wholeCall = m.fromModule === m.toModule && !m.fromModuleKeyed && !m.toModuleKeyed;
-		if (input.headRepeated && m.toModule && !wholeCall) {
-			if (input.headRepeated(dir).has(`module.${m.toModule}`) !== !!m.toModuleKeyed) continue;
+		const wholeCall = m.fromModule === m.toModule && !m.fromModuleKey && !m.toModuleKey;
+		if (m.fromModule && !wholeCall && input.baseRepeated) {
+			const over = input.baseRepeated(dir).get(`module.${m.fromModule}`);
+			if (!over !== !m.fromModuleKey) continue;
+			if (over && hasKey(over, m.fromModuleKey) === false) continue;
+		}
+		if (m.toModule && !wholeCall && input.headRepeated) {
+			const over = input.headRepeated(dir).get(`module.${m.toModule}`);
+			if (!over !== !m.toModuleKey) continue;
+			if (over && hasKey(over, m.toModuleKey) !== true) continue;
 		}
 		moves.push({
 			...m,
@@ -86727,16 +86750,28 @@ function computeScanDelta(input) {
 		if (place.address === null) return place;
 		let dir = place.dir;
 		let address = place.address;
-		let instance = !!input.baseRepeated?.(dir).has(address);
+		const over = input.baseRepeated?.(dir).get(address);
+		let all = over !== void 0;
+		let key;
+		const applies = (m) => {
+			if (!input.baseRepeated) return true;
+			if (!m.fromKey) return !m.toKey || !all && !key;
+			return all ? hasKey(over ?? "", m.fromKey) !== false : key === m.fromKey;
+		};
 		for (let hops = 0; hops < moves.length; hops++) {
-			const next = moves.find((m) => m.fromDir === dir && m.from === address);
+			const next = moves.find((m) => m.fromDir === dir && m.from === address && applies(m));
 			if (!next) break;
 			dir = next.toDir;
 			address = next.to;
-			instance = !!next.toKeyed || instance && !next.fromKeyed;
+			if (next.fromKey || next.toKey) {
+				all = false;
+				key = next.toKey;
+			}
 		}
-		const repeated = input.headRepeated;
-		if (repeated && address !== place.address && repeated(dir).has(address) !== instance) return place;
+		if (input.headRepeated && address !== place.address) {
+			const now = input.headRepeated(dir).get(address);
+			if (!(key ? !!now && hasKey(now, key) === true : now === (all ? over : void 0))) return place;
+		}
 		return {
 			dir,
 			address
@@ -86878,14 +86913,36 @@ function declaredJsonAddresses(json) {
 	return jsonDeclarations(json).map((d) => d.address).filter((a) => !a.startsWith("module."));
 }
 const REPEATS = /* @__PURE__ */ new Set(["count", "for_each"]);
-/** The resources, data sources and module calls a file declares with `count` or `for_each`. */
-function repeatedAddresses(src, json) {
-	if (json) return jsonDeclarations(src).filter((d) => jsonObjects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k)))).map((d) => d.address);
-	return parseBlocks(src, [
+/** The resources, data sources and module calls a file declares with `count` or `for_each`, by
+*  address, with what each repeats over as written (`count 2`, `for_each toset(["a"])`). */
+function repetitions(src, json) {
+	const out = /* @__PURE__ */ new Map();
+	const add = (address, name, value) => {
+		if (REPEATS.has(name)) out.set(address, `${name} ${(value ?? "").trim()}`);
+	};
+	if (json) {
+		for (const { address, body } of jsonDeclarations(src)) for (const [name, value] of jsonObjects(body).flatMap((o) => Object.entries(o))) add(address, name, (typeof value === "string" ? value : JSON.stringify(value)).replace(/^\$\{([^{}]*)\}$/, "$1"));
+		return out;
+	}
+	for (const block of parseBlocks(src, [
 		"resource",
 		"data",
 		"module"
-	]).filter((block) => topLevelAssignments(block.body).some((a) => REPEATS.has(a.name))).flatMap((block) => block.keyword === "module" ? `module.${block.labels[0]}` : blockAddress(block) ?? []);
+	])) {
+		const address = block.keyword === "module" ? `module.${block.labels[0]}` : blockAddress(block);
+		if (!address) continue;
+		for (const entry of topLevelEntries(block.body)) if (entry.kind === "attr") add(address, entry.name, entry.value);
+	}
+	return out;
+}
+/** Whether something repeated `over` (`repetitions`) has the instance `key`; null when only an
+*  evaluation could tell. */
+function hasKey(over, key) {
+	const count = /^count (\d+)$/.exec(over);
+	if (count) return /^\d+$/.test(key ?? "") && Number(key) < Number(count[1]);
+	const set = /^for_each toset\(\s*\[((?:\s*"[^"\\$%]*"\s*,?)*)\s*\]\s*\)$/.exec(over);
+	if (set) return [...(set[1] ?? "").matchAll(/"[^"]*"/g)].some((m) => m[0] === key);
+	return null;
 }
 // src/mcp/terraform/plan.ts
 /**
@@ -88750,25 +88807,24 @@ async function secretsOf(ctx, cwd, base, gaps) {
 	});
 }
 /** What `declaredIn` reads from each module directory's configuration, in HCL or JSON syntax. */
-function addressesByDir(cwd, declaredIn) {
+function byDir(cwd, read) {
 	const { calledFiles, outsideFiles } = treeLayout(cwd);
-	const read = repoFileReader(cwd);
+	const readFile = repoFileReader(cwd);
 	const out = /* @__PURE__ */ new Map();
 	for (const rel of [
 		...configurationFiles(cwd),
 		...calledFiles,
 		...outsideFiles
 	]) {
-		const src = read(rel);
+		const src = readFile(rel);
 		if (src === null) continue;
 		const dir = posix.dirname(rel.replace(/\\/g, "/"));
 		const key = dir === "." ? "" : dir;
-		const set = out.get(key) ?? /* @__PURE__ */ new Set();
-		for (const a of declaredIn(src, rel.endsWith(".json"))) set.add(a);
-		out.set(key, set);
+		out.set(key, new Map([...out.get(key) ?? [], ...read(src, rel.endsWith(".json"))]));
 	}
 	return out;
 }
+const addressesByDir = (cwd, declaredIn) => new Map([...byDir(cwd, (src, json) => new Map(declaredIn(src, json).map((a) => [a, true])))].map(([dir, found]) => [dir, new Set(found.keys())]));
 /** Match the two scans (`scanDelta.ts`), with what the head's configuration says moved. */
 function deltaOf(cwd, base, head, baseConcerns) {
 	const moved = /* @__PURE__ */ new Map();
@@ -88786,8 +88842,8 @@ function deltaOf(cwd, base, head, baseConcerns) {
 	const declared = (src, json) => json ? declaredJsonAddresses(src) : declaredAddresses(src);
 	const addresses = addressesByDir(cwd, declared);
 	const baseAddresses = addressesByDir(base.cwd, declared);
-	const baseRepeated = addressesByDir(base.cwd, repeatedAddresses);
-	const headRepeated = addressesByDir(cwd, repeatedAddresses);
+	const baseRepeated = byDir(base.cwd, repetitions);
+	const headRepeated = byDir(cwd, repetitions);
 	return computeScanDelta({
 		base: baseConcerns.filter((c) => !c.suppression),
 		head: head.filter((c) => !c.suppression),
@@ -88797,8 +88853,8 @@ function deltaOf(cwd, base, head, baseConcerns) {
 		moduleSources: (dir) => modules.get(dir) ?? /* @__PURE__ */ new Map(),
 		headAddresses: (dir) => addresses.get(dir) ?? /* @__PURE__ */ new Set(),
 		baseAddresses: (dir) => baseAddresses.get(dir) ?? /* @__PURE__ */ new Set(),
-		baseRepeated: (dir) => baseRepeated.get(dir) ?? /* @__PURE__ */ new Set(),
-		headRepeated: (dir) => headRepeated.get(dir) ?? /* @__PURE__ */ new Set()
+		baseRepeated: (dir) => baseRepeated.get(dir) ?? /* @__PURE__ */ new Map(),
+		headRepeated: (dir) => headRepeated.get(dir) ?? /* @__PURE__ */ new Map()
 	});
 }
 /**
