@@ -38,7 +38,7 @@ interface BetterleaksFinding {
   rule_id?: string;
   description?: string;
   confidence?: string;
-  location?: { path?: string; start_line?: number };
+  location?: { path?: string; start_line?: number; end_line?: number };
   attributes?: Record<string, string>;
 }
 
@@ -48,6 +48,78 @@ type LineAt = (sha: string, path: string, line: number) => string | null;
 /** `name = "…"` or `"name": '…',` and nothing else, not even a comment */
 const ONE_ASSIGNMENT =
   /^\s*(?:"[\w.-]+"|'[\w.-]+'|[\w.-]+)\s*[=:]\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*,?\s*$/;
+
+/** Whether commit `sha` itself adds any of lines `from`..`to` of `path`. */
+type AddedBy = (sha: string, path: string, from: number, to: number) => boolean;
+
+/** a `rev-list --parents` line naming a commit and two or more parents. */
+const MERGE_COMMIT = /^[0-9a-f]{40,64}(?: [0-9a-f]{40,64}){2,}$/;
+
+/**
+ * The lines of a combined diff (`git diff-tree --cc -U0`) that are in none of the merge's parents,
+ * as line numbers of the merged file.
+ */
+function linesNoParentHas(diff: string): Set<number> {
+  const lines = new Set<number>();
+  let parents = 0;
+  let at = 0;
+  for (const line of diff.split("\n")) {
+    const hunk = /^(@@@+) .*\+(\d+)(?:,\d+)? @@@/.exec(line);
+    if (hunk) {
+      parents = (hunk[1] as string).length - 1;
+      at = Number(hunk[2]);
+      continue;
+    }
+    if (parents === 0) continue;
+    const marks = line.slice(0, parents);
+    if (marks.includes("-") || marks.startsWith("\\")) continue;
+    if (marks === "+".repeat(parents)) lines.add(at);
+    at++;
+  }
+  return lines;
+}
+
+/**
+ * A merge commit's patches hold everything each side brings in, so a match in one counts only on a
+ * line the merge itself writes: what the base branch already had is not this pull request's. Any
+ * other commit adds what it is reported for. A commit git cannot read keeps the match.
+ */
+function addedByCommit(top: string): AddedBy {
+  const cache = new Map<string, Set<number> | null>();
+  return (sha, path, from, to) => {
+    const key = `${sha}:${path}`;
+    let added = cache.get(key);
+    if (added === undefined) {
+      const parents = run("git", ["rev-list", "--parents", "-n", "1", sha], top);
+      added = null;
+      if (parents.status === 0 && MERGE_COMMIT.test(parents.stdout.trim())) {
+        const diff = run(
+          "git",
+          // `--text`: an attribute the change writes must not turn the diff off
+          [
+            "--literal-pathspecs",
+            "diff-tree",
+            "--cc",
+            "-p",
+            "-U0",
+            "--no-commit-id",
+            "--text",
+            "--no-textconv",
+            sha,
+            "--",
+            path,
+          ],
+          top,
+        );
+        if (diff.status === 0) added = linesNoParentHas(diff.stdout);
+      }
+      cache.set(key, added);
+    }
+    if (added === null) return true;
+    for (let line = from; line <= to; line++) if (added.has(line)) return true;
+    return false;
+  };
+}
 
 /**
  * Whether a matched line only NAMES a secret store: it is one assignment whose
@@ -80,6 +152,7 @@ export function parseBetterleaksReport(
   json: string,
   prefix = "",
   lineAt?: LineAt,
+  addedBy?: AddedBy,
 ): { concerns: Concern[]; complete: boolean } {
   const doc = JSON.parse(json) as unknown;
   if (Array.isArray(doc) || !doc || typeof doc !== "object" || !("findings" in doc)) {
@@ -97,6 +170,7 @@ export function parseBetterleaksReport(
     const rule = f.rule_id ?? "secret";
     const sha = f.attributes?.["git.sha"];
     const at = f.location?.start_line;
+    if (sha && at && addedBy && !addedBy(sha, path, at, f.location?.end_line ?? at)) continue;
     const text = sha && at && lineAt ? lineAt(sha, path, at) : null;
     if (text !== null && onlyNamesASecretStore(text)) continue;
     const commit = sha?.slice(0, 7);
@@ -144,9 +218,12 @@ export async function scanAddedSecrets(
         // a worktree or a clone made with --shared keeps its objects outside the
         // checkout, and betterleaks reads no commit of it without this
         "--allow-external-objects",
+        // what a merge commit itself writes is added too; `addedByCommit` drops the rest
+        "--include=merges",
         "--validate=false",
         "--analyze=false",
         "--redact",
+        // an allow comment the pull request writes beside its own secret hides nothing
         "--no-allow-signatures",
         "--silent",
         "--exit-code=0",
@@ -176,7 +253,10 @@ export async function scanAddedSecrets(
         readFileSync(report, "utf-8"),
         prefix,
         (sha, path, line) => linesOf(sha, path)?.[line - 1] ?? null,
+        addedByCommit(top),
       );
+      // one line matched once per parent of a merge is one finding
+      parsed.concerns = [...new Map(parsed.concerns.map((c) => [c.id, c])).values()];
     } catch (error) {
       const reason = /unknown flag/.test(why)
         ? `betterleaks 2.0.3 or later is required (${why})`

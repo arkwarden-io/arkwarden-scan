@@ -60,6 +60,10 @@ export interface MovedBlock {
   fromModule?: string;
   /** `to` lives in this module call of the declaring module. */
   toModule?: string;
+  /** `from` names one instance of a resource (`a.b["x"]`). */
+  fromKeyed?: true;
+  /** `from` names one instance of a module call (`module.m["x"].a.b`). */
+  fromModuleKeyed?: true;
 }
 
 /**
@@ -74,7 +78,8 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
   const out: MovedBlock[] = [];
   for (const block of parseBlocks(hcl, ["moved"])) {
     const attrs = new Map(topLevelAssignments(block.body).map((a) => [a.name, a.value]));
-    const from = resourceOf(attrs.get("from"));
+    const written = attrs.get("from");
+    const from = resourceOf(written);
     const to = resourceOf(attrs.get("to"));
     if (!from || !to || (from.address === to.address && from.module === to.module)) continue;
     out.push({
@@ -82,6 +87,10 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
       to: to.address,
       ...(from.module ? { fromModule: from.module } : {}),
       ...(to.module ? { toModule: to.module } : {}),
+      ...(written?.trim().endsWith("]") ? { fromKeyed: true as const } : {}),
+      ...(/^\s*module\.[A-Za-z_][\w-]*\[/.test(written ?? "")
+        ? { fromModuleKeyed: true as const }
+        : {}),
     });
   }
   return out;
@@ -143,6 +152,9 @@ export interface ScanDeltaInput {
   /** every resource address declared in a base module directory; a resource
    *  already there is not the new end of a rename. Absent = not checked. */
   baseAddresses?: (dir: string) => ReadonlySet<string>;
+  /** the base resources and module calls (`module.m`) declared with `count` or `for_each`
+   *  (`repeatedAddresses`); only they have instances a move can name. Absent = not checked. */
+  baseRepeated?: (dir: string) => ReadonlySet<string>;
 }
 
 const dirOf = (file: string): string => {
@@ -205,8 +217,16 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     for (const m of list) {
       const fromDir = m.fromModule ? moduleDir(dir, m.fromModule) : dir;
       const toDir = m.toModule ? moduleDir(dir, m.toModule) : dir;
-      if (fromDir !== null && toDir !== null)
-        moves.push({ fromDir, from: m.from, toDir, to: m.to });
+      if (fromDir === null || toDir === null) continue;
+      // Terraform ignores a move whose source is still declared (`old["ghost"]`), and a target
+      // the base already declared was not renamed into place: such a block hides nothing
+      if (input.headAddresses?.(fromDir).has(m.from)) continue;
+      if (input.baseAddresses?.(toDir).has(m.to)) continue;
+      // nor can it name an instance of what the base never repeated
+      const repeated = input.baseRepeated;
+      if (repeated && m.fromKeyed && !repeated(fromDir).has(m.from)) continue;
+      if (repeated && m.fromModuleKeyed && !repeated(dir).has(`module.${m.fromModule}`)) continue;
+      moves.push({ fromDir, from: m.from, toDir, to: m.to });
     }
   }
 
@@ -394,6 +414,55 @@ function byLocation(a: Concern, b: Concern): number {
 /** Every `resource` / `data` address declared in one file. */
 export function declaredAddresses(hcl: string): string[] {
   return parseBlocks(hcl, ["resource", "data"]).flatMap((block) => blockAddress(block) ?? []);
+}
+
+// JSON syntax allows an array of objects wherever it takes an object
+const objects = (value: unknown): Record<string, unknown>[] =>
+  [value].flat().filter((v): v is Record<string, unknown> => !!v && typeof v === "object");
+
+/** The resources, data sources and module calls of a file in JSON syntax, with their bodies. */
+function jsonDeclarations(json: string): { address: string; body: unknown }[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const entries = (value: unknown) => objects(value).flatMap((o) => Object.entries(o));
+  return objects(doc).flatMap((file) => [
+    ...["resource", "data"].flatMap((keyword) =>
+      entries(file[keyword]).flatMap(([type, named]) =>
+        entries(named).map(([name, body]) => ({
+          address: keyword === "data" ? `data.${type}.${name}` : `${type}.${name}`,
+          body,
+        })),
+      ),
+    ),
+    ...entries(file.module).map(([name, body]) => ({ address: `module.${name}`, body })),
+  ]);
+}
+
+/** {@link declaredAddresses} for a file in JSON syntax; none when it does not parse. */
+export function declaredJsonAddresses(json: string): string[] {
+  return jsonDeclarations(json)
+    .map((d) => d.address)
+    .filter((a) => !a.startsWith("module."));
+}
+
+const REPEATS = new Set(["count", "for_each"]);
+
+/** The resources, data sources and module calls a file declares with `count` or `for_each`. */
+export function repeatedAddresses(src: string, json: boolean): string[] {
+  if (json) {
+    return jsonDeclarations(src)
+      .filter((d) => objects(d.body).some((body) => Object.keys(body).some((k) => REPEATS.has(k))))
+      .map((d) => d.address);
+  }
+  return parseBlocks(src, ["resource", "data", "module"])
+    .filter((block) => topLevelAssignments(block.body).some((a) => REPEATS.has(a.name)))
+    .flatMap((block) =>
+      block.keyword === "module" ? `module.${block.labels[0]}` : (blockAddress(block) ?? []),
+    );
 }
 
 /** A scan delta pinned to the commits it compared. */

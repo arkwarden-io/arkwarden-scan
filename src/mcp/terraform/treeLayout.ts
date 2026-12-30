@@ -17,8 +17,9 @@
  * belong to several roots is left out and reported rather than guessed, and
  * `var_files` names its root explicitly.
  */
-import { join, posix } from "node:path";
-import { parseModuleBlocks } from "#src/mcp/modules";
+import { readdirSync, realpathSync } from "node:fs";
+import { join, posix, resolve } from "node:path";
+import { classifyModuleSource, parseModuleBlocks } from "#src/mcp/modules";
 import { skipNonCode } from "#src/mcp/terraform/hcl";
 import { resolveRoots } from "#src/mcp/terraform/paths";
 import { TreeSnapshot } from "#src/mcp/treeSnapshot";
@@ -64,9 +65,19 @@ export interface TreeLayout {
    * cannot be attributed to the roots that call it.
    */
   unresolvedModules: { dir: string; from: string }[];
+  /** `module` sources that are no local, registry, git or remote literal, so what they call is
+   *  unknown, by the directory that calls them */
+  unattributableSources: { source: string; from: string }[];
+  /** the configuration files of called local modules in directories the walk skips */
+  calledFiles: string[];
+  /** the configuration files of called local modules outside the scanned directory (`../…`) */
+  outsideFiles: string[];
+  /** symlinks in called local modules the walk does not read: a module directory reached
+   *  through one, or a configuration file that is one */
+  linked: string[];
 }
 
-const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu"] as const;
+const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tofu.json"] as const;
 
 function dirOf(file: string): string {
   const d = posix.dirname(file);
@@ -111,8 +122,17 @@ function dirFacts(
   snap: TreeSnapshot,
   cwd: string,
   files: string[],
-): { modules: string[]; variables: Set<string> } {
+): { modules: string[]; unattributable: string[]; variables: Set<string> } {
   const modules: string[] = [];
+  const unattributable: string[] = [];
+  const addSource = (source: string) => {
+    const kind = /[$%]\{/.test(source) ? "dynamic" : classifyModuleSource(source);
+    if (kind === "local" && /^\.\.?\//.test(source)) modules.push(source);
+    // an absolute path is local to the host, not to the tree
+    else if (kind === "local" || kind === "unknown" || kind === "dynamic") {
+      unattributable.push(source);
+    }
+  };
   const variables = new Set<string>();
   for (const file of files) {
     const text = read(snap, cwd, file);
@@ -124,7 +144,7 @@ function dirFacts(
         }
         for (const block of Object.values((doc.module as object | undefined) ?? {})) {
           const source = (block as { source?: unknown }).source;
-          if (typeof source === "string" && /^\.\.?\//.test(source)) modules.push(source);
+          if (typeof source === "string") addSource(source);
         }
       } catch {
         // configuration that does not parse declares nothing we can use
@@ -132,13 +152,14 @@ function dirFacts(
       continue;
     }
     for (const block of parseModuleBlocks(text)) {
-      if (block.kind === "local") modules.push(block.source);
+      if (block.kind === "dynamic") unattributable.push(block.source);
+      else addSource(block.source);
     }
-    for (const m of text.matchAll(/(?:^|\n)\s*variable\s+"?([A-Za-z0-9_-]+)"?/g)) {
+    for (const m of text.matchAll(/(?:^|\n)[^\S\n]*variable\s+"?([A-Za-z0-9_-]+)"?/g)) {
       if (m[1]) variables.add(m[1]);
     }
   }
-  return { modules, variables };
+  return { modules, unattributable, variables };
 }
 
 /** The names a variable file assigns at its top level. */
@@ -225,6 +246,33 @@ function autoOrder(files: string[]): string[] {
   return [...first, ...rest.sort((a, b) => compareText(posix.basename(a), posix.basename(b)))];
 }
 
+/**
+ * Whether `dir`, relative to `cwd`, is reached through a symlink: below `cwd`, or below the
+ * ancestor a `../` path climbs to. A missing directory is not.
+ */
+function isLinked(cwd: string, dir: string): boolean {
+  const up = /^(?:\.\.(?:\/|$))*/.exec(dir)?.[0] ?? "";
+  try {
+    return (
+      realpathSync(join(cwd, dir)) !== resolve(realpathSync(join(cwd, up)), dir.slice(up.length))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The configuration files directly in `dir` that are symlinks, by name. */
+function linkedFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isSymbolicLink() && CONFIG_SUFFIXES.some((s) => e.name.endsWith(s)))
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 /** The tree's root modules, what each reaches, and the variable files each loads. */
 export function treeLayout(
   cwd: string,
@@ -240,37 +288,55 @@ export function treeLayout(
   }
   const tfDirs = [...filesByDir.keys()].sort();
   const facts = new Map(tfDirs.map((d) => [d, dirFacts(snap, cwd, filesByDir.get(d) ?? [])]));
-  // a module outside the scan directory is not in the walk: its directory is listed on demand
-  const outsideFacts = new Map<string, { files: string[]; facts: ReturnType<typeof dirFacts> }>();
+  // a module outside the scan directory, or in a directory the walk skips (`venv`, `.cache`),
+  // is not in the walk: its directory is listed on demand
+  const calledFacts = new Map<string, { files: string[]; facts: ReturnType<typeof dirFacts> }>();
   const unresolved = new Map<string, string>();
-  const outsideDir = (dir: string, from: string) => {
-    let hit = outsideFacts.get(dir);
+  const linked = new Set<string>();
+  const calledDir = (dir: string, from: string) => {
+    let hit = calledFacts.get(dir);
     if (!hit) {
-      const files = snap
-        .filesIn(join(cwd, dir), CONFIG_SUFFIXES)
-        .map((f) => posix.join(dir, f.split(/[\\/]/).pop() as string));
+      const throughLink = isLinked(cwd, dir);
+      if (throughLink) linked.add(dir);
+      else for (const name of linkedFiles(join(cwd, dir))) linked.add(posix.join(dir, name));
+      const files =
+        isOutsideScanDir(dir) || !throughLink
+          ? snap
+              .filesIn(join(cwd, dir), CONFIG_SUFFIXES)
+              .map((f) => posix.join(dir, f.split(/[\\/]/).pop() as string))
+          : [];
       if (files.length === 0) {
         if (!unresolved.has(dir)) unresolved.set(dir, from);
         return undefined;
       }
       hit = { files, facts: dirFacts(snap, cwd, files) };
-      outsideFacts.set(dir, hit);
+      calledFacts.set(dir, hit);
     }
     return hit;
   };
   const filesOf = (dir: string): string[] =>
-    isOutsideScanDir(dir) ? (outsideFacts.get(dir)?.files ?? []) : (filesByDir.get(dir) ?? []);
+    filesByDir.get(dir) ?? calledFacts.get(dir)?.files ?? [];
+  const factsOf = (dir: string) => facts.get(dir) ?? calledFacts.get(dir)?.facts;
   const modulesOf = (dir: string): string[] => {
-    const modules = isOutsideScanDir(dir)
-      ? (outsideFacts.get(dir)?.facts.modules ?? [])
-      : (facts.get(dir)?.modules ?? []);
     const found: string[] = [];
-    for (const source of modules) {
+    for (const source of factsOf(dir)?.modules ?? []) {
       const d = moduleDir(dir, source);
-      if (isOutsideScanDir(d) ? outsideDir(d, dir) : facts.has(d)) found.push(d);
+      if (facts.has(d) || calledDir(d, dir)) found.push(d);
     }
     return found;
   };
+  // every call is followed, from a root or not, so a skipped module is found wherever it is called
+  const pending = [...tfDirs];
+  const visited = new Set(pending);
+  for (let dir = pending.shift(); dir !== undefined; dir = pending.shift()) {
+    for (const next of modulesOf(dir)) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        pending.push(next);
+      }
+    }
+  }
+  const skipped = [...calledFacts.keys()].filter((d) => !isOutsideScanDir(d));
 
   const rootDirs = resolveRoots(cwd, snap).map((r) => r.relDir);
   const closures = new Map<string, string[]>();
@@ -354,8 +420,17 @@ export function treeLayout(
   });
   return {
     roots,
-    tfDirs,
+    tfDirs: [...tfDirs, ...skipped].sort(),
     unmatched,
+    calledFiles: skipped.flatMap((d) => filesOf(d)),
+    outsideFiles: [...calledFacts.keys()]
+      .filter(isOutsideScanDir)
+      .sort()
+      .flatMap((d) => filesOf(d)),
+    linked: [...linked].sort(compareText),
+    unattributableSources: [...visited]
+      .flatMap((from) => (factsOf(from)?.unattributable ?? []).map((source) => ({ source, from })))
+      .sort((x, y) => compareText(x.from, y.from) || compareText(x.source, y.source)),
     unresolvedModules: [...unresolved]
       .map(([dir, from]) => ({ dir, from }))
       .sort((x, y) => compareText(x.dir, y.dir)),

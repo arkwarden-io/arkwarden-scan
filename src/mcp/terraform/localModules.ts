@@ -26,7 +26,7 @@ export function localSourceFrom(fromDir: string, moduleDir: string): string {
   return rel === "." || rel.startsWith("../") || rel === ".." ? rel : `./${rel}`;
 }
 
-const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu"] as const;
+const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tofu.json"] as const;
 
 interface LocalModuleCall {
   /** absolute path of the file declaring the call. */

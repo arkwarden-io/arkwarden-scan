@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -181,6 +181,41 @@ describe("scanGate review: a module outside the working directory", () => {
       headSha,
     });
     expect(result?.coverage?.gaps.join(" ")).toContain("could not be resolved");
+  });
+
+  it("raises again what a skip comment added in the outside module hid", async () => {
+    const skipped = `#checkov:skip=CKV_AWS_24:ok\n${SG_OPEN}`;
+    const [baseSha, headSha] = setUp(BASE_FILES, { "modules/sg/main.tf": skipped });
+    git("update-ref", "refs/remotes/origin/main", baseSha);
+    vi.stubEnv("GITHUB_BASE_REF", "main");
+    // a scanner that honours the comment in whichever tree it is pointed at
+    const run = async (cwd: string) => {
+      const text = readFileSync(join(cwd, "../../modules/sg/main.tf"), "utf8");
+      const open = text.includes("0.0.0.0/0") && !text.includes("checkov:skip=");
+      const concerns = open
+        ? [
+            buildConcern({
+              source: "checkov",
+              rule: "CKV_AWS_24",
+              file: "../../modules/sg/main.tf",
+              line: 2,
+              severity: "high",
+              category: "security",
+              evidence: "open",
+              remediation_hint: null,
+            }),
+          ]
+        : [];
+      return [{ source: "checkov" as const, ran: true, concerns }];
+    };
+    const result = await scanGate(
+      ctx(join(repo, "envs/prod")),
+      { changedTerraformFiles: () => null, runScannersCached: run, runScanners: run },
+      { baseSha, headSha },
+    );
+    expect(result?.delta?.introduced.map((i) => i.concern.location.file)).toEqual([
+      "../../modules/sg/main.tf",
+    ]);
   });
 
   it("lists the module's changed files for a diff-scoped scan, as paths from the working directory", () => {

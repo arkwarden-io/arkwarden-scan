@@ -29,6 +29,18 @@ const PR_CHECKOUT_EVENTS: ReadonlySet<string> = new Set([
   "workflow_run",
 ]);
 
+/**
+ * The GitHub events whose checkout is the repository's own code. An allow-list: on any other event
+ * the tree may be a pull request's (`issue_comment` with a checkout step, say), so with no base to
+ * name, nothing is trusted from it.
+ */
+const OWN_CODE_EVENTS: ReadonlySet<string> = new Set([
+  "push",
+  "schedule",
+  "workflow_dispatch",
+  "repository_dispatch",
+]);
+
 let checkedOutPrBase: string | undefined;
 
 /** Record the base branch of the PR `checkout_pr` just put in the working tree. */
@@ -176,9 +188,9 @@ export function gateBase(env: NodeJS.ProcessEnv = liveEnv()): GateBase {
     return { kind: "none-trusted" };
   }
   const eventName = str(env.GITHUB_EVENT_NAME);
-  // a merge group's head holds the queued PR's own edits: with no base to name it is no source
-  return eventName !== undefined &&
-    (eventName === "merge_group" || PR_CHECKOUT_EVENTS.has(eventName))
+  // no event name is a local run. A merge group's head holds the queued PR's own edits, so it is
+  // not listed as own code: with no base to name it is no source
+  return eventName !== undefined && !OWN_CODE_EVENTS.has(eventName)
     ? { kind: "none-trusted" }
     : { kind: "not-a-pr" };
 }

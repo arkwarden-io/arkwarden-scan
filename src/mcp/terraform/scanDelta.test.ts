@@ -8,6 +8,7 @@ import {
   localModuleSources,
   type MovedBlock,
   parseMovedBlocks,
+  repeatedAddresses,
   type ScanDeltaInput,
   undeclaredRenames,
 } from "#src/mcp/terraform/scanDelta";
@@ -61,6 +62,8 @@ function delta(input: {
     headAddresses: (dir) => new Set(inDir(dir).flatMap(([, src]) => declaredAddresses(src))),
     baseAddresses: (dir) =>
       new Set(inDir(dir, input.base).flatMap(([, src]) => declaredAddresses(src))),
+    baseRepeated: (dir) =>
+      new Set(inDir(dir, input.base).flatMap(([, src]) => repeatedAddresses(src, false))),
   };
   const d = computeScanDelta(args);
   const view = (list: typeof d.introduced) =>
@@ -147,6 +150,60 @@ describe("computeScanDelta — base/head pairs", () => {
         headConcerns: [concern("a/main.tf", 1), concern("b/main.tf", 1)],
       }).introduced,
     ).toEqual(["b/main.tf:1 aws_s3_bucket.logs"]);
+  });
+
+  it.each(['"ghost"', "0"])(
+    "a move of an instance [%s] that does not exist hides nothing",
+    (key) => {
+      const base = { "main.tf": bucket("old") + bucket("other") };
+      const moved = `moved {\n  from = aws_s3_bucket.old[${key}]\n  to   = aws_s3_bucket.new[${key}]\n}\n`;
+      const head = { "main.tf": bucket("old") + bucket("new") + moved };
+      expect(
+        delta({
+          base,
+          head,
+          moved: { "": parseMovedBlocks(moved) },
+          baseConcerns: [concern("main.tf", 1)],
+          headConcerns: [concern("main.tf", 4)],
+        }).introduced,
+      ).toEqual(["main.tf:4 aws_s3_bucket.new"]);
+    },
+  );
+
+  it.each(['"ghost"', "0"])(
+    "a move of an instance [%s] of a deleted resource that was never repeated hides nothing",
+    (key) => {
+      const moved = `moved {\n  from = aws_s3_bucket.old[${key}]\n  to   = aws_s3_bucket.new[${key}]\n}\n`;
+      const d = delta({
+        base: { "main.tf": bucket("old") },
+        head: { "main.tf": bucket("new") + moved },
+        moved: { "": parseMovedBlocks(moved) },
+        baseConcerns: [concern("main.tf", 1)],
+        headConcerns: [concern("main.tf", 1)],
+      });
+      expect(d.introduced).toEqual(["main.tf:1 aws_s3_bucket.new (possibly pre-existing)"]);
+    },
+  );
+
+  it("a move of an instance of a resource the base repeated is followed", () => {
+    const moved = "moved {\n  from = aws_s3_bucket.old[0]\n  to   = aws_s3_bucket.new\n}\n";
+    const d = delta({
+      base: { "main.tf": 'resource "aws_s3_bucket" "old" {\n  count = 1\n}\n' },
+      head: { "main.tf": bucket("new") + moved },
+      moved: { "": parseMovedBlocks(moved) },
+      baseConcerns: [concern("main.tf", 1)],
+      headConcerns: [concern("main.tf", 1)],
+    });
+    expect(d.introduced).toEqual([]);
+  });
+
+  it("reads which declarations are repeated, in both syntaxes", () => {
+    expect(
+      repeatedAddresses('module "m" {\n  for_each = var.x\n}\nresource "a" "b" {\n}\n', false),
+    ).toEqual(["module.m"]);
+    expect(repeatedAddresses('{"resource": {"a": {"b": {"count": 2}, "c": {}}}}', true)).toEqual([
+      "a.b",
+    ]);
   });
 
   it("a rename declared with moved {} is not new", () => {
@@ -328,7 +385,7 @@ describe("parseMovedBlocks", () => {
     expect(parseMovedBlocks(hcl)).toEqual([
       { from: "aws_s3_bucket.a", to: "aws_s3_bucket.b" },
       { from: "data.aws_iam_policy_document.x", to: "data.aws_iam_policy_document.y" },
-      { from: "aws_instance.web", to: "aws_instance.app" },
+      { from: "aws_instance.web", to: "aws_instance.app", fromKeyed: true },
     ]);
   });
 

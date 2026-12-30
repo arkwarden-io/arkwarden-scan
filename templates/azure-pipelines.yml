@@ -15,7 +15,8 @@
 #      report can reach the pull request.
 #   4. Require review: a pull request build runs the pull request's own copy of this file, so the
 #      gate holds only with the reviewer policies in docs/azure-devops.md ("Who controls the
-#      pipeline").
+#      pipeline"). A fork's pull request is no different: its build runs the fork's copy of this
+#      file with the Build Service token, so the reviewer policies must cover forks too.
 #
 # Opt-in, off by default: draw the SARIF as an ArkWarden Blastmap (see the end of this file).
 

@@ -375,6 +375,7 @@ export function isReviewedTerraformFile(path: string): boolean {
   return (
     isTerraformFile(f) ||
     f.endsWith(".tf.json") ||
+    f.endsWith(".tofu.json") ||
     f.endsWith(".tfvars.json") ||
     f === ".terraform.lock.hcl" ||
     f.endsWith("/.terraform.lock.hcl")

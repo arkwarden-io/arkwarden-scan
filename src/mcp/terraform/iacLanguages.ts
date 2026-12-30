@@ -162,7 +162,12 @@ export function classifyByPath(path: string): IacLanguage | "needs-content" | nu
   const norm = path.replace(/\\/g, "/");
   const base = (norm.split("/").pop() ?? "").toLowerCase();
 
-  if (base.endsWith(".tf") || base.endsWith(".tfvars") || base.endsWith(".tf.json"))
+  if (
+    base.endsWith(".tf") ||
+    base.endsWith(".tfvars") ||
+    base.endsWith(".tf.json") ||
+    base.endsWith(".tofu.json")
+  )
     return "terraform";
   if (base.endsWith(".tofu") || base.endsWith(".tofu.json")) return "terraform";
   if (base === "dockerfile" || base === "containerfile" || base.endsWith(".dockerfile"))

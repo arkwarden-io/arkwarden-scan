@@ -141,7 +141,7 @@ describe("the concern", () => {
     const [concern] = scanRepeatedLiterals([{ path: "main.tf", hcl: three("acme-prod-data") }]);
     expect(concern?.rule_id).toBe("arkwarden:repeated-literal");
     expect(concern?.location).toEqual({ file: "main.tf", line: 2 });
-    expect(concern?.evidence).toContain('`"acme-prod-data"` is written 3 times');
+    expect(concern?.evidence).toContain("the same literal is written 3 times");
     expect(concern?.evidence).toContain("main.tf:2, main.tf:5, main.tf:8");
   });
 
@@ -155,5 +155,15 @@ describe("the concern", () => {
     const hcl = Array.from({ length: 9 }, (_, i) => `a${i} = "repeated-value"`).join("\n");
     const [concern] = scanRepeatedLiterals([{ path: "main.tf", hcl: hcl }]);
     expect(concern?.evidence).toContain("and 3 more");
+  });
+});
+
+describe("repeated-literal evidence", () => {
+  it("names the places and never the value", () => {
+    const value = "Dummy-NotReal-Passw0rd!";
+    const found = scanRepeatedLiterals([{ path: "main.tf", hcl: three(value) }]);
+    expect(found).toHaveLength(1);
+    expect(JSON.stringify(found)).not.toContain(value);
+    expect(found[0]?.evidence).toContain("main.tf:2");
   });
 });

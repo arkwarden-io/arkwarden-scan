@@ -217,8 +217,9 @@ function repeatedLiteralsToConcerns(repeated: RepeatedLiteral[]): Concern[] {
       line: first.line,
       severity: BAND_SEVERITY.advisory,
       category: "style",
+      // the value is not quoted: it may be a password, and the locations identify it
       evidence:
-        `the literal \`"${r.value}"\` is written ${r.occurrences.length} times in ` +
+        `the same literal is written ${r.occurrences.length} times in ` +
         `${r.dir === "" ? "the repository root" : `\`${r.dir}\``} — ${whereList(r.occurrences)}. ` +
         "Each copy can be changed independently, so the one that is missed is a defect nothing " +
         "else looks for",

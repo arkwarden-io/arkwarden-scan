@@ -57,6 +57,12 @@ interface GithubNeeds {
 
 /** what one module `source` needs from GitHub. */
 function moduleSourceNeeds(source: string, kind: string, needs: GithubNeeds): void {
+  // a quoted template (`?ref=${var.v}`) still names its host in the text before the template
+  const quoted = kind === "dynamic" ? /^"(.*)"$/.exec(source)?.[1] : undefined;
+  if (quoted !== undefined) {
+    moduleSourceNeeds(quoted, splitModuleSource(quoted).kind, needs);
+    return;
+  }
   if (kind === "git" || kind === "remote") {
     const base = splitModuleSource(source).base.trim();
     if (/^github\.com\//i.test(base)) {

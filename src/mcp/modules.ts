@@ -232,7 +232,7 @@ function classifyBase(base: string): ModuleSourceKind {
     return "remote";
   }
   // host-prefixed or bare registry shorthand: [host/]namespace/name/provider
-  if (/^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(s)) {
+  if (/^(?:[A-Za-z0-9.-]+(?::\d+)?\/)?[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(s)) {
     return "registry";
   }
   return "unknown";
@@ -463,6 +463,33 @@ export function isExactVersion(version: string | null | undefined): boolean {
   return /^=?\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v);
 }
 
+const HCL_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" };
+
+/**
+ * The value of an expression that is one string literal, redundant parentheses and escapes
+ * resolved as Terraform resolves them. Null for anything else: a reference, a template, a
+ * conditional or an unknown escape.
+ */
+function stringLiteralOf(expression: string): string | null {
+  let code = maskNonCode(expression).trim();
+  while (code.startsWith("(") && code.endsWith(")")) code = code.slice(1, -1).trim();
+  const body = /^"((?:[^"\\\n]|\\.)*)"$/.exec(code)?.[1];
+  if (body === undefined || /(?<![$%])(?:\$|%)\{/.test(body)) return null;
+  let known = true;
+  const value = body.replace(
+    /\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))|([$%])\4\{/g,
+    (whole, short?: string, long?: string, char?: string, template?: string) => {
+      if (template) return `${template}{`;
+      const point = Number.parseInt(short ?? long ?? "", 16);
+      if (point <= 0x10ffff) return String.fromCodePoint(point);
+      const escaped = char === undefined ? undefined : HCL_ESCAPES[char];
+      if (escaped === undefined) known = false;
+      return escaped ?? whole;
+    },
+  );
+  return known ? value : null;
+}
+
 /**
  * Parse every `module "<name>" { … }` block in some HCL into its name, source,
  * pinned version, and subdir. Only the block's own attributes count, so a map inside it
@@ -486,16 +513,17 @@ export function parseModuleBlocks(text: string): ModuleBlock[] {
     const own = topLevelEntries(block.text).filter((e) => e.kind === "attr");
     const written = (attribute: string) => own.find((e) => e.name === attribute)?.value ?? "";
     const literal = (attribute: string) => /^"([^"]+)"/.exec(written(attribute))?.[1];
-    const source = literal("source") ?? "";
+    const literalSource = stringLiteralOf(written("source"));
+    const source = literalSource ?? "";
     const versionAttr = literal("version") ?? null;
     re.lastIndex = block.end + 1;
     if (!source) {
-      // TF 1.15 / OpenTofu: `source` may be an expression (a const variable).
+      // TF 1.15 / OpenTofu: `source` may be an expression (a const variable, a template).
       // A block with a NON-literal source used to vanish from the graph here —
       // invisible to the catalogue, the call-graph and the fix router. Degrade
       // to an explicit "dynamic" entry instead: the expression text is carried
       // as the source so a reader can see WHAT didn't resolve.
-      const dynamic = /^[^\s"][^\n]*/.exec(written("source"))?.[0].trim();
+      const dynamic = literalSource === null ? written("source").split("\n")[0]?.trim() : "";
       if (dynamic) {
         out.push({
           name,
@@ -726,9 +754,36 @@ const WALK_FILE_CAP = 2000;
 export interface WalkResult {
   files: string[];
   truncated: { reason: "file-cap" | "max-depth"; cap: number; maxDepth: number } | null;
-  /** symlinks whose name matches a sought suffix: not followed and not in `files`, but a
+  /** symlinks whose name matches a sought suffix, and symlinked directories that hold a file
+   *  that does: not followed and not in `files`, but a
    *  tool that does follow them (Terraform, a scanner) reads them. Absent when there are none. */
   symlinks?: string[];
+}
+
+/** The most directories read to decide what a symlinked directory holds. */
+const LINKED_DIR_BUDGET = 500;
+
+/**
+ * Whether the directory behind the symlink at `path` holds a file the walk sought. No further
+ * link is followed; a tree too large to read through counts as holding one.
+ */
+function linkedDirHolds(path: string, matches: (name: string) => boolean): boolean {
+  const queue = [path];
+  for (let read = 0; read < queue.length; read++) {
+    if (read >= LINKED_DIR_BUDGET) return true;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(queue[read] as string, { withFileTypes: true });
+    } catch {
+      continue; // a link to a file, a dangling link or an unreadable directory
+    }
+    for (const e of entries) {
+      if (!e.isDirectory()) {
+        if (matches(e.name)) return true;
+      } else if (!SKIP_DIRS.has(e.name)) queue.push(join(queue[read] as string, e.name));
+    }
+  }
+  return false;
 }
 
 export function walkFilesBySuffixDetailed(
@@ -803,7 +858,10 @@ export function walkFilesBySuffixDetailed(
         visit(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1);
       } else if (e.isFile() && matches(e.name)) {
         out.push(rel ? `${rel}/${e.name}` : e.name);
-      } else if (e.isSymbolicLink() && matches(e.name)) {
+      } else if (
+        e.isSymbolicLink() &&
+        (matches(e.name) || (!SKIP_DIRS.has(e.name) && linkedDirHolds(join(dir, e.name), matches)))
+      ) {
         symlinks.push(rel ? `${rel}/${e.name}` : e.name);
       }
     }
