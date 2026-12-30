@@ -82,8 +82,9 @@ describe("parseArkwardenConfig", () => {
     expect(parseArkwardenConfig("# just a comment\n")).toEqual({
       values: {},
       warnings: [],
+      entryWarnings: [],
     });
-    expect(parseArkwardenConfig("")).toEqual({ values: {}, warnings: [] });
+    expect(parseArkwardenConfig("")).toEqual({ values: {}, warnings: [], entryWarnings: [] });
   });
 
   it("warns on malformed YAML instead of throwing", () => {
@@ -140,10 +141,12 @@ describe("parseArkwardenConfig (json)", () => {
     expect(parseArkwardenConfig("", "json")).toEqual({
       values: {},
       warnings: [],
+      entryWarnings: [],
     });
     expect(parseArkwardenConfig("   \n", "json")).toEqual({
       values: {},
       warnings: [],
+      entryWarnings: [],
     });
   });
 });
@@ -247,5 +250,42 @@ describe("loadArkwardenConfig", () => {
   it("refuses an oversized config without reading it", () => {
     const dir = makeDir({ ".arkwarden.yml": `# ${"x".repeat(300 * 1024)}\nscan_scope: diff` });
     expect(() => loadArkwardenConfig(dir)).toThrow(/larger than/);
+  });
+});
+
+describe("a suppressions entry", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const makeDir = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "arkwarden-config-"));
+    dirs.push(dir);
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+    return dir;
+  };
+  const entry = (line: string) => `suppressions:\n  - rule: a\n    reason: b\n    ${line}\n`;
+
+  it.each([
+    ["path: modules/**", /unknown field "path".*rule, reason, expires, paths, resource, resources/],
+    ["paths: 5", /"paths" must be a non-empty string or list of strings/],
+    ["resource:", /"resource" must be a non-empty string or list of strings/],
+    ["paths: []", /"paths" must be a non-empty/],
+    ['paths: ","', /"paths" must be a non-empty/],
+    ['resources: [""]', /"resources" must be a non-empty/],
+  ])("stops the run for %j", (line, message) => {
+    const dir = makeDir({ ".arkwarden.yml": entry(line) });
+    expect(() => loadArkwardenConfig(dir)).toThrow(message);
+  });
+
+  it("names the entry from one, with its rule, and does not say the run ignored it", () => {
+    const dir = makeDir({ ".arkwarden.yml": entry("ticket: JIRA-1") });
+    expect(() => loadArkwardenConfig(dir)).toThrow(/suppression entry 1 \(rule a\) has unknown/);
+    expect(() => loadArkwardenConfig(dir)).not.toThrow(/entry ignored/);
+  });
+
+  it("accepts every field there is", () => {
+    const line = "expires: 2027-01-01\n    paths: [a]\n    resource: x.y\n    resources: [x.z]";
+    expect(parseArkwardenConfig(entry(line)).warnings).toEqual([]);
   });
 });

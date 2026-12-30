@@ -92,6 +92,11 @@ export interface FindingsGateRun {
   gating: Concern[];
   /** why the scan did not cover everything, or why it failed */
   gaps: string[];
+  /**
+   * the scanners whose findings `concerns` does not hold in full (on but did not run, or did not
+   * check everything), for a report that must not clear the others; not a gap for the verdict
+   */
+  incompleteSources?: string[];
   /** the scan threw: no findings were judged */
   failed: boolean;
   /**
@@ -239,6 +244,7 @@ function judge(result: GateScanResult | undefined, options: FindingsGateOptions)
     newConcerns: gate.newConcerns,
     gating: gate.gating,
     gaps,
+    ...(result.incompleteSources ? { incompleteSources: result.incompleteSources } : {}),
     hasBaseline: !delta && gate.hasBaseline,
     baselineNote: delta ? undefined : baseline.note,
     reviewed: delta !== undefined,

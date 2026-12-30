@@ -16,6 +16,9 @@
  * 2.0.3 OR LATER. v2 changed the command line and the report format, and its
  * final releases replaced the pre-releases' `--log-opts` with `--revision`. An
  * older binary is reported as not run rather than parsed wrongly.
+ *
+ * NO ALLOW COMMENTS. A `betterleaks:allow` or `gitleaks:allow` comment on the
+ * line is written by the change under review, so both are switched off.
  */
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -144,6 +147,7 @@ export async function scanAddedSecrets(
         "--validate=false",
         "--analyze=false",
         "--redact",
+        "--no-allow-signatures",
         "--silent",
         "--exit-code=0",
         "-o",

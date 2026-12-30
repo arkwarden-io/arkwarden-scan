@@ -10,7 +10,7 @@ import { lineageResolver, repoFileReader } from "#src/mcp/terraform/lineage";
 import type { PlanFile } from "#src/mcp/terraform/plan";
 import { annotateConcerns, inChangedFiles } from "#src/mcp/terraform/reportedConcerns";
 import type { ScanContext, ScanPayload } from "#src/mcp/terraform/scanContext";
-import { coverageGaps, ranSet } from "#src/mcp/terraform/scanCoverage";
+import { coverageGaps, incompleteSources, ranSet } from "#src/mcp/terraform/scanCoverage";
 import {
   computeScanDelta,
   declaredAddresses,
@@ -113,6 +113,8 @@ export interface GateScanContext extends ScanContext {
  *     finding, an inline suppression directive the PR adds or a planned name that breaks a
  *     rule, says it without naming it).
  *   - `inconclusive`: set only when the scan failed: why the gate judged nothing.
+ *   - `incompleteSources`: the scanners that were on but did not run, or did not check
+ *     everything (`incompleteSources`); absent on a review, which is not reported.
  */
 export interface GateScanResult {
   delta?: GateDelta;
@@ -122,6 +124,7 @@ export interface GateScanResult {
   concerns?: Concern[];
   coverage?: { gaps: string[]; counted: string[] };
   inconclusive?: string[];
+  incompleteSources?: string[];
 }
 
 /**
@@ -174,6 +177,7 @@ async function gateScanOf(
   const failures = initFailures(cwd);
   return {
     head,
+    incompleteSources: incompleteSources(outcomes),
     gaps: coverageGaps(outcomes, failures),
     counted: coverageGaps(outcomes, failures, { countsOnly: true }),
   };
@@ -185,6 +189,7 @@ interface ScannedGate {
   delta?: GateDelta;
   gaps: string[];
   counted: string[];
+  incompleteSources?: string[];
 }
 
 /** What a pull-request review judges: its own file scope, JSON syntax included. */
@@ -272,6 +277,19 @@ function reviewedInlineKeys(base: BaseCheckout): Set<string> {
     for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
   }
   return keys;
+}
+
+/** Whether the base's copy of its file, of any kind, already carries an inline directive. */
+function inlineInBase(cwd: string, baseCwd: string): (directive: Suppression) => boolean {
+  const readHead = repoFileReader(cwd);
+  const readBase = repoFileReader(baseCwd);
+  return (d) => {
+    const file = d.file ?? "";
+    const before = existsSync(baseCwd) ? readBase(file) : null;
+    if (before === null) return false;
+    const key = inlineDirectiveKey(readHead(file) ?? "", d);
+    return inlineDirectivesOf(before, file).some((b) => inlineDirectiveKey(before, b) === key);
+  };
 }
 
 /** The head's inline directives that the base does not carry, as `file:line rule`. */
@@ -564,6 +582,8 @@ async function secretsOf(
     cwd,
     minRank: SEVERITY_RANK[threshold],
     isTerraform: () => true,
+    // an inline directive the pull request wrote must not hide the secret it adds
+    inlineAccepted: inlineInBase(cwd, base.cwd),
   });
 }
 
@@ -668,6 +688,7 @@ async function scanGateInner(
     }
     const concerns = scanned.head;
     if (scanned.delta) result.delta = scanned.delta;
+    if (scanned.incompleteSources) result.incompleteSources = scanned.incompleteSources;
     // the baseline is part of the verdict, so it is resolved NOW too, from the
     // tree and git state as invoked. It is the scanned directory's: its keys are
     // relative to that directory, and it is where a baseline write puts it.

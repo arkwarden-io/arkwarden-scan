@@ -1009,3 +1009,17 @@ describe("suppression precedence — which source wins (plan Phase 6)", () => {
     expect(out[0]?.suppression?.source).toBe("policy");
   });
 });
+
+describe("parseSuppressionPolicy: an entry it cannot read whole", () => {
+  it.each(["path: modules/**", "paths: 5", "paths:", "paths: []", 'resource: ""'])(
+    "applies nowhere (%j)",
+    (line) => {
+      const parsed = parseSuppressionPolicy(
+        `suppressions:\n  - rule: a\n    reason: b\n    ${line}\n`,
+        "yaml",
+      );
+      expect(parsed.suppressions).toEqual([]);
+      expect(parsed.warnings.join()).toMatch(/entry ignored/);
+    },
+  );
+});

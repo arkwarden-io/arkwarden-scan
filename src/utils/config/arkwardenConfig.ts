@@ -27,8 +27,9 @@
  * value of the wrong shape, an unknown preset, a symlink, a non-regular file or an
  * oversized one — stops the run with an error naming the file. A gate setting that
  * silently fell back to its default would report a pass for a gate that is off.
- * (`parseArkwardenConfig` itself stays pure and returns the problems as `warnings`
- * for callers that only describe, such as `explain`.)
+ * (`parseArkwardenConfig` itself stays pure and returns the problems as `warnings`,
+ * and a bad `suppressions:` entry as `entryWarnings`, for callers that only describe,
+ * such as `explain`.)
  */
 
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
@@ -85,12 +86,47 @@ export interface ParsedArkwardenConfig {
   values: ArkwardenFileValues;
   /** non-fatal problems (malformed value, unknown key) for the caller to log. */
   warnings: string[];
+  /**
+   * `suppressions:` entries that cannot be read whole. Kept apart from `warnings`: such an entry
+   * is not applied, which loosens nothing, so the base ref's copy does not stop a run for one.
+   */
+  entryWarnings: string[];
 }
 
 const KEY_SET: ReadonlySet<string> = new Set(ARKWARDEN_CONFIG_KEYS);
 // Keys parsed by a dedicated path, not the scalar value pipeline: `suppressions`
 // (the suppression-policy block) and `extends` (shareable presets).
 const STRUCTURED_KEYS: ReadonlySet<string> = new Set(["suppressions", "extends"]);
+
+/** The fields of one `suppressions:` entry; the last three narrow what it covers. */
+const SUPPRESSION_FIELDS = ["rule", "reason", "expires", "paths", "resource", "resources"];
+const SCOPE_FIELDS = SUPPRESSION_FIELDS.slice(3);
+
+/**
+ * Why a `suppressions:` entry cannot be read whole, or null. Such an entry is not applied: a
+ * misspelt or unreadable `paths` would otherwise leave it covering the whole repository.
+ */
+export function suppressionEntryProblem(entry: object): string | null {
+  const unknown = Object.keys(entry).filter((k) => !SUPPRESSION_FIELDS.includes(k));
+  if (unknown.length > 0) {
+    return (
+      `has unknown field ${unknown.map((k) => `"${k}"`).join(", ")} ` +
+      `(valid fields: ${SUPPRESSION_FIELDS.join(", ")})`
+    );
+  }
+  for (const [key, value] of Object.entries(entry)) {
+    if (!SCOPE_FIELDS.includes(key)) continue;
+    // one that names nothing (`[]`, `""`) narrows nothing, like a misspelt one
+    const names: unknown[] = Array.isArray(value)
+      ? value
+      : typeof value === "string"
+        ? [value.replace(/,/g, " ")]
+        : [];
+    if (names.length > 0 && names.every((v) => typeof v === "string" && v.trim() !== "")) continue;
+    return `"${key}" must be a non-empty string or list of strings`;
+  }
+  return null;
+}
 
 /**
  * Normalize a YAML value to the string shape the action-input parsers expect:
@@ -134,12 +170,12 @@ export function parseArkwardenConfig(
   let doc: unknown;
   if (format === "json") {
     // An empty/whitespace-only file is a valid no-op; JSON.parse would throw on it.
-    if (raw.trim() === "") return { values: {}, warnings: [] };
+    if (raw.trim() === "") return { values: {}, warnings: [], entryWarnings: [] };
     try {
       doc = JSON.parse(raw);
     } catch {
       // the parser's message quotes the offending source text, which must not reach the log
-      return { values: {}, warnings: [`${label} is not valid JSON — ignored`] };
+      return { values: {}, warnings: [`${label} is not valid JSON — ignored`], entryWarnings: [] };
     }
   } else {
     try {
@@ -158,14 +194,15 @@ export function parseArkwardenConfig(
         warnings: [
           `${label} is not valid YAML — ignored${where.length > 0 ? ` (${where.join(", ")})` : ""}`,
         ],
+        entryWarnings: [],
       };
     }
   }
   // an empty file / only comments parses to null|undefined — a valid no-op.
-  if (doc === null || doc === undefined) return { values: {}, warnings: [] };
+  if (doc === null || doc === undefined) return { values: {}, warnings: [], entryWarnings: [] };
   if (typeof doc !== "object" || Array.isArray(doc)) {
     const shape = format === "json" ? "JSON object" : "YAML mapping (key: value)";
-    return { values: {}, warnings: [`${label} must be a ${shape} — ignored`] };
+    return { values: {}, warnings: [`${label} must be a ${shape} — ignored`], entryWarnings: [] };
   }
 
   const record = doc as Record<string, unknown>;
@@ -176,6 +213,18 @@ export function parseArkwardenConfig(
   const presets = resolvePresets(normalizeExtends(record.extends));
   warnings.push(...presets.warnings);
   const values: ArkwardenFileValues = { ...presets.values };
+
+  const entryWarnings: string[] = [];
+  if (Array.isArray(record.suppressions)) {
+    record.suppressions.forEach((entry: unknown, idx) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return;
+      const problem = suppressionEntryProblem(entry);
+      if (!problem) return;
+      const rule = (entry as { rule?: unknown }).rule;
+      const named = typeof rule === "string" ? ` (rule ${rule})` : "";
+      entryWarnings.push(`${label}: suppression entry ${idx + 1}${named} ${problem}`);
+    });
+  }
 
   for (const [key, value] of Object.entries(record)) {
     if (STRUCTURED_KEYS.has(key)) continue;
@@ -191,7 +240,7 @@ export function parseArkwardenConfig(
     }
     values[key as ArkwardenConfigKey] = normalized;
   }
-  return { values, warnings };
+  return { values, warnings, entryWarnings };
 }
 
 /** The most a config file may weigh; real ones are a few hundred bytes. */
@@ -238,11 +287,12 @@ export function loadArkwardenConfig(cwd: string | undefined): ArkwardenFileValue
   for (const name of ARKWARDEN_CONFIG_FILENAMES) {
     const raw = readConfigFile(join(root, name), name);
     if (raw === null) continue; // not this filename — try the next, or fall through to {}.
-    const { values, warnings } = parseArkwardenConfig(
+    const { values, warnings, entryWarnings } = parseArkwardenConfig(
       raw,
       name.endsWith(".json") ? "json" : "yaml",
     );
-    if (warnings.length > 0) throw invalidConfigError(name, warnings);
+    const problems = [...warnings, ...entryWarnings];
+    if (problems.length > 0) throw invalidConfigError(name, problems);
     if (Object.keys(values).length > 0) {
       log.info(`» loaded ${name} (${Object.keys(values).join(", ")})`);
     }
