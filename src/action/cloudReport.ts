@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { posix, relative, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { errorMessage } from "@arkwarden/core/errors";
-import { retry } from "@arkwarden/core/retry";
+import { parseRetryAfter, retry } from "@arkwarden/core/retry";
 import type { ReviewBlock } from "@arkwarden/report-contract/contract";
 import { capWire, clipField, WIRE_LIMITS } from "@arkwarden/report-contract/limits";
 import { derivePosture } from "@arkwarden/report-contract/posture";
@@ -38,6 +38,9 @@ const REPORTED_EVENTS: readonly string[] = ["push", "schedule", "workflow_dispat
 /** The Cloud takes at most this many bytes as sent (gzipped), and this many once decompressed. */
 const MAX_REPORT_BYTES = 4_000_000;
 const MAX_REPORT_JSON_BYTES = 16_000_000;
+
+/** The longest wait the Cloud can ask for between attempts; a longer one is cut to this. */
+const MAX_ASKED_WAIT_MS = 30_000;
 
 /** `run.engine`: which program produced the report. */
 interface ReportEngine {
@@ -309,10 +312,27 @@ export interface CloudReportInput {
 /** A Cloud answer worth asking again: the server's trouble, not its verdict. */
 class RetryableStatus extends Error {
   readonly status: number;
-  constructor(status: number) {
+  /** the wait the Cloud asked for, which `retry` honours */
+  readonly retryAfterMs: number | undefined;
+  constructor(status: number, retryAfterMs: number | undefined) {
     super(`${PRODUCT_NAME} Cloud answered ${status}`);
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/**
+ * The wait a busy (503) or throttling (429) answer asks for, from `Retry-After` or else the
+ * body's `retryAfterMs`, at most {@link MAX_ASKED_WAIT_MS}; undefined when it names none.
+ */
+export async function askedWaitMs(response: Response): Promise<number | undefined> {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  let wait = parseRetryAfter(response.headers.get("retry-after"));
+  if (wait === undefined) {
+    const body = obj(await response.json().catch(() => undefined))?.retryAfterMs;
+    if (typeof body === "number" && body >= 0) wait = body;
+  }
+  return wait === undefined ? undefined : Math.min(wait, MAX_ASKED_WAIT_MS);
 }
 
 /** Report the run to ArkWarden Cloud. Never throws: every failure is a warning in the log. */
@@ -368,13 +388,15 @@ export async function reportToCloud(input: CloudReportInput, wf: Workflow): Prom
           signal: AbortSignal.timeout(30_000),
         });
         if (r.status >= 500 || r.status === 429) {
-          await r.body?.cancel();
-          throw new RetryableStatus(r.status);
+          const wait = await askedWaitMs(r);
+          if (!r.bodyUsed) await r.body?.cancel();
+          throw new RetryableStatus(r.status, wait);
         }
         return r;
       },
       {
         delaysMs: input.delaysMs ?? [2_000, 4_000],
+        retryAfterCapMs: MAX_ASKED_WAIT_MS,
         label: "cloud report",
         shouldRetry: (error) => error instanceof RetryableStatus || error instanceof TypeError,
       },

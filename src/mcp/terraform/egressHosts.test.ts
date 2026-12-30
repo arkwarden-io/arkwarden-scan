@@ -73,6 +73,12 @@ describe("the GitHub hosts a tree's module sources need", () => {
     expect(terraformGithubHosts(dir, "terraform")).toEqual([]);
   });
 
+  it("reads the host of a git source whose ref is a template", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Terraform's template, not ours
+    write("main.tf", mod("git::https://github.com/o/r.git?ref=${var.v}"));
+    expect(terraformGithubHosts(dir, "terraform")).toEqual(["github.com"]);
+  });
+
   it("adds codeload for a repository archive, never the API", () => {
     write("main.tf", mod("https://github.com/acme/mod/archive/refs/tags/v1.zip"));
     expect(terraformGithubHosts(dir, "terraform").sort()).toEqual([

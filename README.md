@@ -57,11 +57,35 @@ arkwarden-scan --trust-tree --write-baseline            # accept today's finding
 arkwarden-scan --format json | jq .verdict
 ```
 
+Install the command outside the repository you scan, for example with
+`npm install -g @arkwarden/scan`. Do not start it with `npx` from inside a
+checkout you do not trust: npm runs a copy of the package the checkout holds in
+`node_modules` before anything here can check it. The scanners, git and Terraform
+must be installed outside the scanned checkout too: a copy inside it (a project
+`.venv` or `node_modules/.bin`) is not run, and such directories are left off the
+`PATH` those tools get. On a CI runner the same holds for the runner's temp dir,
+except for `terraform` and `tofu`, which `hashicorp/setup-terraform` and its
+OpenTofu equivalent install there.
+
+git is run without your user or system configuration, and without the SSH command
+or credential helpers a repository's own configuration names. A shallow checkout
+that needs them to fetch the base (`actions/checkout` with `ssh-key`) must use
+`fetch-depth: 0`.
+
 The gate fails on a new high or critical finding: one that is not in
 `.arkwarden.baseline.json` (every open finding when there is no baseline), or,
 with `--base`, one the change introduced. When the scan could not look at
 everything (a scanner is missing, a root could not be validated) the verdict is
 `inconclusive`, never a pass.
+
+The verdict is also `inconclusive` when:
+
+- a configuration or variable file, or a directory holding one, is a symlink, including in a called local module. Terraform follows it; the scan does not.
+- a file holds a string, comment, heredoc or block that never closes.
+- with `--base`, a `module` source is not a plain local, registry, git or remote address.
+- `*.tofu.json` files are present and Trivy did not run.
+
+Betterleaks ignores `betterleaks:allow` and `gitleaks:allow` comments.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -73,6 +97,10 @@ Without `--trust-tree` the directory is treated as someone else's code: `terrafo
 init` and `validate`, which start the providers the code names, do not run, and
 the tree's own scanner config is not read: Trivy and Checkov (and TFLint, with
 `--flavor full`) run with config of their own, on a workstation as on a CI runner.
+Remote module sources of such a tree are fetched over HTTPS only, not over SSH or
+`git://`, and Trivy runs with no network where the runner can give it none.
+`--sarif` and `--write-baseline` do not write through a symlink inside the scanned
+checkout.
 `--flavor full` adds TFLint, and Betterleaks on a `--base` run. `--report-to azure-devops` or `--report-to gitlab`
 posts the verdict to the pipeline and the pull or merge request. On a CI host
 (GitHub Actions, GitLab CI, Azure Pipelines) with a public project, or one whose
@@ -135,6 +163,11 @@ the token goes to that one `git fetch` as an HTTP header, as `actions/checkout` 
 never written to the git config, the log, a scanner or Terraform. If the base cannot be
 fetched the step warns why and the gate is `inconclusive`; give the token `contents: read`
 or check out with `fetch-depth: 0`.
+
+**Other events.** Only a `push`, `schedule`, `workflow_dispatch` or `repository_dispatch` run (and a
+local run) reads the policy from the checkout. A run on any other event, such as `issue_comment` or
+`release`, may hold a pull request's code. When it names no base branch, no waiver or baseline in
+the checkout applies.
 
 **Merge queues.** Add `merge_group` to the workflow's `on:` (a required check that does not run
 on `merge_group` never reports, and the queue waits on it). A merge queue run checks out the group's

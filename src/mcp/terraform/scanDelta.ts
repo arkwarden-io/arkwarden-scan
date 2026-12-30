@@ -29,7 +29,13 @@
  * Pure: file access goes through the readers the caller passes in.
  */
 import { posix } from "node:path";
-import { blockAddress, parseBlocks, topLevelAssignments } from "#src/mcp/terraform/hcl";
+import {
+  blockAddress,
+  jsonObjects,
+  parseBlocks,
+  topLevelAssignments,
+  topLevelEntries,
+} from "#src/mcp/terraform/hcl";
 import { namedBlockAt, type ReadRepoFile } from "#src/mcp/terraform/lineage";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
 import { bareRuleOf, type Concern } from "#src/mcp/terraform/types";
@@ -60,10 +66,18 @@ export interface MovedBlock {
   fromModule?: string;
   /** `to` lives in this module call of the declaring module. */
   toModule?: string;
+  /** the key as written when `from` names one instance of a resource (`a.b["x"]` → `"x"`). */
+  fromKey?: string;
+  /** the key when `from` goes through one instance of a module call (`module.m["x"].a.b`). */
+  fromModuleKey?: string;
+  /** the key when `to` names one instance of a resource. */
+  toKey?: string;
+  /** the key when `to` goes through one instance of a module call. */
+  toModuleKey?: string;
 }
 
 /**
- * The resource-level `moved {}` blocks in one file, with instance keys dropped:
+ * The resource-level `moved {}` blocks in one file, addressed without instance keys:
  * a `count` → `for_each` migration moves `a[0]` to `a["x"]`, which is the same
  * resource to a finding. A side inside one module call (`module.data.aws_s3_bucket.raw`)
  * keeps the call's name, so a move into or out of a local module can be followed.
@@ -74,28 +88,56 @@ export function parseMovedBlocks(hcl: string): MovedBlock[] {
   const out: MovedBlock[] = [];
   for (const block of parseBlocks(hcl, ["moved"])) {
     const attrs = new Map(topLevelAssignments(block.body).map((a) => [a.name, a.value]));
-    const from = resourceOf(attrs.get("from"));
-    const to = resourceOf(attrs.get("to"));
+    const written = attrs.get("from");
+    const target = attrs.get("to");
+    const from = resourceOf(written);
+    const to = resourceOf(target);
     if (!from || !to || (from.address === to.address && from.module === to.module)) continue;
     out.push({
       from: from.address,
       to: to.address,
       ...(from.module ? { fromModule: from.module } : {}),
       ...(to.module ? { toModule: to.module } : {}),
+      ...(from.key ? { fromKey: from.key } : {}),
+      ...(from.moduleKey ? { fromModuleKey: from.moduleKey } : {}),
+      ...(to.key ? { toKey: to.key } : {}),
+      ...(to.moduleKey ? { toModuleKey: to.moduleKey } : {}),
     });
   }
   return out;
 }
 
-function resourceOf(ref: string | undefined): { address: string; module?: string } | null {
+/** A moved block with both sides resolved to a module directory. */
+interface Move extends MovedBlock {
+  /** the module directory that declares it. */
+  dir: string;
+  fromDir: string;
+  toDir: string;
+  /** inside one module call and written without its key: it covers every instance of the call. */
+  wholeCall: boolean;
+}
+
+interface MoveSide {
+  address: string;
+  key?: string;
+  module?: string;
+  moduleKey?: string;
+}
+
+function resourceOf(ref: string | undefined): MoveSide | null {
   if (!ref) return null;
-  const bare = ref.replace(/\[[^\]]*\]/g, "");
-  const m = /^(?:module\.([A-Za-z_][\w-]*)\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)$/.exec(
-    bare,
-  );
+  const m =
+    /^\s*(?:module\.([A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\.)?((?:data\.)?[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*)(?:\[([^\]]*)\])?\s*$/.exec(
+      ref,
+    );
   // `module.a` alone is a whole-module move, not a resource named "a"
-  if (!m?.[2] || m[2].startsWith("module.")) return null;
-  return m[1] ? { address: m[2], module: m[1] } : { address: m[2] };
+  if (!m?.[3] || m[3].startsWith("module.")) return null;
+  return {
+    address: m[3],
+    ...(m[4] ? { key: m[4].trim() } : {}),
+    ...(m[1] ? { module: m[1] } : {}),
+    ...(m[2] ? { moduleKey: m[2].trim() } : {}),
+  };
 }
 
 /**
@@ -143,6 +185,11 @@ export interface ScanDeltaInput {
   /** every resource address declared in a base module directory; a resource
    *  already there is not the new end of a rename. Absent = not checked. */
   baseAddresses?: (dir: string) => ReadonlySet<string>;
+  /** the base resources and module calls (`module.m`) declared with `count` or `for_each`, with
+   *  what they repeat over (`repetitions`). Absent = the keys of a move are not checked. */
+  baseRepeated?: (dir: string) => ReadonlyMap<string, string>;
+  /** the same for the head. Absent = not checked. */
+  headRepeated?: (dir: string) => ReadonlyMap<string, string>;
 }
 
 const dirOf = (file: string): string => {
@@ -200,13 +247,30 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     const joined = posix.normalize(posix.join(dir || ".", source));
     return joined === "." ? "" : joined.replace(/\/$/, "");
   };
-  const moves: { fromDir: string; from: string; toDir: string; to: string }[] = [];
+  const moves: Move[] = [];
   for (const [dir, list] of input.moved ?? []) {
     for (const m of list) {
       const fromDir = m.fromModule ? moduleDir(dir, m.fromModule) : dir;
       const toDir = m.toModule ? moduleDir(dir, m.toModule) : dir;
-      if (fromDir !== null && toDir !== null)
-        moves.push({ fromDir, from: m.from, toDir, to: m.to });
+      if (fromDir === null || toDir === null) continue;
+      // Terraform ignores a move whose source is still declared (`old["ghost"]`), and a target
+      // the base already declared was not renamed into place: such a block hides nothing
+      if (input.headAddresses?.(fromDir).has(m.from)) continue;
+      if (input.baseAddresses?.(toDir).has(m.to)) continue;
+      // a side inside a module call names an instance exactly when that call is repeated; a move
+      // inside one call, written without keys, covers all its instances
+      const wholeCall = m.fromModule === m.toModule && !m.fromModuleKey && !m.toModuleKey;
+      if (m.fromModule && !wholeCall && input.baseRepeated) {
+        const over = input.baseRepeated(dir).get(`module.${m.fromModule}`);
+        if (!over !== !m.fromModuleKey) continue;
+        if (over && !hadKey(over, m.fromModuleKey)) continue;
+      }
+      if (m.toModule && !wholeCall && input.headRepeated) {
+        const over = input.headRepeated(dir).get(`module.${m.toModule}`);
+        if (!over !== !m.toModuleKey) continue;
+        if (over && hasKey(over, m.toModuleKey) !== true) continue;
+      }
+      moves.push({ ...m, dir, fromDir, toDir, wholeCall });
     }
   }
 
@@ -215,11 +279,44 @@ export function computeScanDelta(input: ScanDeltaInput): ScanDelta {
     // follow a chain (a → b, b → c); the bound stops a cycle
     let dir = place.dir;
     let address = place.address;
+    // what the base repeats it over, and the one instance a move picked: a move that writes a key on
+    // either side moves one instance, one that writes none moves whatever is there
+    const over = input.baseRepeated?.(dir).get(address);
+    let all = over !== undefined;
+    let key: string | undefined;
+    const applies = (m: MovedBlock): boolean => {
+      if (!input.baseRepeated) return true;
+      if (!m.fromKey) return !m.toKey || (!all && !key);
+      return all ? hadKey(over ?? "", m.fromKey) : key === m.fromKey;
+    };
+    // a chain goes on in the same call of the module it reached, or in that module's own files
+    let last: Move | undefined;
+    const goesOn = (m: Move): boolean =>
+      !last ||
+      (!m.fromModule && m.dir === dir) ||
+      (m.dir === last.dir &&
+        m.fromModule === last.toModule &&
+        (m.wholeCall || m.fromModuleKey === last.toModuleKey));
     for (let hops = 0; hops < moves.length; hops++) {
-      const next = moves.find((m) => m.fromDir === dir && m.from === address);
+      const next = moves.find(
+        (m) => m.fromDir === dir && m.from === address && applies(m) && goesOn(m),
+      );
       if (!next) break;
+      const through = next.wholeCall ? last?.toModuleKey : undefined;
+      last = through ? { ...next, toModuleKey: through } : next;
       dir = next.toDir;
       address = next.to;
+      if (next.fromKey || next.toKey) {
+        all = false;
+        key = next.toKey;
+      }
+    }
+    // Terraform destroys an object moved to an address the head does not have (`new["x"]` without
+    // that key, `new` with a `count`) and creates another: a new resource, not a renamed one
+    if (input.headRepeated && address !== place.address) {
+      const now = input.headRepeated(dir).get(address);
+      const kept = key ? !!now && hasKey(now, key) === true : now === (all ? over : undefined);
+      if (!kept) return place;
     }
     return { dir, address };
   };
@@ -395,6 +492,80 @@ function byLocation(a: Concern, b: Concern): number {
 export function declaredAddresses(hcl: string): string[] {
   return parseBlocks(hcl, ["resource", "data"]).flatMap((block) => blockAddress(block) ?? []);
 }
+
+/** The resources, data sources and module calls of a file in JSON syntax, with their bodies. */
+function jsonDeclarations(json: string): { address: string; body: unknown }[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const entries = (value: unknown) => jsonObjects(value).flatMap((o) => Object.entries(o));
+  return jsonObjects(doc).flatMap((file) => [
+    ...["resource", "data"].flatMap((keyword) =>
+      entries(file[keyword]).flatMap(([type, named]) =>
+        entries(named).map(([name, body]) => ({
+          address: keyword === "data" ? `data.${type}.${name}` : `${type}.${name}`,
+          body,
+        })),
+      ),
+    ),
+    ...entries(file.module).map(([name, body]) => ({ address: `module.${name}`, body })),
+  ]);
+}
+
+/** {@link declaredAddresses} for a file in JSON syntax; none when it does not parse. */
+export function declaredJsonAddresses(json: string): string[] {
+  return jsonDeclarations(json)
+    .map((d) => d.address)
+    .filter((a) => !a.startsWith("module."));
+}
+
+const REPEATS = new Set(["count", "for_each"]);
+
+/** The resources, data sources and module calls a file declares with `count` or `for_each`, by
+ *  address, with what each repeats over as written (`count 2`, `for_each toset(["a"])`). */
+export function repetitions(src: string, json: boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  const add = (address: string, name: string, value: string | null) => {
+    if (REPEATS.has(name)) out.set(address, `${name} ${(value ?? "").trim()}`);
+  };
+  if (json) {
+    for (const { address, body } of jsonDeclarations(src)) {
+      for (const [name, value] of jsonObjects(body).flatMap((o) => Object.entries(o))) {
+        const text = typeof value === "string" ? value : JSON.stringify(value);
+        add(address, name, text.replace(/^\$\{([^{}]*)\}$/, "$1"));
+      }
+    }
+    return out;
+  }
+  for (const block of parseBlocks(src, ["resource", "data", "module"])) {
+    const address = block.keyword === "module" ? `module.${block.labels[0]}` : blockAddress(block);
+    if (!address) continue;
+    for (const entry of topLevelEntries(block.body)) {
+      if (entry.kind === "attr") add(address, entry.name, entry.value);
+    }
+  }
+  return out;
+}
+
+/** Whether something repeated `over` (`repetitions`) has the instance `key`; null when only an
+ *  evaluation could tell. */
+function hasKey(over: string, key: string | undefined): boolean | null {
+  if (over.startsWith("count ") !== /^\d+$/.test(key ?? "")) return false;
+  const count = /^count (\d+)$/.exec(over);
+  if (count) return Number(key) < Number(count[1]);
+  const set = /^for_each toset\(\s*\[([^\]]*)\]\s*\)$/.exec(over)?.[1]?.split(",");
+  const names = set?.map((name) => name.trim()).filter((name) => name !== "");
+  if (names?.every((name) => /^"[^"\\$%]*"$/.test(name))) return names.includes(key ?? "");
+  return null;
+}
+
+/** Whether a move can take the instance `key` from what was repeated `over`: known to be there, or the
+ *  only one of a conditional `count` (`var.on ? 1 : 0`). */
+const hadKey = (over: string, key: string | undefined): boolean =>
+  hasKey(over, key) ?? (over.startsWith("count ") && key === "0");
 
 /** A scan delta pinned to the commits it compared. */
 export interface GateDelta extends ScanDelta {

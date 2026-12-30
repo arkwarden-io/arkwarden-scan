@@ -18,6 +18,52 @@
  * Pure: string in, structure out. No filesystem, no subprocess.
  */
 
+/** A heredoc's delimiter is an HCL identifier: Unicode letters and digits, `_` and `-`. */
+export const HEREDOC_DELIMITER = String.raw`[\p{ID_Start}_][\p{ID_Continue}-]*`;
+const HEREDOC_OPEN = new RegExp(`<<[-~]?(${HEREDOC_DELIMITER})`, "uy");
+
+/**
+ * The heredoc opening at `i`, or null when none does. `end` is the index of the last character
+ * of its closing delimiter, or `s.length` when it never closes. The closing delimiter sits alone
+ * on its own line, optionally indented, in an LF or a CRLF file.
+ */
+function heredocAt(s: string, i: number): { end: number } | null {
+  if (s[i] !== "<" || s[i + 1] !== "<") return null;
+  HEREDOC_OPEN.lastIndex = i;
+  const open = HEREDOC_OPEN.exec(s);
+  if (!open) return null;
+  const close = new RegExp(`\\n[ \\t]*${open[1]}(?=[ \\t\\r]*(?:\\n|$))`, "g");
+  close.lastIndex = i + open[0].length;
+  const m = close.exec(s);
+  return { end: m ? m.index + m[0].length - 1 : s.length };
+}
+
+/**
+ * True when a string, a block comment, a heredoc or a `{` block of `hcl` never closes. Such a
+ * file is read only in part, so a caller reports it rather than treating the rest as clean.
+ */
+export function hasUnterminatedSpan(hcl: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < hcl.length; i++) {
+    const ch = hcl[i];
+    if (ch === '"') {
+      i = closingQuote(hcl, i);
+      if (i >= hcl.length) return true;
+      continue;
+    }
+    const end = commentOrHeredocEnd(hcl, i);
+    if (end !== null) {
+      // a line comment may end the file; the others must close
+      if (end >= hcl.length && ch !== "#" && hcl[i + 1] !== "/") return true;
+      i = end;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+  }
+  return depth > 0;
+}
+
 /**
  * A non-code span in HCL — a `"…"` string, a `#`/`//` line comment, a slash-star
  * block comment, or a
@@ -34,19 +80,8 @@ export function skipNonCode(s: string, i: number): { end: number; endsLine: bool
   // double-quoted string (with `\` escapes). Ends mid-line.
   if (ch === '"') return { end: closingQuote(s, i), endsLine: false };
   // heredoc body (`<<EOF` / `<<-EOF` / `<<~EOF`) — arbitrary text.
-  if (ch === "<" && s[i + 1] === "<") {
-    const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
-    if (m) {
-      const delim = m[1];
-      const openNl = s.indexOf("\n", i);
-      if (openNl === -1) return { end: s.length - 1, endsLine: true };
-      // the closing delimiter sits alone on its own line (optionally indented).
-      const closeRe = new RegExp(`\\n[ \\t]*${delim}[ \\t]*(?=\\n|$)`);
-      const cm = closeRe.exec(s.slice(openNl));
-      const end = cm ? openNl + cm.index + cm[0].length - 1 : s.length - 1;
-      return { end, endsLine: true };
-    }
-  }
+  const heredoc = heredocAt(s, i);
+  if (heredoc) return { end: Math.min(heredoc.end, s.length - 1), endsLine: true };
   // `#` or `//` line comment.
   if (ch === "#" || (ch === "/" && s[i + 1] === "/")) {
     const nl = s.indexOf("\n", i);
@@ -93,16 +128,8 @@ export function commentOrHeredocEnd(s: string, i: number): number | null {
     const close = s.indexOf("*/", i + 2);
     return close === -1 ? s.length : close + 1;
   }
-  if (ch === "<" && s[i + 1] === "<") {
-    const m = /^<<[-~]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i, i + 80));
-    if (m) {
-      const openNl = s.indexOf("\n", i);
-      if (openNl === -1) return s.length;
-      // the closing delimiter sits alone on its own line (optionally indented).
-      const cm = new RegExp(`\\n[ \\t]*${m[1]}[ \\t]*(?=\\n|$)`).exec(s.slice(openNl));
-      return cm ? openNl + cm.index + cm[0].length - 1 : s.length;
-    }
-  }
+  const heredoc = heredocAt(s, i);
+  if (heredoc) return Math.min(heredoc.end, s.length);
   return null;
 }
 
@@ -565,7 +592,8 @@ export function unquoteLabel(label: string): string {
 export const RESOURCE_HEADER = String.raw`(?:^|\n)\s*resource\s+(${BLOCK_LABEL})\s+(${BLOCK_LABEL})\s*\{`;
 
 /** a `module <name> {` header in either label style; group 1 is the label as written. */
-export const MODULE_HEADER = String.raw`(?:^|\n)\s*module\s+(${BLOCK_LABEL})\s*\{`;
+// only spaces and tabs before the keyword: `\s*` would rescan every run of blank lines once per line
+export const MODULE_HEADER = String.raw`(?:^|\n)[^\S\n]*module\s+(${BLOCK_LABEL})\s*\{`;
 
 function parseBlocksUncached(hcl: string, alternation: string): HclBlock[] {
   const out: HclBlock[] = [];
@@ -856,3 +884,10 @@ export function isStringLiteral(value: string): boolean {
   if (!span || span.end !== v.length - 1) return false;
   return !/\$\{/.test(v);
 }
+
+/** The objects at a place in a file in JSON syntax, which allows an array of
+ *  objects wherever it takes one. */
+export const jsonObjects = (value: unknown): Record<string, unknown>[] =>
+  [value]
+    .flat(Number.POSITIVE_INFINITY)
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === "object");

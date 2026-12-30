@@ -75,7 +75,7 @@ import { scanProviderLockFiles } from "#src/mcp/terraform/providerLockFiles";
 import { scanProviderVersionRanges } from "#src/mcp/terraform/providerVersionRange";
 import { scanRecovery } from "#src/mcp/terraform/recovery";
 import { scanRepeatedLiterals } from "#src/mcp/terraform/repeatedLiteral";
-import type { NativeRuleScanner } from "#src/mcp/terraform/ruleContext";
+import type { NativeRuleScanner, RuleContext } from "#src/mcp/terraform/ruleContext";
 import { scanS3SplitFiles } from "#src/mcp/terraform/s3Split";
 import { scanCommittedStateFiles } from "#src/mcp/terraform/stateFiles";
 import {
@@ -111,20 +111,25 @@ export const WORKSPACE_TRUNCATED_GAP = `${NATIVE_SOURCE}:workspace-truncated`;
  * can go and look at these; nobody can go and look at "the rest".
  */
 export const WORKSPACE_OVERSIZE_GAP = `${NATIVE_SOURCE}:file-too-large`;
+/** a file holds a span that never closes, so only what precedes it was read. */
+export const WORKSPACE_UNTERMINATED_GAP = `${NATIVE_SOURCE}:file-unterminated`;
+
+/** The `.tf` and `.tofu` files together, for a rule that judges each file on its own. */
+const bothDialects = (ctx: RuleContext) => [...ctx.files, ...ctx.tofuFiles];
 
 export const NATIVE_RULE_SCANNERS: readonly NativeRuleScanner[] = [
   {
     name: "governance",
     rules: [IMPERATIVE_ACTION_TRIGGER, DYNAMIC_DESTROY_PROTECTION],
     scan: (ctx) => ({
-      concerns: ctx.files.flatMap((f) => scanGovernanceFile(f.hcl, f.path).concerns),
+      concerns: bothDialects(ctx).flatMap((f) => scanGovernanceFile(f.hcl, f.path).concerns),
     }),
   },
   {
     name: "recovery",
     rules: [RECOVERY_DISABLED, RECOVERY_NOT_CONFIGURED],
     // Only what Checkov and Trivy leave unreported; see [[recovery]] for what they already cover.
-    scan: (ctx) => ({ concerns: scanRecovery(ctx.files) }),
+    scan: (ctx) => ({ concerns: scanRecovery(bothDialects(ctx)) }),
   },
   {
     name: "state-locking",
@@ -159,13 +164,13 @@ export const NATIVE_RULE_SCANNERS: readonly NativeRuleScanner[] = [
     rules: [HARDCODED_SECRET_ARGUMENT],
     // Per file: the argument's name and its literal are both on the line itself.
     // The only rule that reads `.tfvars`: an input file holds values, not config.
-    scan: (ctx) => ({ concerns: scanHardcodedSecrets(ctx.files, ctx.tfvarsFiles) }),
+    scan: (ctx) => ({ concerns: scanHardcodedSecrets(bothDialects(ctx), ctx.tfvarsFiles) }),
   },
   {
     name: "write-only",
     rules: [SECRET_PERSISTED_TO_STATE],
     scan: (ctx) => {
-      const r = scanWriteOnlyFiles(ctx.cwd, ctx.files);
+      const r = scanWriteOnlyFiles(ctx.cwd, bothDialects(ctx));
       return {
         concerns: r.concerns,
         ...(r.coverageGap ? { gaps: [{ check: PROVIDER_SCHEMA_GAP, reason: r.coverageGap }] } : {}),

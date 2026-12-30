@@ -7,6 +7,11 @@
 // ref set it themselves.
 for (const name of ["GITHUB_BASE_REF", "GITHUB_HEAD_REF"]) delete process.env[name];
 
+// The event decides whether the checkout is the repository's own code: on a pull request job with
+// no base to name, no waiver or baseline is read from it. Without one a run counts as local. The
+// suites that exercise an event set it themselves.
+for (const name of ["GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH"]) delete process.env[name];
+
 // A CI marker (`isCiRun`) switches on the sandbox for Terraform and the scanners, and resolves
 // each program to an absolute path, so on a runner that can give a real namespace every suite
 // that mocks a subprocess would run in one. The suites that exercise CI behaviour stub it

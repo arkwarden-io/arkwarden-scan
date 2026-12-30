@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -28,7 +28,12 @@ const repoRoot = new URL("../../", import.meta.url).pathname;
 function world(
   overrides: { body?: (url: string) => Uint8Array; version?: (cmd: string) => string } = {},
 ) {
-  const calls: { cmd: string; args: readonly string[] }[] = [];
+  const calls: {
+    cmd: string;
+    args: readonly string[];
+    env?: NodeJS.ProcessEnv | undefined;
+    cwd?: string | undefined;
+  }[] = [];
   const served = new Map<string, Uint8Array>();
   // the same releases, each with the hash of the bytes this fake serves for it
   const pins = Object.fromEntries(
@@ -66,8 +71,8 @@ function world(
         arrayBuffer: async () => (body ?? new Uint8Array()).slice().buffer,
       };
     },
-    exec: async (cmd, args) => {
-      calls.push({ cmd, args });
+    exec: async (cmd, args, env, cwd) => {
+      calls.push({ cmd, args, env, cwd });
       if (cmd.endsWith("/unzip")) {
         const dest = args[args.indexOf("-d") + 1] as string;
         writeFileSync(join(dest, args[3] as string), "");
@@ -117,6 +122,15 @@ const options = (w: { pins: ToolPins }, flavor: "default" | "full" = "default") 
 });
 
 describe("installTools", () => {
+  it("runs every program outside the checkout, and tflint without its plugins", async () => {
+    const w = world();
+    await installTools(options(w), w.deps);
+    expect(new Set(w.calls.map((c) => c.cwd))).toEqual(new Set([root]));
+    const tflint = w.calls.find((c) => c.cmd.endsWith("bin/tflint"));
+    expect(tflint?.env?.TFLINT_CONFIG_FILE).toBe(devNull);
+    expect(tflint?.env?.TFLINT_PLUGIN_DIR).toBe(join(devNull, "plugins"));
+  });
+
   it("installs each pinned tool, checks its version and returns the directory for PATH", async () => {
     const w = world();
     const bin = await installTools(options(w), w.deps);

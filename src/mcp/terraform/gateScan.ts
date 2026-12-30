@@ -14,10 +14,12 @@ import { coverageGaps, incompleteSources, ranSet } from "#src/mcp/terraform/scan
 import {
   computeScanDelta,
   declaredAddresses,
+  declaredJsonAddresses,
   type GateDelta,
   localModuleSources,
   type MovedBlock,
   parseMovedBlocks,
+  repetitions,
 } from "#src/mcp/terraform/scanDelta";
 import { runScannersCached } from "#src/mcp/terraform/scannerCache";
 import {
@@ -61,7 +63,7 @@ import type { PullRequestRunContext } from "#src/utils/github/pullRequestEvent";
 import { resolveModuleCredentialEnv } from "#src/utils/setup/registryAuth";
 
 /** The files that hold Terraform or OpenTofu configuration: HCL in either dialect, and JSON syntax. */
-const CONFIGURATION_SUFFIXES = [".tf", ".tofu", ".tf.json"];
+const CONFIGURATION_SUFFIXES = [".tf", ".tofu", ".tf.json", ".tofu.json"];
 
 /** The configuration files under `cwd`, so a tree of `.tf.json` (CDK for Terraform output) or
  *  `.tofu` files only is a tree the gate scans, not "nothing to scan". */
@@ -71,7 +73,48 @@ function configurationFiles(cwd: string): string[] {
 
 /** The HCL files under `cwd`: the ones that carry comments, resource blocks and `moved` blocks. */
 function hclFiles(cwd: string): string[] {
-  return walkFilesBySuffix(cwd, [".tf", ".tofu"]);
+  const called = treeLayout(cwd).calledFiles.filter((f) => /\.(?:tf|tofu)$/.test(f));
+  return [...walkFilesBySuffix(cwd, [".tf", ".tofu"]), ...called];
+}
+
+/** {@link hclFiles} with the called local modules outside `cwd`, whose directives count too. */
+function directiveFiles(cwd: string): string[] {
+  const outside = treeLayout(cwd).outsideFiles.filter((f) => /\.(?:tf|tofu)$/.test(f));
+  return [...hclFiles(cwd), ...outside];
+}
+
+/** The symlinks under `cwd`, and in the local modules it calls, that stand where Terraform
+ *  reads configuration or variable values. The scan does not follow them. */
+function linkedConfiguration(cwd: string): string[] {
+  const suffixes = [...CONFIGURATION_SUFFIXES, ".tfvars", ".tfvars.json"];
+  const walked = walkFilesBySuffixDetailed(cwd, suffixes).symlinks ?? [];
+  return [...new Set([...walked, ...treeLayout(cwd).linked])];
+}
+
+const named = (paths: readonly string[]): string =>
+  `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
+
+/** What the head's tree holds that no scanner of this run read: symlinks, and `*.tofu.json`
+ *  files when trivy, the one scanner that parses them, did not run. */
+function unreadHead(cwd: string, outcomes: readonly ScannerOutcome[]): string[] {
+  const gaps: string[] = [];
+  const links = linkedConfiguration(cwd);
+  if (links.length > 0) {
+    gaps.push(
+      `the scan does not follow symlinks, and Terraform does: ${links.length} symlink(s) hold or stand for configuration (${named(links)})`,
+    );
+  }
+  if (!outcomes.some((o) => o.source === "trivy" && o.ran)) {
+    const { calledFiles, outsideFiles } = treeLayout(cwd);
+    const called = [...calledFiles, ...outsideFiles].filter((f) => f.endsWith(".tofu.json"));
+    const json = [...walkFilesBySuffix(cwd, ".tofu.json"), ...called];
+    if (json.length > 0) {
+      gaps.push(
+        `no scanner that ran reads OpenTofu JSON syntax, so ${json.length} file(s) were not scanned (${named(json)})`,
+      );
+    }
+  }
+  return gaps;
 }
 
 /** The scanner entry points a scan runs through; tests pass doubles. */
@@ -175,11 +218,12 @@ async function gateScanOf(
     true,
   );
   const failures = initFailures(cwd);
+  const unread = unreadHead(cwd, outcomes);
   return {
     head,
     incompleteSources: incompleteSources(outcomes),
-    gaps: coverageGaps(outcomes, failures),
-    counted: coverageGaps(outcomes, failures, { countsOnly: true }),
+    gaps: [...coverageGaps(outcomes, failures), ...unread],
+    counted: [...coverageGaps(outcomes, failures, { countsOnly: true }), ...unread],
   };
 }
 
@@ -271,7 +315,7 @@ async function scanTree(
 function reviewedInlineKeys(base: BaseCheckout): Set<string> {
   const read = repoFileReader(base.cwd);
   const keys = new Set<string>();
-  for (const rel of hclFiles(base.cwd)) {
+  for (const rel of directiveFiles(base.cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) keys.add(inlineDirectiveKey(content, d));
@@ -296,7 +340,7 @@ function inlineInBase(cwd: string, baseCwd: string): (directive: Suppression) =>
 function unreviewedInlineDirectives(cwd: string, reviewed: ReadonlySet<string>): string[] {
   const read = repoFileReader(cwd);
   const out: string[] = [];
-  for (const rel of hclFiles(cwd)) {
+  for (const rel of directiveFiles(cwd)) {
     const content = read(rel);
     if (content === null) continue;
     for (const d of inlineDirectivesOf(content, rel)) {
@@ -397,15 +441,22 @@ function reviewScope(
   const changed = changedSince(cwd, base.mergeBase);
   if (!changed) return undefined;
   const head = treeLayout(cwd, ctx.payload.varFiles);
+  if (head.unattributableSources.length > 0) {
+    const sources = head.unattributableSources.map((m) => `${m.source} in ${m.from || "."}`);
+    const reason = `${sources.length} module source(s) are not a local, registry, git or remote literal (${named(sources)})`;
+    log.warning(`» scan delta: ${reason} — scanning every root module`);
+    gaps.push(`the review cannot tell which changes reach which root, because ${reason}`);
+    return undefined;
+  }
   const unresolved = unresolvedModuleDirs(head, scanPrefix(cwd));
   if (unresolved.length > 0) {
     const shown = unresolved.slice(0, 5).join(", ");
     const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : "";
     log.warning(
-      `» scan delta: ${unresolved.length} local module(s) outside the scanned directory could not be resolved (${shown}${more}) — scanning every root module`,
+      `» scan delta: ${unresolved.length} local module(s) could not be resolved (${shown}${more}) — scanning every root module`,
     );
     gaps.push(
-      `the review cannot tell which changes reach the scanned root, because ${unresolved.length} local module(s) it calls from outside the scanned directory could not be resolved (${shown}${more})`,
+      `the review cannot tell which changes reach the scanned root, because ${unresolved.length} local module(s) it calls could not be resolved (${shown}${more})`,
     );
     return undefined;
   }
@@ -484,7 +535,7 @@ async function reviewScans(
       gaps.push(text);
       counted.push(countedText);
     };
-    for (const text of scopeGaps) gap(text);
+    for (const text of [...scopeGaps, ...unreadHead(cwd, headOutcomes)]) gap(text);
     if (reviewedInline) {
       const pending = unreviewedInlineDirectives(cwd, reviewedInline);
       if (pending.length > 0) {
@@ -587,11 +638,35 @@ async function secretsOf(
   });
 }
 
+/** What `declaredIn` reads from each module directory's configuration, in HCL or JSON syntax. */
+function byDir<T>(
+  cwd: string,
+  read: (src: string, json: boolean) => ReadonlyMap<string, T>,
+): Map<string, Map<string, T>> {
+  const { calledFiles, outsideFiles } = treeLayout(cwd);
+  const readFile = repoFileReader(cwd);
+  const out = new Map<string, Map<string, T>>();
+  for (const rel of [...configurationFiles(cwd), ...calledFiles, ...outsideFiles]) {
+    const src = readFile(rel);
+    if (src === null) continue;
+    const dir = posix.dirname(rel.replace(/\\/g, "/"));
+    const key = dir === "." ? "" : dir;
+    out.set(key, new Map([...(out.get(key) ?? []), ...read(src, rel.endsWith(".json"))]));
+  }
+  return out;
+}
+
+const addressesByDir = (cwd: string, declaredIn: (src: string, json: boolean) => string[]) =>
+  new Map(
+    [...byDir(cwd, (src, json) => new Map(declaredIn(src, json).map((a) => [a, true])))].map(
+      ([dir, found]) => [dir, new Set(found.keys())],
+    ),
+  );
+
 /** Match the two scans (`scanDelta.ts`), with what the head's configuration says moved. */
 function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns: Concern[]) {
   const moved = new Map<string, MovedBlock[]>();
   const modules = new Map<string, Map<string, string>>();
-  const addresses = new Map<string, Set<string>>();
   const readHead = repoFileReader(cwd);
   for (const rel of hclFiles(cwd)) {
     const src = readHead(rel);
@@ -600,21 +675,14 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     const key = dir === "." ? "" : dir;
     moved.set(key, [...(moved.get(key) ?? []), ...parseMovedBlocks(src)]);
     modules.set(key, new Map([...(modules.get(key) ?? []), ...localModuleSources(src)]));
-    const set = addresses.get(key) ?? new Set<string>();
-    for (const a of declaredAddresses(src)) set.add(a);
-    addresses.set(key, set);
   }
   const readBase = repoFileReader(base.cwd);
-  const baseAddresses = new Map<string, Set<string>>();
-  for (const rel of hclFiles(base.cwd)) {
-    const src = readBase(rel);
-    if (src === null) continue;
-    const dir = posix.dirname(rel.replace(/\\/g, "/"));
-    const key = dir === "." ? "" : dir;
-    const set = baseAddresses.get(key) ?? new Set<string>();
-    for (const a of declaredAddresses(src)) set.add(a);
-    baseAddresses.set(key, set);
-  }
+  const declared = (src: string, json: boolean) =>
+    json ? declaredJsonAddresses(src) : declaredAddresses(src);
+  const addresses = addressesByDir(cwd, declared);
+  const baseAddresses = addressesByDir(base.cwd, declared);
+  const baseRepeated = byDir(base.cwd, repetitions);
+  const headRepeated = byDir(cwd, repetitions);
   return computeScanDelta({
     base: baseConcerns.filter((c) => !c.suppression),
     head: head.filter((c) => !c.suppression),
@@ -624,6 +692,8 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
     moduleSources: (dir) => modules.get(dir) ?? new Map(),
     headAddresses: (dir) => addresses.get(dir) ?? new Set(),
     baseAddresses: (dir) => baseAddresses.get(dir) ?? new Set(),
+    baseRepeated: (dir) => baseRepeated.get(dir) ?? new Map(),
+    headRepeated: (dir) => headRepeated.get(dir) ?? new Map(),
   });
 }
 
@@ -634,7 +704,14 @@ function deltaOf(cwd: string, base: BaseCheckout, head: Concern[], baseConcerns:
  */
 function unreadTerraform(cwd: string): string | undefined {
   const walk = walkFilesBySuffixDetailed(cwd, CONFIGURATION_SUFFIXES);
-  if (walk.files.length > 0 || !walk.truncated) return undefined;
+  if (walk.files.length > 0) return undefined;
+  if (walk.symlinks) {
+    return (
+      `the only configuration under the scanned directory is behind symlinks (${named(walk.symlinks)}), ` +
+      "which the scan does not follow and Terraform does, so the scan covered nothing"
+    );
+  }
+  if (!walk.truncated) return undefined;
   return (
     `no Terraform was found within ${walk.truncated.maxDepth} directory levels of the scanned directory, and deeper ` +
     "directories exist that were not read, so the scan covered nothing; point the scan at the " +
@@ -733,9 +810,11 @@ export async function scanForProof(
   files?: string[],
   scanners: ScanScanners = realScanners,
 ): Promise<Concern[]> {
-  const scope = files
-    ? (scopeFor([treeLayout(cwd, ctx.payload.varFiles)], files) ?? undefined)
-    : undefined;
+  const layout = files ? treeLayout(cwd, ctx.payload.varFiles) : undefined;
+  const scope =
+    files && layout && layout.unattributableSources.length === 0
+      ? (scopeFor([layout], files) ?? undefined)
+      : undefined;
   return (await scanTree(ctx, cwd, null, scanners, reviewedConcern, scope)).filter(
     (c) => !c.suppression,
   );

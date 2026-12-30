@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type ChildProcess, spawn as spawnChild, spawnSync } from "node:child_process";
 import { availableParallelism } from "node:os";
+import { errorMessage } from "@arkwarden/core/errors";
 import { resolveEnv } from "@arkwarden/core/secrets";
-import { isolatedGitEnv } from "@arkwarden/sandbox/gitExec";
+import { createGitExec, GIT_PROGRAM_CONFIG, isolatedGitEnv } from "@arkwarden/sandbox/gitExec";
 import { DEFAULT_MAX_BUFFER } from "@arkwarden/sandbox/shell";
 import {
   runTerraformSandboxed,
@@ -11,6 +12,7 @@ import {
 } from "#src/mcp/terraform/tfSandbox";
 import { executesTree, notRunReason, untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
 import { log } from "#src/utils/cli";
+import { engineProgram, withChildPath } from "#src/utils/engineProgram";
 
 export type RunResult = {
   status: number;
@@ -19,6 +21,8 @@ export type RunResult = {
   missing: boolean;
   /** set when the command was never started because the tree is untrusted (see treeTrust.ts). */
   refused?: true;
+  /** the only copy of the program is inside the tree, so nothing was started; `stderr` says so */
+  notStarted?: true;
 };
 
 /**
@@ -42,14 +46,68 @@ function refusal(args: string[]): RunResult | undefined {
   return untrustedTreeReason() !== undefined && executesTree(args) ? refusedRun(args) : undefined;
 }
 
+/** the git subcommands that read or write work tree files, and so can start a repository's drivers */
+const WORK_TREE_COMMANDS = new Set(["status", "diff", "checkout", "worktree", "add"]);
+
 /**
- * The environment a scanner or git child runs with: the restricted one, `extraEnv` over it
- * when given. A `git` child also reads no user or system git configuration (see
- * `@arkwarden/sandbox/gitExec`): the engine spawns it outside the sandbox.
+ * git's environment: no user or system configuration, and none of the programs the repository's
+ * own configuration can name (see `@arkwarden/sandbox/gitExec`): the engine spawns it outside
+ * the sandbox. A directory that only looks like a bare repository is not read as one. The
+ * `GIT_CONFIG_*` entries `extraEnv` brings (a fetch credential) are added after these, not over
+ * them.
  */
-function childEnv(cmd: string, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
-  const env = cmd === "git" ? isolatedGitEnv(extraEnv ? { env: extraEnv } : {}) : extraEnv;
-  return resolveEnv(env ?? "restricted") as NodeJS.ProcessEnv;
+function gitEnv(
+  program: string,
+  args: readonly string[],
+  cwd: string,
+  extraEnv: Record<string, string> = {},
+): Record<string, string> {
+  const { GIT_CONFIG_COUNT: count = "0", ...rest } = extraEnv;
+  const drivers = args.some((arg) => WORK_TREE_COMMANDS.has(arg))
+    ? createGitExec({ program: () => program }).repositoryDriverConfig(cwd)
+    : {};
+  // `--base` fetches from an `origin` that is a directory too, so the `file` transport stays; the
+  // program such a fetch runs, which the repository's configuration can name, is pinned instead
+  const { "protocol.file.allow": _file, ...pins } = GIT_PROGRAM_CONFIG;
+  const env = isolatedGitEnv({
+    config: {
+      ...pins,
+      "remote.origin.uploadpack": "git-upload-pack",
+      ...drivers,
+      "safe.bareRepository": "explicit",
+    },
+  });
+  let at = Number(env.GIT_CONFIG_COUNT);
+  for (let i = 0; i < Number(count); i++, at++) {
+    env[`GIT_CONFIG_KEY_${at}`] = rest[`GIT_CONFIG_KEY_${i}`] ?? "";
+    env[`GIT_CONFIG_VALUE_${at}`] = rest[`GIT_CONFIG_VALUE_${i}`] ?? "";
+    delete rest[`GIT_CONFIG_KEY_${i}`];
+    delete rest[`GIT_CONFIG_VALUE_${i}`];
+  }
+  return { ...env, ...rest, GIT_CONFIG_COUNT: String(at) };
+}
+
+/**
+ * What to spawn for `cmd`: the program, found outside the tree it runs in ({@link engineProgram}),
+ * and its environment, the restricted one with `extraEnv` over it when given and no `PATH` entry
+ * in that tree ({@link withChildPath}). `refusal` is set
+ * when the only copy of the program is inside that tree, and nothing is then started.
+ */
+function launch(
+  cmd: string,
+  args: readonly string[],
+  cwd: string,
+  extraEnv?: Record<string, string>,
+): { program: string; env: NodeJS.ProcessEnv } | { refusal: string } {
+  let program: string;
+  try {
+    program = engineProgram(cmd, cwd);
+  } catch (error) {
+    return { refusal: errorMessage(error) };
+  }
+  const env = cmd === "git" ? gitEnv(program, args, cwd, extraEnv) : extraEnv;
+  const resolved = resolveEnv(env ?? "restricted") as NodeJS.ProcessEnv;
+  return { program, env: withChildPath(resolved, cwd) };
 }
 
 /**
@@ -81,13 +139,17 @@ export function run(
   /** fed to the command on stdin; without it stdin is closed */
   input?: Uint8Array,
 ): RunResult {
-  const result = spawnSync(cmd, args, {
+  const launched = launch(cmd, args, cwd, extraEnv);
+  if ("refusal" in launched) {
+    return { status: -1, stdout: "", stderr: launched.refusal, missing: false, notStarted: true };
+  }
+  const result = spawnSync(launched.program, args, {
     ...(input ? { input } : {}),
     cwd,
     encoding: "utf-8",
     // restricted env: keeps PATH/HOME, strips secrets so a scanner (or a tflint
     // plugin) can't exfiltrate credentials. `extraEnv` re-admits only the named vars.
-    env: childEnv(cmd, extraEnv),
+    env: launched.env,
     stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
     // one shared definition of the output cap: big `terraform show -json` /
     // scanner SARIF output far exceeds node's 1 MiB spawnSync default.
@@ -122,10 +184,14 @@ function runWithInput(
   cwd: string,
   input: string,
 ): { status: number; stdout: Buffer; stderr: string } {
-  const result = spawnSync(cmd, args, {
+  const launched = launch(cmd, args, cwd);
+  if ("refusal" in launched) {
+    return { status: -1, stdout: Buffer.alloc(0), stderr: launched.refusal };
+  }
+  const result = spawnSync(launched.program, args, {
     cwd,
     input,
-    env: childEnv(cmd),
+    env: launched.env,
     stdio: ["pipe", "pipe", "pipe"],
     maxBuffer: DEFAULT_MAX_BUFFER,
     timeout: SUBPROCESS_TIMEOUT_MS,
@@ -331,9 +397,15 @@ function spawnAsync(
   extraEnv?: Record<string, string>,
 ): Promise<RunResult> {
   return new Promise<RunResult>((resolve) => {
-    const child = spawnChild(cmd, args, {
+    const launched = launch(cmd, args, cwd, extraEnv);
+    if ("refusal" in launched) {
+      const { refusal: stderr } = launched;
+      resolve({ status: -1, stdout: "", stderr, missing: false, notStarted: true });
+      return;
+    }
+    const child = spawnChild(launched.program, args, {
       cwd,
-      env: childEnv(cmd, extraEnv),
+      env: launched.env,
       stdio: ["ignore", "pipe", "pipe"],
       // its own process group, so a timeout can kill the whole tree (killProcessTree)
       detached: true,

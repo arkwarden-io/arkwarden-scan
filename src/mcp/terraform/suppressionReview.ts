@@ -10,11 +10,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, posix, sep } from "node:path";
+import { dirname, join, posix, resolve, sep } from "node:path";
 import { walkTfFiles } from "#src/mcp/modules";
+import { scanPrefixOrNull } from "#src/mcp/terraform/gitScope";
 import { runScanners } from "#src/mcp/terraform/scanners";
 import { run } from "#src/mcp/terraform/subprocess";
 import { resourceAddressAt } from "#src/mcp/terraform/suppressions";
+import { isOutsideScanDir, treeLayout } from "#src/mcp/terraform/treeLayout";
 import { untrustedTreeReason } from "#src/mcp/terraform/treeTrust";
 import { type Concern, type ScannerOutcome, skipped } from "#src/mcp/terraform/types";
 import { log } from "#src/utils/cli";
@@ -192,10 +194,54 @@ function reviewedLine(
  */
 const PROVIDER_DIR = /(^|\/)\.terraform\/providers(\/|$)/;
 
+const LS_FILES = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+
 function candidateFiles(cwd: string): string[] {
-  const listed = run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd);
+  const listed = run("git", LS_FILES, cwd);
   const files = listed.status === 0 ? listed.stdout.split("\0").filter(Boolean) : walkTfFiles(cwd);
   return files.filter((file) => !PROVIDER_DIR.test(file));
+}
+
+/**
+ * The files of the local modules outside `cwd` that the tree calls (the scanners read them too),
+ * as `../` paths, with the repository root the re-scan copy is then made from. A module the copy
+ * cannot hold (no repository, outside it, or behind a link) is `uncovered`.
+ */
+function outsideModuleFiles(
+  cwd: string,
+  varFiles: Parameters<typeof treeLayout>[1],
+): { files: string[]; uncovered: string[]; top: string; prefix: string } {
+  const dirs = [...new Set(treeLayout(cwd, varFiles).outsideFiles.map((f) => posix.dirname(f)))];
+  const none = { files: [], uncovered: [], top: cwd, prefix: "" };
+  if (dirs.length === 0) return none;
+  const prefix = scanPrefixOrNull(cwd);
+  if (prefix === null) return { ...none, uncovered: dirs };
+  const real = realpathSync(cwd);
+  const top = resolve(
+    real,
+    ...prefix
+      .split("/")
+      .filter(Boolean)
+      .map(() => ".."),
+  );
+  const files = new Set<string>();
+  const uncovered: string[] = [];
+  for (const dir of dirs) {
+    const fromTop = posix.join(prefix, dir);
+    const path = resolve(top, fromTop);
+    const listed =
+      !isOutsideScanDir(fromTop) && lstatOrNull(path)?.isDirectory() && realpathSync(path) === path
+        ? run("git", ["--literal-pathspecs", ...LS_FILES, "--", dir], cwd)
+        : undefined;
+    if (listed?.status !== 0) {
+      uncovered.push(dir);
+      continue;
+    }
+    for (const file of listed.stdout.split("\0").filter(Boolean)) {
+      if (!PROVIDER_DIR.test(file)) files.add(file);
+    }
+  }
+  return { files: [...files], uncovered, top, prefix };
 }
 
 function lstatOrNull(path: string): Stats | null {
@@ -239,7 +285,7 @@ type HeadEntry =
 /** The files whose comments a scanner reads as skip directives. */
 const holdsSkipComments = (rel: string): boolean => /\.(?:tf|tofu)$/i.test(rel);
 
-function headEntry(cwd: string, rel: string): HeadEntry {
+function headEntry(cwd: string, rel: string, top: string): HeadEntry {
   const path = join(cwd, rel);
   const st = lstatOrNull(path);
   if (!st) return { kind: "none" };
@@ -257,7 +303,8 @@ function headEntry(cwd: string, rel: string): HeadEntry {
     // a dangling link: no scanner reads anything through it
     return { kind: "none" };
   }
-  if (!within(realpathSync(cwd), target)) return { kind: "outside" };
+  // a file of a module outside `cwd` may link anywhere in the repository the copy holds
+  if (!within(realpathSync(isOutsideScanDir(rel) ? top : cwd), target)) return { kind: "outside" };
   try {
     const tst = statSync(target);
     if (!tst.isFile()) return { kind: "none" };
@@ -270,16 +317,17 @@ function headEntry(cwd: string, rel: string): HeadEntry {
 }
 
 /**
- * Write (or, with null, remove) `rel` in the copy at `root`. The copy keeps the checkout's links
+ * Write (or, with null, remove) `rel`, relative to the scanned directory `root` of the copy at
+ * `copy`. The copy keeps the checkout's links
  * as links, so the target is never written through one: a link at the target is removed first, the
  * file is created fresh (`wx`), and its directory must be the copy's own: no link on the way to it,
  * not even one to elsewhere in the copy, which would write another directory's file.
  */
-function writeInCopy(root: string, rel: string, content: string | null): void {
+function writeInCopy(copy: string, root: string, rel: string, content: string | null): void {
   const dest = join(root, rel);
   const realRoot = realpathSync(root);
   const realDir = realpathSync(dirname(dest));
-  if (!within(realRoot, realDir) || realDir !== dirname(join(realRoot, rel))) {
+  if (!within(realpathSync(copy), realDir) || realDir !== dirname(join(realRoot, rel))) {
     throw new Error(`${rel} resolves outside its place in the copy`);
   }
   if (lstatOrNull(dest)) rmSync(dest, { recursive: true, force: true });
@@ -310,12 +358,13 @@ function unreviewedSkips(
   cwd: string,
   base: GateBase,
   files: readonly string[],
+  top: string,
 ): { skips: UnreviewedSkips[]; outside: string[]; unread: string[] } {
   const out: UnreviewedSkips[] = [];
   const outside: string[] = [];
   const unread: string[] = [];
   for (const file of files) {
-    const entry = headEntry(cwd, file);
+    const entry = headEntry(cwd, file, top);
     if (entry.kind === "outside") outside.push(file);
     if (entry.kind === "unread") unread.push(file);
     if (entry.kind !== "file" && entry.kind !== "link") continue;
@@ -526,7 +575,10 @@ export async function reviewScannerSuppressions(
   if (base.kind === "not-a-pr") return undefined;
   const configApplies = untrustedTreeReason() === undefined;
   const files = candidateFiles(cwd);
-  const { skips, outside, unread } = unreviewedSkips(cwd, base, files);
+  const modules = outsideModuleFiles(cwd, opts.varFiles);
+  const all = [...new Set([...files, ...modules.files])];
+  const { skips, outside, unread } = unreviewedSkips(cwd, base, all, modules.top);
+  // scanner config is read from the scanned directory and below it only
   const { changes: config, unreachable } = changedConfig(cwd, base, files);
   const review: SuppressionReview = {
     reraised: [],
@@ -544,11 +596,19 @@ export async function reviewScannerSuppressions(
     );
   }
   const ran = outcomes.filter((o) => o.ran && SUPPRESSING_SOURCES.has(o.source));
-  if (outside.length > 0 || unread.length > 0 || (configApplies && unreachable.length > 0)) {
+  if (
+    outside.length > 0 ||
+    unread.length > 0 ||
+    modules.uncovered.length > 0 ||
+    (configApplies && unreachable.length > 0)
+  ) {
     // what the review cannot read it cannot judge, and a scanner may honour a skip comment in it
     const reason = [
       outside.length > 0
         ? `${outside.slice(0, 3).join(", ")} links outside the checkout, so the suppressions the scanners read through it cannot be judged`
+        : "",
+      modules.uncovered.length > 0
+        ? `the local module(s) ${modules.uncovered.slice(0, 3).join(", ")} cannot be copied for review, so the skip comments in them cannot be judged`
         : "",
       unread.length > 0
         ? `${unread.slice(0, 3).join(", ")} is too large or cannot be read, so the skip comments in it cannot be judged`
@@ -579,20 +639,23 @@ export async function reviewScannerSuppressions(
   let shadow: string | undefined;
   try {
     shadow = mkdtempSync(join(tmp, "suppression-review-"));
-    const root = shadow;
+    const copy = shadow;
+    // the whole repository when a called module lies outside the scanned directory
+    const top = modules.files.length > 0 ? modules.top : cwd;
+    const root = modules.files.length > 0 ? join(copy, modules.prefix) : copy;
     // the tree as scanned, less git's store and the provider binaries init downloaded (a copy of
     // each would be hundreds of megabytes, and no static scanner reads them)
-    cpSync(cwd, root, {
+    cpSync(top, copy, {
       recursive: true,
       // a link is copied as a link, never followed out of the checkout
       verbatimSymlinks: true,
       filter: (src) => {
-        const rel = src.slice(cwd.length).split(sep).join("/");
+        const rel = src.slice(top.length).split(sep).join("/");
         return !/(^|\/)\.git$/.test(rel) && !PROVIDER_DIR.test(rel);
       },
     });
-    for (const s of skips) writeInCopy(root, s.file, s.defused);
-    if (configApplies) for (const c of config) writeInCopy(root, c.file, c.base);
+    for (const s of skips) writeInCopy(copy, root, s.file, s.defused);
+    if (configApplies) for (const c of config) writeInCopy(copy, root, c.file, c.base);
     const scan = deps.scan ?? runScanners;
     const again = await scan(root, {
       ...opts,

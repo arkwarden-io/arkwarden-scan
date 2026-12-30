@@ -13,6 +13,7 @@
 import { existsSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { parseModuleBlocks } from "#src/mcp/modules";
+import { jsonObjects } from "#src/mcp/terraform/hcl";
 import { TreeSnapshot } from "#src/mcp/treeSnapshot";
 
 /**
@@ -26,7 +27,7 @@ export function localSourceFrom(fromDir: string, moduleDir: string): string {
   return rel === "." || rel.startsWith("../") || rel === ".." ? rel : `./${rel}`;
 }
 
-const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu"] as const;
+const CONFIG_SUFFIXES = [".tf", ".tf.json", ".tofu", ".tofu.json"] as const;
 
 interface LocalModuleCall {
   /** absolute path of the file declaring the call. */
@@ -59,12 +60,16 @@ function callsIn(file: string, snap: TreeSnapshot): Omit<LocalModuleCall, "dir" 
   if (text === null) return [];
   if (file.endsWith(".json")) {
     try {
-      const doc = JSON.parse(text) as { module?: Record<string, { source?: unknown }> };
-      return Object.entries(doc.module ?? {}).flatMap(([name, block]) =>
-        typeof block?.source === "string" && /^\.\.?[\\/]/.test(block.source)
-          ? [{ file, line: null, name, source: block.source }]
-          : [],
-      );
+      return jsonObjects(JSON.parse(text))
+        .flatMap((doc) => jsonObjects(doc.module))
+        .flatMap((calls) => Object.entries(calls))
+        .flatMap(([name, call]) =>
+          jsonObjects(call).flatMap(({ source }) =>
+            typeof source === "string" && /^\.\.?[\\/]/.test(source)
+              ? [{ file, line: null, name, source }]
+              : [],
+          ),
+        );
     } catch {
       return [];
     }

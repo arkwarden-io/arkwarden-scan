@@ -7,6 +7,7 @@ import { reportWireContract } from "@arkwarden/report-contract/contract";
 import { WIRE_LIMITS } from "@arkwarden/report-contract/limits";
 import { describe, expect, it } from "vitest";
 import {
+  askedWaitMs,
   buildReportBody,
   cloudReportSkip,
   encodeReportBody,
@@ -456,6 +457,32 @@ describe("reportToCloud", () => {
     const refusedLog = await report({ apiToken: "akw_example" }, refused.fetchFn);
     expect(refused.calls).toHaveLength(1);
     expect(refusedLog).toMatch(/::warning::.*not accepted \(402\): refused/);
+  });
+
+  it("waits as long as a busy Cloud asks before trying again", async () => {
+    const { calls, fetchFn } = cloud([200]);
+    const at: number[] = [];
+    const busy: Fetch = async (url, init) => {
+      at.push(Date.now());
+      return at.length === 1
+        ? new Response("busy", { status: 503, headers: { "retry-after": "1" } })
+        : fetchFn(url, init);
+    };
+    const log = await report({ apiToken: "akw_example" }, busy);
+    expect(calls).toHaveLength(1);
+    expect((at[1] as number) - (at[0] as number)).toBeGreaterThanOrEqual(990);
+    expect(log).toContain("reported 1 finding(s)");
+  });
+
+  it("reads the asked wait of a 503 or 429, and caps it", async () => {
+    const asked = (status: number, headers: Record<string, string> = {}, body = "") =>
+      askedWaitMs(new Response(body, { status, headers }));
+    expect(await asked(503, { "retry-after": "5" })).toBe(5_000);
+    expect(await asked(429, {}, '{"retryAfterMs":7000}')).toBe(7_000);
+    expect(await asked(429, { "retry-after": "3600" })).toBe(30_000);
+    expect(await asked(503, {}, '{"retryAfterMs":3600000}')).toBe(30_000);
+    expect(await asked(503, {}, "busy")).toBeUndefined();
+    expect(await asked(500, { "retry-after": "5" })).toBeUndefined();
   });
 
   it("never throws: a failed token request or a Cloud that stays down is a warning", async () => {

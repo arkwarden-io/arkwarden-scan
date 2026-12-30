@@ -38,7 +38,7 @@
  * that the value reaches state. This one says it is in git.
  */
 
-import { isStringLiteral, skipNonCode } from "#src/mcp/terraform/hcl";
+import { HEREDOC_DELIMITER, isStringLiteral, skipNonCode } from "#src/mcp/terraform/hcl";
 import { HARDCODED_SECRET_ARGUMENT, NATIVE_SOURCE } from "#src/mcp/terraform/nativeRules";
 import type { SourceFile } from "#src/mcp/terraform/tree";
 import { buildConcern, type Concern } from "#src/mcp/terraform/types";
@@ -174,7 +174,7 @@ export interface HardcodedSecret {
 const HEADER = /^(resource|data|provider|module|locals|variable|output|terraform)\b([^{]*)\{(.*)$/;
 /** `name = value`, the name bare or quoted (`"spring.datasource.password" = …`) */
 const ASSIGNMENT = /^\s*(?:"([^"\\]+)"|([A-Za-z_][\w-]*))\s*=(?!=)\s*(.*)$/;
-const HEREDOC = /<<-?([A-Za-z_]\w*)\s*$/;
+const HEREDOC = new RegExp(String.raw`<<-?(${HEREDOC_DELIMITER})\s*$`, "u");
 /** a `key = "string"` pair inside a one-line object */
 const INLINE_PAIR = /(?:"([^"\\]+)"|\b([A-Za-z_][\w-]*))\s*=(?!=)\s*("(?:[^"\\]|\\.)*")/g;
 

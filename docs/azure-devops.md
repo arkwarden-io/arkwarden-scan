@@ -118,6 +118,9 @@ the author of a pull request from a branch in the same repository can edit the f
 request: remove the scan, change its flags, or make the step exit 0. No scanner and no policy can
 tell that build apart from an honest one.
 
+The same holds for a pull request from a fork: its build runs the fork's copy of the pipeline file,
+with the Build Service token of this project. The reviewer policies below apply to forks too.
+
 What closes the gap is review, enforced by branch policy on `main`:
 
 - **Require a minimum number of reviewers**, with **Prohibit the most recent pusher from approving

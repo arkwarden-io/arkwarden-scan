@@ -59,6 +59,20 @@ describe("gateBaseRef", () => {
     });
   });
 
+  it.each(["issue_comment", "release", "some_later_event"])(
+    "trusts nothing from the tree on a %s run that names no base",
+    (name) => {
+      expect(gateBase({ GITHUB_EVENT_NAME: name })).toEqual({ kind: "none-trusted" });
+    },
+  );
+
+  it.each(["schedule", "workflow_dispatch", "repository_dispatch"])(
+    "reads the checkout on a %s run",
+    (name) => {
+      expect(gateBase({ GITHUB_EVENT_NAME: name })).toEqual({ kind: "not-a-pr" });
+    },
+  );
+
   it("is undefined on a push, which is the reviewed state itself", () => {
     expect(gateBaseRef({ GITHUB_EVENT_NAME: "push" })).toBeUndefined();
     expect(gateBase({ GITHUB_EVENT_NAME: "push" })).toEqual({ kind: "not-a-pr" });

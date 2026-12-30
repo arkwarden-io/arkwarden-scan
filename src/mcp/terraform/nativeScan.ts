@@ -16,12 +16,15 @@
  * touch this file.
  */
 
+import { join } from "node:path";
+import { hasUnterminatedSpan } from "#src/mcp/terraform/hcl";
 import type { IdentifierStyle } from "#src/mcp/terraform/identifierStyle";
 import type { NamingPolicy } from "#src/mcp/terraform/namingPolicy";
 import {
   NATIVE_RULE_SCANNERS,
   WORKSPACE_OVERSIZE_GAP,
   WORKSPACE_TRUNCATED_GAP,
+  WORKSPACE_UNTERMINATED_GAP,
 } from "#src/mcp/terraform/nativeRuleScanners";
 import { NATIVE_SOURCE } from "#src/mcp/terraform/nativeRules";
 import type { PlanFile } from "#src/mcp/terraform/plan";
@@ -37,8 +40,9 @@ import {
   readTofuTree,
   type SourceTree,
 } from "#src/mcp/terraform/tree";
+import { treeLayout } from "#src/mcp/terraform/treeLayout";
 import type { Concern, CoverageGap, ScannerOutcome } from "#src/mcp/terraform/types";
-import type { TreeSnapshot } from "#src/mcp/treeSnapshot";
+import { TreeSnapshot } from "#src/mcp/treeSnapshot";
 
 export interface NativeScanOptions {
   /** how many times a string must repeat in one directory before
@@ -85,16 +89,32 @@ export interface NativeScanOptions {
  * it finished.
  */
 export function scanNative(cwd: string, opts: NativeScanOptions = {}): ScannerOutcome {
-  const tree = opts.tree ?? readTfTree(cwd, undefined, opts.snap);
+  const snap = opts.snap ?? new TreeSnapshot();
+  const walked = opts.tree ?? readTfTree(cwd, undefined, snap);
+  // a called local module in a directory the walk skips is configuration Terraform loads
+  const called = treeLayout(cwd, [], snap).calledFiles;
+  const withCalled = (tree: SourceTree, suffix: string): SourceTree => ({
+    ...tree,
+    files: [
+      ...tree.files,
+      ...called
+        .filter((path) => path.endsWith(suffix) && !tree.files.some((f) => f.path === path))
+        .flatMap((path) => {
+          const hcl = snap.text(join(cwd, path));
+          return hcl === null ? [] : [{ path, hcl }];
+        }),
+    ],
+  });
+  const tree = withCalled(walked, ".tf");
   // Read lazily-ish: only the dialect scanner wants `.tofu`, but it is one
   // bounded walk over a suffix most repos do not use at all, and threading it
   // through the context keeps the scanners uniform. Likewise the var-files, only
   // for the hardcoded-secret rule: a value kept out of the `.tf` source is most
   // often committed there instead.
   const sideTrees = {
-    ".tofu": readTofuTree(cwd, undefined, opts.snap),
-    ".tfvars": readTfvarsTree(cwd, undefined, opts.snap),
-    ".tfvars.json": readTfvarsJsonTree(cwd, undefined, opts.snap),
+    ".tofu": withCalled(readTofuTree(cwd, undefined, snap), ".tofu"),
+    ".tfvars": readTfvarsTree(cwd, undefined, snap),
+    ".tfvars.json": readTfvarsJsonTree(cwd, undefined, snap),
   };
   const ctx: RuleContext = createRuleContext({
     cwd,
@@ -106,7 +126,7 @@ export function scanNative(cwd: string, opts: NativeScanOptions = {}): ScannerOu
     identifierStyle: opts.identifierStyle,
     naming: opts.naming,
     plan: opts.plan,
-    supplyChain: readSupplyChainInputs(cwd, opts.snap),
+    supplyChain: readSupplyChainInputs(cwd, snap),
   });
 
   const concerns: Concern[] = [];
@@ -140,6 +160,19 @@ export function scanNative(cwd: string, opts: NativeScanOptions = {}): ScannerOu
   const oversize = [...tree.oversize, ...Object.values(sideTrees).flatMap((t) => t.oversize)];
   if (oversize.length > 0) {
     gaps.push({ check: WORKSPACE_OVERSIZE_GAP, reason: describeOversize(oversize) });
+  }
+
+  // A file with a span that never closes is read only up to it.
+  const unread = [...tree.files, ...sideTrees[".tofu"].files]
+    .filter((f) => hasUnterminatedSpan(f.hcl))
+    .map((f) => f.path);
+  if (unread.length > 0) {
+    gaps.push({
+      check: WORKSPACE_UNTERMINATED_GAP,
+      reason:
+        `${unread.length} file(s) hold a string, comment, heredoc or block that never closes ` +
+        `(${unread.slice(0, 5).join(", ")}), so what follows it was not read`,
+    });
   }
 
   // Deduped by `check`: the two schema-backed rules go blind for the same single

@@ -30,7 +30,9 @@ export class BaseRefUnavailableError extends Error {
         "fall back to the pull request's own files. Check that the base branch exists on origin " +
         "and that the job's token can read it. In the GitHub Action that token is the `token` " +
         "input (the workflow's github.token unless set), which needs `contents: read`; checking " +
-        "out with `fetch-depth: 0` also brings the base.",
+        "out with `fetch-depth: 0` also brings the base. The git config's own SSH command and " +
+        "credential helpers are not used, so a checkout that relies on them (`actions/checkout` " +
+        "with `ssh-key`) needs `fetch-depth: 0`.",
     );
     this.name = "BaseRefUnavailableError";
   }
