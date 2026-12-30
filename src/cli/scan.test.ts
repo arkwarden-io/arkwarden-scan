@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Console } from "node:console";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -342,6 +342,16 @@ describe("output", () => {
       new: true,
       gating: true,
     });
+  });
+
+  it("does not write --sarif through a symlink the scanned tree holds", async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), "scan-cli-victim-"));
+    const victim = join(elsewhere, "victim");
+    writeFileSync(victim, "keep");
+    symlinkSync(victim, join(dir, "out.sarif"));
+    expect(await cli("--sarif", join(dir, "out.sarif"))).toBe(2);
+    expect(readFileSync(victim, "utf8")).toBe("keep");
+    rmSync(elsewhere, { recursive: true, force: true });
   });
 
   it("prints SARIF on --format sarif and writes it on --sarif", async () => {

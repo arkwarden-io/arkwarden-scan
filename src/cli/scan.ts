@@ -15,7 +15,7 @@
  * invocation would read as a clean tree.
  */
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { errorMessage } from "@arkwarden/core/errors";
 import arg from "arg";
@@ -51,6 +51,7 @@ import { resolveBaseCommitRef } from "#src/utils/config/baseRefRead";
 import { gateBaseRef, recordCheckedOutPrBase } from "#src/utils/config/gateBaseRef";
 import { setLogSink } from "#src/utils/log";
 import { liveEnv } from "#src/utils/processEnv";
+import { writeTreeFile } from "#src/utils/treeFile";
 
 export const EXIT = { OK: 0, GATE_FAILED: 1, NO_VERDICT: 2 } as const;
 
@@ -443,9 +444,10 @@ async function runScan(
   if (sarifPath !== undefined) {
     // a file even when nothing was scanned, so a step that uploads it finds one
     try {
-      writeFileSync(
+      writeTreeFile(
         resolve(process.cwd(), sarifPath),
         `${JSON.stringify(run.sarif ?? emptySarif(), null, 2)}\n`,
+        cwd,
       );
     } catch (error) {
       console.error(`${prog}: could not write the SARIF report: ${errorMessage(error)}`);

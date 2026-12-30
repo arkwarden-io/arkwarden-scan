@@ -23,7 +23,7 @@
  * which are the only file access; the gate evaluation is fully unit-testable.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASELINE_FILE } from "#src/brand";
 import { lineageResolver, occurrenceKeys, repoFileReader } from "#src/mcp/terraform/lineage";
@@ -31,6 +31,7 @@ import { type Concern, SEVERITY_RANK, type Severity } from "#src/mcp/terraform/t
 import { compareText } from "#src/utils/compareText";
 import { BaseRefUnavailableError, readFileAtBaseRef } from "#src/utils/config/baseRefRead";
 import { type GateBase, gateBase } from "#src/utils/config/gateBaseRef";
+import { writeTreeFile } from "#src/utils/treeFile";
 
 export const BASELINE_FILENAME = BASELINE_FILE;
 
@@ -196,7 +197,7 @@ export function writeBaseline(cwd: string, concerns: Concern[], created: string)
     created,
     lineageResolver(repoFileReader(cwd)),
   );
-  writeFileSync(join(cwd, BASELINE_FILENAME), `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  writeTreeFile(join(cwd, BASELINE_FILENAME), `${JSON.stringify(next, null, 2)}\n`, cwd);
   return next;
 }
 
