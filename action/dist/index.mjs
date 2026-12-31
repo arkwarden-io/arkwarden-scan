@@ -84381,10 +84381,11 @@ function scanVersionRequirements(files) {
 * installed provider genuinely declares the counterpart. No schema ⇒ no finding,
 * reported as a coverage gap rather than guessed at.
 *
-* That also makes the remediation transform trivially correct: rename the
-* argument to the counterpart the schema named, and add the `_wo_version` the
-* schema named. Both sides come from the same source of truth, so the ✗→✓ re-scan
-* clears the finding exactly when the edit is right.
+* The remediation takes its names from the same place: rename the argument to the
+* counterpart the schema named, and add the `_wo_version` the schema named. The
+* schema says nothing about what the provider DOES with the change, though: some
+* providers replace the resource when the version is first set. The arguments known
+* to do that are listed in `REPLACES_THE_RESOURCE` and get no rewrite.
 *
 * WHAT THIS RULE DELIBERATELY DOES NOT DO. The plan it came from paired it with a
 * suppressor for stale UPSTREAM findings — a resource that has already migrated to
@@ -84406,6 +84407,34 @@ function scanVersionRequirements(files) {
 function writeOnlyNameFor(argument) {
 	return `${argument}_wo`;
 }
+/**
+* `<resource type>.<argument>` where moving to the write-only form replaces the
+* resource: the provider forces replacement on the version argument, the persisted
+* one, or both. A certificate is issued again, a secret version is destroyed and
+* created, a VPN tunnel goes down.
+*
+* A table, unlike the rest of this rule, because `terraform providers schema -json`
+* does not say which arguments force replacement. Read from the providers' source
+* (aws, azurerm, google, tls and vault, December 2026). An argument that is missing here is not
+* known to update in place, which is why the hint asks for the plan to be read.
+*/
+const REPLACES_THE_RESOURCE = /* @__PURE__ */ new Set([
+	"aws_dx_macsec_key_association.cak",
+	"aws_dx_macsec_key_association.ckn",
+	"aws_kms_ciphertext.plaintext",
+	"google_compute_region_ssl_certificate.private_key",
+	"google_compute_ssl_certificate.private_key",
+	"google_compute_vpn_tunnel.shared_secret",
+	"google_oracle_database_autonomous_database_wallet.password",
+	"google_secret_manager_regional_secret_version.secret_data",
+	"google_secret_manager_secret_version.secret_data",
+	"tls_cert_request.private_key_pem",
+	"tls_locally_signed_cert.ca_private_key_pem",
+	"tls_self_signed_cert.private_key_pem",
+	"vault_consul_secret_backend.client_key"
+]);
+/** a managed resource that generates a secret and keeps it in state under its own address. */
+const GENERATED_IN_STATE = /(?<![\w.-])(?:random_(?:password|string|id|bytes)|tls_private_key)\.[A-Za-z_][\w-]*/;
 /** Terraform meta-arguments never carry a provider value, so a `_wo` collision on
 *  one could only be a coincidence of naming. Excluded so a future provider
 *  attribute named e.g. `count_wo` can't make us rewrite a meta-argument. */
@@ -84444,6 +84473,7 @@ function findPersistedSecrets(hcl, attributesFor) {
 			const value = stripTrailingComment(a.value);
 			const literal = isStringLiteral(a.value);
 			const multiline = value.startsWith("<<");
+			const replaces = REPLACES_THE_RESOURCE.has(`${resourceType}.${a.name}`);
 			out.push({
 				resourceType,
 				resourceName,
@@ -84453,19 +84483,27 @@ function findPersistedSecrets(hcl, attributesFor) {
 				line: block.bodyLine + a.bodyLine - 1,
 				literal,
 				multiline,
+				replaces,
+				keptBy: literal || multiline ? null : GENERATED_IN_STATE.exec(value)?.[0] ?? null,
 				before: `${a.name} = ${value}`,
-				after: literal || multiline ? "" : [`${wo} = ${value}`, ...versionArgument ? [`${versionArgument} = 1`] : []].join("\n")
+				after: literal || multiline || replaces ? "" : [`${wo} = ${value}`, ...versionArgument ? [`${versionArgument} = 1`] : []].join("\n")
 			});
 		}
 	}
 	return out;
 }
+/** What else is true of a value a resource generated: the rename does not take it out of state. */
+function keptInStateNote(site) {
+	if (site.keptBy === null) return "";
+	return ` The value also stays in state under \`${site.keptBy}\`, which generated it: to keep it out of state, take it from an ephemeral resource or a secret manager instead.`;
+}
 /** The remediation hint for one site — the exact edit, or the reason there isn't
 *  a mechanical one. */
 function writeOnlyHint(site) {
+	if (site.replaces) return `Moving \`${site.argument}\` to \`${site.writeOnlyArgument}\` makes the provider replace ${codeSpan(`${site.resourceType}.${site.resourceName}`)}: Terraform destroys it and creates it again, so no edit is offered. ` + (site.literal ? "The value is a literal, so it is in the repository as well as in state: rotate it and move it to a secret manager or an ephemeral input. " : "") + "Plan the change on its own and apply it when the replacement is acceptable." + keptInStateNote(site);
 	if (site.literal) return `\`${site.argument}\` holds a literal value, so it is in the repository as well as in state. Rotate it, move it to a secret manager or an ephemeral input, and only then switch to \`${site.writeOnlyArgument}\`` + (site.versionArgument ? ` + \`${site.versionArgument} = 1\`` : "") + " — renaming the argument alone would leave the secret committed.";
 	if (site.multiline) return `Rename \`${site.argument}\` to \`${site.writeOnlyArgument}\`, keeping the heredoc body exactly as it is` + (site.versionArgument ? `, and add \`${site.versionArgument} = 1\` after the closing delimiter` : "") + ". The value spans several lines, so no single-line rewrite is offered — the edit is the argument name, not the value.";
-	return `Replace \`${site.before}\` with \`${site.writeOnlyArgument} = <the same expression>\`` + (site.versionArgument ? ` and add \`${site.versionArgument} = 1\` (bump it whenever the value changes — that is how the provider is told to re-send it)` : "") + ". The provider receives the value and discards it instead of writing it to state.";
+	return `Replace ${codeSpan(site.before)} with \`${site.writeOnlyArgument} = <the same expression>\`` + (site.versionArgument ? ` and add \`${site.versionArgument} = 1\` (bump it whenever the value changes — that is how the provider is told to re-send it)` : "") + ". The provider receives the value and discards it instead of writing it to state. Read the plan before applying: the provider schema does not say whether the resource is updated in place." + keptInStateNote(site);
 }
 /**
 * Turn detected sites into native concerns.

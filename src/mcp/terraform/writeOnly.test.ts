@@ -8,6 +8,7 @@ import {
   type WriteOnlySite,
   writeOnlyHint,
 } from "#src/mcp/terraform/writeOnly";
+import { codeSpan } from "#src/mcp/untrustedContent";
 
 /** A stand-in provider schema. The real one comes from
  *  `terraform providers schema -json`; the rule's whole contract is that it
@@ -164,6 +165,81 @@ describe("findPersistedSecrets", () => {
     );
     expect(sites[0]?.versionArgument).toBeNull();
     expect(sites[0]?.after).toBe("password_wo = var.p");
+  });
+
+  const CERT = schema({
+    tls_self_signed_cert: ["private_key_pem", "private_key_pem_wo", "private_key_pem_wo_version"],
+    google_secret_manager_secret_version: [
+      "secret_data",
+      "secret_data_wo",
+      "secret_data_wo_version",
+    ],
+  });
+
+  it("offers no rewrite where the provider replaces the resource", () => {
+    const [site] = findPersistedSecrets(
+      `resource "tls_self_signed_cert" "ca" {\n  private_key_pem = tls_private_key.ca.private_key_pem\n}\n`,
+      CERT,
+    );
+    expect(site).toMatchObject({ replaces: true, after: "", keptBy: "tls_private_key.ca" });
+    const hint = writeOnlyHint(site as WriteOnlySite);
+    expect(hint).toContain("replace `tls_self_signed_cert.ca`");
+    expect(hint).toContain("stays in state under `tls_private_key.ca`");
+    expect(hint).not.toContain("private_key_pem_wo_version = 1");
+  });
+
+  it("keeps a name or a value from the scanned file inside its code span", () => {
+    const name = "x` @someone [link](https://example.com)";
+    const [replaced] = findPersistedSecrets(
+      [`resource "tls_self_signed_cert" "${name}" {`, "  private_key_pem = var.k", "}"].join("\n"),
+      CERT,
+    );
+    const replacedHint = writeOnlyHint(replaced as WriteOnlySite);
+    expect(replacedHint).toContain(codeSpan(`tls_self_signed_cert.${name}`));
+    expect(replacedHint).not.toContain(name);
+
+    const value = 'join("` @someone ", [var.a])';
+    const [renamed] = findPersistedSecrets(
+      ['resource "aws_db_instance" "main" {', `  password = ${value}`, "}"].join("\n"),
+      RDS,
+    );
+    const renamedHint = writeOnlyHint(renamed as WriteOnlySite);
+    expect(renamedHint).toContain(codeSpan(`password = ${value}`));
+    expect(renamedHint).not.toContain(value);
+  });
+
+  it("names the replacement for a secret version, literal or not", () => {
+    const hintFor = (value: string) =>
+      writeOnlyHint(
+        findPersistedSecrets(
+          `resource "google_secret_manager_secret_version" "v" {\n  secret_data = ${value}\n}\n`,
+          CERT,
+        )[0] as WriteOnlySite,
+      );
+    expect(hintFor("var.token")).toMatch(/destroys it and creates it again/);
+    expect(hintFor("var.token")).not.toMatch(/rotate/);
+    expect(hintFor('"hunter2"')).toMatch(/destroys it and creates it again.*rotate it/);
+  });
+
+  it("still offers the rename for a generated value, and says where it stays", () => {
+    const [site] = findPersistedSecrets(
+      `resource "aws_db_instance" "main" {\n  password = random_password.db.result\n}\n`,
+      RDS,
+    );
+    expect(site).toMatchObject({ replaces: false, keptBy: "random_password.db" });
+    expect(site?.after).toContain("password_wo = random_password.db.result");
+    expect(writeOnlyHint(site as WriteOnlySite)).toContain(
+      "stays in state under `random_password.db`",
+    );
+  });
+
+  it("does not call an ephemeral value one that stays in state", () => {
+    const [site] = findPersistedSecrets(
+      `resource "aws_db_instance" "main" {\n  password = ephemeral.random_password.db.result\n}\n`,
+      RDS,
+    );
+    expect(site?.keptBy).toBeNull();
+    expect(writeOnlyHint(site as WriteOnlySite)).not.toContain("stays in state");
   });
 });
 
