@@ -10936,7 +10936,7 @@ String.raw`(?:^|\n)\s*resource\s+(${BLOCK_LABEL})\s+(${BLOCK_LABEL})\s*\{`;
 const MODULE_HEADER = String.raw`(?:^|\n)[^\S\n]*module\s+(${BLOCK_LABEL})\s*\{`;
 function parseBlocksUncached(hcl, alternation) {
 	const out = [];
-	const re = new RegExp(`(?:^|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`, "g");
+	const re = new RegExp(`(?:^\\uFEFF?|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`, "g");
 	const labelRe = new RegExp(BLOCK_LABEL, "g");
 	const { lineAt } = lineMapFor(hcl);
 	const code = maskNonCode(hcl);
@@ -10947,7 +10947,7 @@ function parseBlocksUncached(hcl, alternation) {
 		const bodyStart = m.index + m[0].length - 1;
 		const body = matchBraceBody(hcl, bodyStart);
 		if (!body) break;
-		const start = m.index + (hcl[m.index] === "\n" ? 1 : 0);
+		const start = m.index + (/[\n\uFEFF]/.test(hcl[m.index] ?? "") ? 1 : 0);
 		out.push({
 			keyword,
 			labels,

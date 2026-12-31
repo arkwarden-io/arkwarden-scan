@@ -598,7 +598,8 @@ export const MODULE_HEADER = String.raw`(?:^|\n)[^\S\n]*module\s+(${BLOCK_LABEL}
 function parseBlocksUncached(hcl: string, alternation: string): HclBlock[] {
   const out: HclBlock[] = [];
   const re = new RegExp(
-    `(?:^|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`,
+    // Terraform skips a byte order mark at the start of a file, which some Windows editors write
+    `(?:^\\uFEFF?|\\n)[ \\t]*(${alternation})((?:[ \\t]+${BLOCK_LABEL})*)[ \\t]*\\{`,
     "g",
   );
   const labelRe = new RegExp(BLOCK_LABEL, "g");
@@ -619,7 +620,7 @@ function parseBlocksUncached(hcl: string, alternation: string): HclBlock[] {
     const bodyStart = m.index + m[0].length - 1; // the `{` the header ends on
     const body = matchBraceBody(hcl, bodyStart);
     if (!body) break;
-    const start = m.index + (hcl[m.index] === "\n" ? 1 : 0);
+    const start = m.index + (/[\n\uFEFF]/.test(hcl[m.index] ?? "") ? 1 : 0);
     out.push({
       keyword,
       labels,
