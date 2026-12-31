@@ -211,7 +211,7 @@ export function writeOnlyHint(site: WriteOnlySite): string {
   if (site.replaces) {
     return (
       `Moving \`${site.argument}\` to \`${site.writeOnlyArgument}\` makes the provider replace ` +
-      `\`${site.resourceType}.${site.resourceName}\`: Terraform destroys it and creates it again, so no ` +
+      `${codeSpan(`${site.resourceType}.${site.resourceName}`)}: Terraform destroys it and creates it again, so no ` +
       "edit is offered. " +
       (site.literal
         ? "The value is a literal, so it is in the repository as well as in state: rotate it and move it to a secret manager or an ephemeral input. "
@@ -241,7 +241,7 @@ export function writeOnlyHint(site: WriteOnlySite): string {
     );
   }
   return (
-    `Replace \`${site.before}\` with \`${site.writeOnlyArgument} = <the same expression>\`` +
+    `Replace ${codeSpan(site.before)} with \`${site.writeOnlyArgument} = <the same expression>\`` +
     (site.versionArgument
       ? ` and add \`${site.versionArgument} = 1\` (bump it whenever the value changes — that is how the provider is told to re-send it)`
       : "") +
