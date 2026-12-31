@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.15](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.14...v0.1.15) (2026-12-31)
+
+
+### Bug Fixes
+
+* **hcl:** read the first block of a file that starts with a byte order mark ([#82](https://github.com/arkwarden-io/arkwarden-scan/issues/82)) ([b7807b1](https://github.com/arkwarden-io/arkwarden-scan/commit/b7807b1e2ba7d57b6bc1b57f7d638e61ff3a1c60577e2b4eac1ea9119ccda0e0))
+* **rules:** report that a write-only argument can replace the resource ([#81](https://github.com/arkwarden-io/arkwarden-scan/issues/81)) ([2908f39](https://github.com/arkwarden-io/arkwarden-scan/commit/2908f3968e456ddab0f3892805343fab82713851cfeaf1c512050e8bb2f647c3))
+
 ## [0.1.14](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.13...v0.1.14) (2026-12-30)
 
 
