@@ -74,6 +74,18 @@ describe("parseBlocks", () => {
     expect(parseBlocks(hcl, ["resource"])).toEqual([]);
   });
 
+  it("finds the first block of a file that starts with a byte order mark", () => {
+    const hcl = `\uFEFFresource "a" "b" {\n  x = 1\n}\nresource "c" "d" {}\n`;
+    const [first, second] = parseBlocks(hcl, ["resource"]);
+    expect([first?.labels, second?.labels]).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+    expect([first?.line, first?.start, first?.body]).toEqual([1, 1, "\n  x = 1\n"]);
+    // anywhere else Terraform rejects the character
+    expect(parseBlocks(`\n\uFEFFresource "a" "b" {}\n`, ["resource"])).toEqual([]);
+  });
+
   it("handles a block with no labels and one with three", () => {
     expect(parseBlocks(`lifecycle {\n  x = 1\n}\n`, ["lifecycle"])[0]?.labels).toEqual([]);
     expect(parseBlocks(`list "a" "b" "c" {\n}\n`, ["list"])[0]?.labels).toEqual(["a", "b", "c"]);
