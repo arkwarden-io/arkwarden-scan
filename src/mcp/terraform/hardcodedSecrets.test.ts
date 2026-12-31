@@ -66,6 +66,11 @@ describe("isSecretName", () => {
 });
 
 describe("findHardcodedSecrets", () => {
+  it("reads the first block of a file that starts with a byte order mark", () => {
+    const hcl = `\uFEFFresource "aws_db_instance" "d" {\n  password = "Sup3rSecretPassw0rd"\n}\n`;
+    expect(at(hcl)).toEqual(["password:2"]);
+  });
+
   it("finds a literal in a Lambda environment variable map", () => {
     // sandbox #199: no scanner caught this, the gate passed
     const hcl = `resource "aws_lambda_function" "charge" {

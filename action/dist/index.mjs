@@ -80206,8 +80206,9 @@ function isSsmParameterPath(inner) {
 function isKeyFilePath(name, inner) {
 	return /^credentials?$/.test(words(name).at(-1) ?? "") && /^[^\s{}]+\.json$/i.test(inner);
 }
-/** a top-level block header, `resource "aws_db_instance" "db" {`, and whatever follows its `{` */
-const HEADER = /^(resource|data|provider|module|locals|variable|output|terraform)\b([^{]*)\{(.*)$/;
+/** a top-level block header, `resource "aws_db_instance" "db" {`, and whatever follows its `{`; a
+*  byte order mark can stand before the first one, and Terraform skips it */
+const HEADER = /^\uFEFF?(resource|data|provider|module|locals|variable|output|terraform)\b([^{]*)\{(.*)$/;
 /** `name = value`, the name bare or quoted (`"spring.datasource.password" = …`) */
 const ASSIGNMENT = /^\s*(?:"([^"\\]+)"|([A-Za-z_][\w-]*))\s*=(?!=)\s*(.*)$/;
 const HEREDOC = new RegExp(String.raw`<<-?(${HEREDOC_DELIMITER})\s*$`, "u");
