@@ -49,8 +49,7 @@ So the rule reads `terraform providers schema -json` (loaded and cached by `prov
 fires **only** when the installed provider genuinely declares the counterpart. No schema ⇒ no
 finding, reported as a coverage gap instead of guessed at.
 
-That also makes the remediation transform correct by construction — both sides come from the same
-source of truth:
+The names in the proposed edit come from the same source:
 
 ```hcl
 # before
@@ -67,11 +66,39 @@ resource "aws_db_instance" "main" {
 
 `password_wo_version` is only proposed when the schema declares it.
 
+### Where the change replaces the resource
+
+The schema does not say what the provider does when the write-only form is first set, and it is not
+always an update in place. For these arguments the provider replaces the resource, so the finding
+proposes no edit and says that the resource is destroyed and created again:
+
+| Resource type | Argument |
+| --- | --- |
+| `tls_cert_request`, `tls_self_signed_cert` | `private_key_pem` |
+| `tls_locally_signed_cert` | `ca_private_key_pem` |
+| `google_compute_ssl_certificate`, `google_compute_region_ssl_certificate` | `private_key` |
+| `google_compute_vpn_tunnel` | `shared_secret` |
+| `google_secret_manager_secret_version`, `google_secret_manager_regional_secret_version` | `secret_data` |
+| `google_oracle_database_autonomous_database_wallet` | `password` |
+| `aws_dx_macsec_key_association` | `cak`, `ckn` |
+| `aws_kms_ciphertext` | `plaintext` |
+| `vault_consul_secret_backend` | `client_key` |
+
+The list was read from the source of the AWS, Azure, Google, TLS and Vault providers in December 2026
+(no Azure argument does this).
+For every other argument the hint asks the reader to check the plan before applying.
+
+### Values generated in the configuration
+
+A value taken from `random_password`, `random_string`, `random_id`, `random_bytes` or
+`tls_private_key` is in state under that resource as well. The write-only argument removes one copy
+of it, not both, and the hint says so. An ephemeral resource or a secret manager removes both.
+
 ### Severity split
 
 | Case | Severity | Why |
 | --- | --- | --- |
-| Value is a reference (`var.x`, a data source, …) | `medium` | Mechanical fix, provably cleared by the ✗→✓ re-scan. `medium` keeps it auto-remediable — `classifyAutonomy` routes high-severity security findings to a human. |
+| Value is a reference (`var.x`, a data source, …) | `medium` | A rename, cleared by the ✗→✓ re-scan. `medium` keeps it auto-remediable — `classifyAutonomy` routes high-severity security findings to a human. |
 | Value is a hardcoded string literal | `high` | The secret is in the repository as well as in state. It must be rotated and moved to a secret manager first; renaming the argument alone would leave it committed. No mechanical rewrite is offered. |
 
 ### Already-migrated resources, and where this rule stops

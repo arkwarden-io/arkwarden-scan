@@ -22,10 +22,11 @@
  * installed provider genuinely declares the counterpart. No schema ⇒ no finding,
  * reported as a coverage gap rather than guessed at.
  *
- * That also makes the remediation transform trivially correct: rename the
- * argument to the counterpart the schema named, and add the `_wo_version` the
- * schema named. Both sides come from the same source of truth, so the ✗→✓ re-scan
- * clears the finding exactly when the edit is right.
+ * The remediation takes its names from the same place: rename the argument to the
+ * counterpart the schema named, and add the `_wo_version` the schema named. The
+ * schema says nothing about what the provider DOES with the change, though: some
+ * providers replace the resource when the version is first set. The arguments known
+ * to do that are listed in `REPLACES_THE_RESOURCE` and get no rewrite.
  *
  * WHAT THIS RULE DELIBERATELY DOES NOT DO. The plan it came from paired it with a
  * suppressor for stale UPSTREAM findings — a resource that has already migrated to
@@ -85,11 +86,48 @@ export interface WriteOnlySite {
   multiline: boolean;
   /** the assignment as written. */
   before: string;
-  /** the behaviour-equivalent write-only form. Empty for a `literal` or
-   *  `multiline` value: there is no correct one-line rewrite for either, and
-   *  offering one would imply the transform had solved a problem it hasn't. */
+  /** true when the provider replaces the resource as soon as the write-only form is
+   *  set (see `REPLACES_THE_RESOURCE`), so the change is not a rename. */
+  replaces: boolean;
+  /** the resource that generated the value and holds it in state itself, e.g.
+   *  `random_password.db`; null when the value does not come from one. */
+  keptBy: string | null;
+  /** the write-only form. Empty for a `literal` or `multiline` value and when the
+   *  change `replaces` the resource: there is no correct one-line rewrite for any of
+   *  them, and offering one would imply the transform had solved a problem it hasn't. */
   after: string;
 }
+
+/**
+ * `<resource type>.<argument>` where moving to the write-only form replaces the
+ * resource: the provider forces replacement on the version argument, the persisted
+ * one, or both. A certificate is issued again, a secret version is destroyed and
+ * created, a VPN tunnel goes down.
+ *
+ * A table, unlike the rest of this rule, because `terraform providers schema -json`
+ * does not say which arguments force replacement. Read from the providers' source
+ * (aws, azurerm, google, tls and vault, December 2026). An argument that is missing here is not
+ * known to update in place, which is why the hint asks for the plan to be read.
+ */
+const REPLACES_THE_RESOURCE: ReadonlySet<string> = new Set([
+  "aws_dx_macsec_key_association.cak",
+  "aws_dx_macsec_key_association.ckn",
+  "aws_kms_ciphertext.plaintext",
+  "google_compute_region_ssl_certificate.private_key",
+  "google_compute_ssl_certificate.private_key",
+  "google_compute_vpn_tunnel.shared_secret",
+  "google_oracle_database_autonomous_database_wallet.password",
+  "google_secret_manager_regional_secret_version.secret_data",
+  "google_secret_manager_secret_version.secret_data",
+  "tls_cert_request.private_key_pem",
+  "tls_locally_signed_cert.ca_private_key_pem",
+  "tls_self_signed_cert.private_key_pem",
+  "vault_consul_secret_backend.client_key",
+]);
+
+/** a managed resource that generates a secret and keeps it in state under its own address. */
+const GENERATED_IN_STATE =
+  /(?<![\w.-])(?:random_(?:password|string|id|bytes)|tls_private_key)\.[A-Za-z_][\w-]*/;
 
 /** Terraform meta-arguments never carry a provider value, so a `_wo` collision on
  *  one could only be a coincidence of naming. Excluded so a future provider
@@ -133,6 +171,7 @@ export function findPersistedSecrets(
       const value = stripTrailingComment(a.value);
       const literal = isStringLiteral(a.value);
       const multiline = value.startsWith("<<");
+      const replaces = REPLACES_THE_RESOURCE.has(`${resourceType}.${a.name}`);
       out.push({
         resourceType,
         resourceName,
@@ -142,9 +181,11 @@ export function findPersistedSecrets(
         line: block.bodyLine + a.bodyLine - 1,
         literal,
         multiline,
+        replaces,
+        keptBy: literal || multiline ? null : (GENERATED_IN_STATE.exec(value)?.[0] ?? null),
         before: `${a.name} = ${value}`,
         after:
-          literal || multiline
+          literal || multiline || replaces
             ? ""
             : [`${wo} = ${value}`, ...(versionArgument ? [`${versionArgument} = 1`] : [])].join(
                 "\n",
@@ -155,9 +196,30 @@ export function findPersistedSecrets(
   return out;
 }
 
+/** What else is true of a value a resource generated: the rename does not take it out of state. */
+function keptInStateNote(site: WriteOnlySite): string {
+  if (site.keptBy === null) return "";
+  return (
+    ` The value also stays in state under \`${site.keptBy}\`, which generated it: to keep it out of ` +
+    "state, take it from an ephemeral resource or a secret manager instead."
+  );
+}
+
 /** The remediation hint for one site — the exact edit, or the reason there isn't
  *  a mechanical one. */
 export function writeOnlyHint(site: WriteOnlySite): string {
+  if (site.replaces) {
+    return (
+      `Moving \`${site.argument}\` to \`${site.writeOnlyArgument}\` makes the provider replace ` +
+      `\`${site.resourceType}.${site.resourceName}\`: Terraform destroys it and creates it again, so no ` +
+      "edit is offered. " +
+      (site.literal
+        ? "The value is a literal, so it is in the repository as well as in state: rotate it and move it to a secret manager or an ephemeral input. "
+        : "") +
+      "Plan the change on its own and apply it when the replacement is acceptable." +
+      keptInStateNote(site)
+    );
+  }
   if (site.literal) {
     return (
       `\`${site.argument}\` holds a literal value, so it is in the repository as well as in state. ` +
@@ -183,7 +245,9 @@ export function writeOnlyHint(site: WriteOnlySite): string {
     (site.versionArgument
       ? ` and add \`${site.versionArgument} = 1\` (bump it whenever the value changes — that is how the provider is told to re-send it)`
       : "") +
-    ". The provider receives the value and discards it instead of writing it to state."
+    ". The provider receives the value and discards it instead of writing it to state. " +
+    "Read the plan before applying: the provider schema does not say whether the resource is updated in place." +
+    keptInStateNote(site)
   );
 }
 
