@@ -18,7 +18,7 @@
  * `var_files` names its root explicitly.
  */
 import { readdirSync, realpathSync } from "node:fs";
-import { join, posix, resolve } from "node:path";
+import { join, posix, relative, resolve } from "node:path";
 import { classifyModuleSource, parseModuleBlocks } from "#src/mcp/modules";
 import { jsonObjects, skipNonCode } from "#src/mcp/terraform/hcl";
 import { resolveRoots } from "#src/mcp/terraform/paths";
@@ -51,6 +51,8 @@ export interface RootLayout {
   varFiles: string[];
   /** the root's configuration and its modules', for finding files it reads by name */
   source: string;
+  /** the files that symlinks in its closure stand for, by their path from the scan directory */
+  linkTargets: string[];
 }
 
 export interface TreeLayout {
@@ -295,6 +297,32 @@ function linkedFiles(dir: string): string[] {
   }
 }
 
+/**
+ * The files that the configuration and variable-file symlinks directly in `dir` lead to, as
+ * paths from `cwd`. Names only, to match against changed files: nothing is read through a link.
+ */
+function linkTargets(cwd: string, dir: string): string[] {
+  try {
+    const base = realpathSync(cwd);
+    return readdirSync(join(cwd, dir), { withFileTypes: true })
+      .filter(
+        (e) =>
+          e.isSymbolicLink() &&
+          [...CONFIG_SUFFIXES, ".tfvars", ".tfvars.json"].some((s) => e.name.endsWith(s)),
+      )
+      .flatMap((e) => {
+        try {
+          const target = realpathSync(join(cwd, dir, e.name));
+          return [relative(base, target).replace(/\\/g, "/")];
+        } catch {
+          return []; // dangling: the base side's layout still has it
+        }
+      });
+  } catch {
+    return [];
+  }
+}
+
 /** The tree's root modules, what each reaches, and the variable files each loads. */
 export function treeLayout(
   cwd: string,
@@ -438,6 +466,7 @@ export function treeLayout(
         .flatMap((d) => filesOf(d))
         .map((f) => read(snap, cwd, f))
         .join("\n"),
+      linkTargets: closure.flatMap((d) => linkTargets(cwd, d)),
     };
   });
   return {
@@ -517,6 +546,10 @@ export function scopeFor(
         if (hit) {
           for (const d of root.closure) keep.add(d);
           reached = true;
+        } else if (root.linkTargets.includes(file)) {
+          // not `reached`: the file's own directory is still scanned, as the scanners
+          // do not follow the link
+          for (const d of root.closure) keep.add(d);
         }
       }
     }

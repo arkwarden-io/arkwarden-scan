@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -276,5 +276,37 @@ describe("skipDirsFor", () => {
         ["envs/dev/inner", "modules/sg"],
       ),
     ).toEqual(["envs/prod"]);
+  });
+});
+
+describe("scopeFor: files a root reads through a symlink", () => {
+  const linked = () => {
+    const d = tree({
+      "envs/dev/main.tf": ROOT([]),
+      "envs/prod/main.tf": ROOT([]),
+      "shared/shared.tf": "locals {}\n",
+      "shared/common.tfvars": "size = 1\n",
+    });
+    symlinkSync("../../shared/shared.tf", join(d, "envs/prod/shared.tf"));
+    symlinkSync("../../shared/common.tfvars", join(d, "envs/prod/terraform.tfvars"));
+    return d;
+  };
+
+  it("reaches the root when only the shared file changed, and still scans the file itself", () => {
+    const layout = treeLayout(linked());
+    expect(scopeFor([layout], ["shared/shared.tf"])).toEqual(["envs/prod", "shared"]);
+    expect(scopeFor([layout], ["shared/common.tfvars"])).toEqual(["envs/prod"]);
+  });
+
+  it("does so when the link leads out of the scan directory", () => {
+    const layout = treeLayout(join(linked(), "envs"));
+    expect(scopeFor([layout], ["../shared/shared.tf"])).toEqual(["prod"]);
+  });
+
+  it("does not read through a link that leaves the tree", () => {
+    const away = tree({ "secret.tf": 'variable "leaked" {}\n' });
+    const d = tree({ "app/main.tf": ROOT([]) });
+    symlinkSync(join(away, "secret.tf"), join(d, "app/secret.tf"));
+    expect(treeLayout(d).roots[0]?.source).not.toContain("leaked");
   });
 });
