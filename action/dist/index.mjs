@@ -40719,6 +40719,29 @@ function linkedFiles(dir) {
 		return [];
 	}
 }
+/**
+* The files that the configuration and variable-file symlinks directly in `dir` lead to, as
+* paths from `cwd`. Names only, to match against changed files: nothing is read through a link.
+*/
+function linkTargets(cwd, dir) {
+	try {
+		const base = realpathSync(cwd);
+		return readdirSync(join(cwd, dir), { withFileTypes: true }).filter((e) => e.isSymbolicLink() && [
+			...CONFIG_SUFFIXES$1,
+			".tfvars",
+			".tfvars.json"
+		].some((s) => e.name.endsWith(s))).flatMap((e) => {
+			try {
+				const target = realpathSync(join(cwd, dir, e.name));
+				return [relative(base, target).replace(/\\/g, "/")];
+			} catch {
+				return [];
+			}
+		});
+	} catch {
+		return [];
+	}
+}
 /** The tree's root modules, what each reaches, and the variable files each loads. */
 function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
 	const filesByDir = /* @__PURE__ */ new Map();
@@ -40829,7 +40852,8 @@ function treeLayout(cwd, explicit = [], snap = new TreeSnapshot()) {
 				closure,
 				autoVarFiles: autoOrder(auto.get(dir) ?? []),
 				varFiles: passed.get(dir) ?? [],
-				source: closure.flatMap((d) => filesOf(d)).map((f) => read(snap, cwd, f)).join("\n")
+				source: closure.flatMap((d) => filesOf(d)).map((f) => read(snap, cwd, f)).join("\n"),
+				linkTargets: closure.flatMap((d) => linkTargets(cwd, d))
 			};
 		}),
 		tfDirs: [...tfDirs, ...skipped].sort(),
@@ -40893,7 +40917,7 @@ function scopeFor(layouts, changed) {
 		for (const layout of layouts) for (const root of layout.roots) if (root.closure.includes(dir) || root.autoVarFiles.includes(file) || root.varFiles.includes(file) || !isConfig && root.source.includes(name)) {
 			for (const d of root.closure) keep.add(d);
 			reached = true;
-		}
+		} else if (root.linkTargets.includes(file)) for (const d of root.closure) keep.add(d);
 		if (reached) continue;
 		if (isConfig && tfDirs.has(dir)) keep.add(dir);
 		else if (!isOutsideScanDir(file) && SCANNER_SETTINGS.test(name)) return null;
