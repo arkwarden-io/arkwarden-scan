@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.17](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.16...v0.1.17) (2027-01-02)
+
+
+### Bug Fixes
+
+* **rules:** report a root without a lock file when terraform init has run ([#88](https://github.com/arkwarden-io/arkwarden-scan/issues/88)) ([0e3064e](https://github.com/arkwarden-io/arkwarden-scan/commit/0e3064ece97e413aa5024310e839d4eeb0985e0a6baf28b046dd4d2a108d7412))
+
 ## [0.1.16](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.15...v0.1.16) (2027-01-02)
 
 
