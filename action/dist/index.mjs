@@ -82854,6 +82854,14 @@ function coverageGaps(outcomes, initFailures = [], { countsOnly = false } = {}) 
 function ranSet(outcomes) {
 	return outcomes.filter((o) => o.ran).map((o) => o.source).sort().join(",");
 }
+/** Each scanner that ran on only one of a review's two scans: the side it is missing from, and why. */
+function ranOnOneSide(base, head) {
+	const missingFrom = (side, those, others) => others.filter((o) => o.ran && !those.some((t) => t.source === o.source && t.ran)).map(({ source }) => {
+		const reason = those.find((t) => t.source === source)?.skipped_reason;
+		return `${source} did not run on the ${side}${reason ? `: ${reason}` : ""}`;
+	});
+	return [...missingFrom("base", base, head), ...missingFrom("head", head, base)];
+}
 /**
 * The scanners whose findings a report does not carry in full, for the Cloud report's
 * `run.incomplete_sources`: a finding of theirs that is absent has not been fixed. Those are a
@@ -89243,7 +89251,7 @@ async function reviewScans(ctx, pr, scanners) {
 		}
 		if (existsSync(base.cwd) && ranSet(headOutcomes) !== ranSet(baseOutcomes)) {
 			log.warning(`» scan delta: the same scanners did not run on the base and the head (base: [${ranSet(baseOutcomes)}], head: [${ranSet(headOutcomes)}]) — no delta, every finding is judged on the head`);
-			gap("the base and head scans ran different scanners, so no delta was computed");
+			gap(`the base and head scans ran different scanners, so no delta was computed (${ranOnOneSide(baseOutcomes, headOutcomes).join("; ")})`);
 			return {
 				head: head.value,
 				gaps,

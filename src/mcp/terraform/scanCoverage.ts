@@ -79,6 +79,21 @@ export function ranSet(outcomes: readonly ScannerOutcome[]): string {
     .join(",");
 }
 
+/** Each scanner that ran on only one of a review's two scans: the side it is missing from, and why. */
+export function ranOnOneSide(
+  base: readonly ScannerOutcome[],
+  head: readonly ScannerOutcome[],
+): string[] {
+  const missingFrom = (side: string, those: typeof base, others: typeof base): string[] =>
+    others
+      .filter((o) => o.ran && !those.some((t) => t.source === o.source && t.ran))
+      .map(({ source }) => {
+        const reason = those.find((t) => t.source === source)?.skipped_reason;
+        return `${source} did not run on the ${side}${reason ? `: ${reason}` : ""}`;
+      });
+  return [...missingFrom("base", base, head), ...missingFrom("head", head, base)];
+}
+
 /**
  * Sources a re-scan could not vouch for, with why: a scanner that did not run,
  * or `terraform-validate` when a root could not be validated or its init failed.
