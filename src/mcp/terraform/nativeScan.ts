@@ -30,7 +30,10 @@ import { NATIVE_SOURCE } from "#src/mcp/terraform/nativeRules";
 import type { PlanFile } from "#src/mcp/terraform/plan";
 import { DEFAULT_REPEAT_THRESHOLD } from "#src/mcp/terraform/repeatedLiteral";
 import { createRuleContext, type RuleContext } from "#src/mcp/terraform/ruleContext";
-import { readSupplyChainInputs } from "#src/mcp/terraform/supplyChainInputs";
+import {
+  readSupplyChainInputs,
+  type SupplyChainInputs,
+} from "#src/mcp/terraform/supplyChainInputs";
 import {
   describeOversize,
   describeTruncation,
@@ -76,6 +79,10 @@ export interface NativeScanOptions {
   /** the scan's snapshot of the checkout, so the tree is read once per scan
    *  rather than once by every reader. Omit it and the files are read here. */
   snap?: TreeSnapshot | undefined;
+  /** the lock files and CI configuration, read before anything ran `terraform init`: init writes
+   *  a lock file into the tree, which the lock-file rules would take for a committed one. Omit it
+   *  and they are read here. */
+  supplyChain?: SupplyChainInputs | undefined;
 }
 
 /**
@@ -126,7 +133,7 @@ export function scanNative(cwd: string, opts: NativeScanOptions = {}): ScannerOu
     identifierStyle: opts.identifierStyle,
     naming: opts.naming,
     plan: opts.plan,
-    supplyChain: readSupplyChainInputs(cwd, snap),
+    supplyChain: opts.supplyChain ?? readSupplyChainInputs(cwd, snap),
   });
 
   const concerns: Concern[] = [];

@@ -84985,7 +84985,7 @@ function scanNative(cwd, opts = {}) {
 		identifierStyle: opts.identifierStyle,
 		naming: opts.naming,
 		plan: opts.plan,
-		supplyChain: readSupplyChainInputs(cwd, snap)
+		supplyChain: opts.supplyChain ?? readSupplyChainInputs(cwd, snap)
 	});
 	const concerns = [];
 	const gaps = [];
@@ -86934,6 +86934,7 @@ async function runScanners(cwd, opts = {}, snap = new TreeSnapshot()) {
 	const validateToolId = scannerToolId("terraform-validate");
 	const validateOn = !selection || !validateToolId || selection.enabled(validateToolId);
 	const roots = validateOn ? resolveRoots(cwd, snap).filter((r) => !scope || scope.includes(r.relDir)) : [];
+	const supplyChain = readSupplyChainInputs(cwd, snap);
 	if (validateOn) await primeTerraformInit(roots, terraformEnv, snap, opts.upgradeInit === true);
 	const parallel = [
 		gate("terraform-fmt", () => scanFmt(cwd)),
@@ -86966,7 +86967,8 @@ async function runScanners(cwd, opts = {}, snap = new TreeSnapshot()) {
 		identifierStyle: opts.identifierStyle,
 		naming: opts.naming,
 		plan: opts.plan,
-		snap
+		snap,
+		supplyChain
 	})], scope);
 }
 /**
