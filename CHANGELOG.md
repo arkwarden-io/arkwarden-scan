@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.16](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.15...v0.1.16) (2027-01-02)
+
+
+### Bug Fixes
+
+* name the scanner missing from one side of a pull request comparison ([#86](https://github.com/arkwarden-io/arkwarden-scan/issues/86)) ([007d5cc](https://github.com/arkwarden-io/arkwarden-scan/commit/007d5ccb06aa8efced29be8de1655630ec32cb89f46f78bb7c70dd18a7cb2426))
+* scan a root when a file it reads through a symlink changes ([#84](https://github.com/arkwarden-io/arkwarden-scan/issues/84)) ([3d345c4](https://github.com/arkwarden-io/arkwarden-scan/commit/3d345c4daadb6e88229ab4d78251cfe20f834869bd839d3a0bc524d3e6f0f517))
+* stop counting existing findings as new when Checkov's output is read late ([#87](https://github.com/arkwarden-io/arkwarden-scan/issues/87)) ([d25bbd1](https://github.com/arkwarden-io/arkwarden-scan/commit/d25bbd1fb8a390650b0ca79ae265fac727f8fad10fc06b80e835fb9e1a69cb26))
+
 ## [0.1.15](https://github.com/arkwarden-io/arkwarden-scan/compare/v0.1.14...v0.1.15) (2026-12-31)
 
 
