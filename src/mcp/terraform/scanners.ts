@@ -71,6 +71,7 @@ import {
   runTfAsync,
   SUBPROCESS_TIMEOUT_MS,
 } from "#src/mcp/terraform/subprocess";
+import { readSupplyChainInputs } from "#src/mcp/terraform/supplyChainInputs";
 import { terraformRoute } from "#src/mcp/terraform/tfSandbox";
 import { assertToolchainIntegrity } from "#src/mcp/terraform/toolchainIntegrity";
 import {
@@ -2375,6 +2376,9 @@ export async function runScanners(
   const roots = validateOn
     ? resolveRoots(cwd, snap).filter((r) => !scope || scope.includes(r.relDir))
     : [];
+  // The lock files as the repository has them: init writes one into a root that has none and adds
+  // hashes to one it finds, and the native rules judge what is committed.
+  const supplyChain = readSupplyChainInputs(cwd, snap);
   if (validateOn) await primeTerraformInit(roots, terraformEnv, snap, opts.upgradeInit === true);
 
   // PHASE 2 — read-only scanners, concurrently. This is the win: the wall clock
@@ -2424,6 +2428,7 @@ export async function runScanners(
       naming: opts.naming,
       plan: opts.plan,
       snap,
+      supplyChain,
     }),
   ];
   return keepInScope(outcomes, scope);
