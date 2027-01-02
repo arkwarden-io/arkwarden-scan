@@ -10,7 +10,12 @@ import { lineageResolver, repoFileReader } from "#src/mcp/terraform/lineage";
 import type { PlanFile } from "#src/mcp/terraform/plan";
 import { annotateConcerns, inChangedFiles } from "#src/mcp/terraform/reportedConcerns";
 import type { ScanContext, ScanPayload } from "#src/mcp/terraform/scanContext";
-import { coverageGaps, incompleteSources, ranSet } from "#src/mcp/terraform/scanCoverage";
+import {
+  coverageGaps,
+  incompleteSources,
+  ranOnOneSide,
+  ranSet,
+} from "#src/mcp/terraform/scanCoverage";
 import {
   computeScanDelta,
   declaredAddresses,
@@ -574,7 +579,8 @@ async function reviewScans(
         "» scan delta: the same scanners did not run on the base and the head " +
           `(base: [${ranSet(baseOutcomes)}], head: [${ranSet(headOutcomes)}]) — no delta, every finding is judged on the head`,
       );
-      gap("the base and head scans ran different scanners, so no delta was computed");
+      const missing = ranOnOneSide(baseOutcomes, headOutcomes).join("; ");
+      gap(`the base and head scans ran different scanners, so no delta was computed (${missing})`);
       return { head: head.value, gaps, counted };
     }
     const delta = deltaOf(cwd, base, head.value, baseScan.value);
