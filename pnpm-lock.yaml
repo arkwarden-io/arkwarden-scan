@@ -50,8 +50,8 @@ importers:
         specifier: ^0.3.7
         version: 0.3.7
       '@arkwarden/sandbox':
-        specifier: ^0.3.9
-        version: 0.3.9
+        specifier: ^0.3.10
+        version: 0.3.10
       '@biomejs/biome':
         specifier: 2.6.11
         version: 2.6.11
@@ -122,8 +122,8 @@ packages:
     resolution: {integrity: sha512-jVl6se5SeSgmI1GiLXgksB/t8SxyK+UFUH40zZtqxSmpo2V/95W3XSItwaggNMPQBuF+Z6Qp3RSywP68gVosnw==}
     engines: {node: '>=24'}
 
-  '@arkwarden/sandbox@0.3.9':
-    resolution: {integrity: sha512-QZlP9UgNBlVkQneVB7hybsxijo0KILEfj2D/ZXLqtwLj97cULuhkcm5UB+cLwn+PdZgIyhtwbzRLC76+XmoBrQ==}
+  '@arkwarden/sandbox@0.3.10':
+    resolution: {integrity: sha512-xB3i+mdvRaA1SnDLrl+j7alxFEnJfbjxdjJbkDC1pQivz35SC8lyglQI1/11UrVL5xY7xwzZuf3A5nQtZdth2A==}
     engines: {node: '>=24'}
 
   '@babel/code-frame@8.1.5':
@@ -2064,7 +2064,7 @@ snapshots:
 
   '@arkwarden/report-contract@0.2.7': {}
 
-  '@arkwarden/sandbox@0.3.9':
+  '@arkwarden/sandbox@0.3.10':
     dependencies:
       '@arkwarden/core': 0.3.7
 

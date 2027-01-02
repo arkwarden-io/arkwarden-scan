@@ -2473,7 +2473,7 @@ For more information on this, and how to apply and follow the GNU AGPL, see
 <http://www.gnu.org/licenses/>.
 
 ------------------------------------------------------------------------------
-@arkwarden/sandbox@0.3.9 (AGPL-3.0-only)
+@arkwarden/sandbox@0.3.10 (AGPL-3.0-only)
 ------------------------------------------------------------------------------
 
 GNU AFFERO GENERAL PUBLIC LICENSE
