@@ -182,7 +182,7 @@ function flavorToolSelection(flavor, options) {
 	if (extra) tokens.push(extra);
 	return tokens.length > 0 ? tokens.join(",") : void 0;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/allowList.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/allowList.js
 /**
 * The syntax of a network allow-list: what an entry may be, how a written list is read, and the
 * policy a sandboxed command's network follows. Pure, with no imports, so a host's
@@ -284,7 +284,7 @@ function isShellNetworkHost(entry) {
 function assertShellNetworkHosts(hosts) {
 	for (const entry of hosts) if (typeof entry !== "string" || !isShellNetworkHost(entry)) throw new Error(`the shell network allow-list entry ${JSON.stringify(entry)} is not valid (a lower-case host name, or "*." and one; never a bare "*", an IP address or a wildcard over a public suffix such as "*.co.uk"); refusing to start with it`);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/egressProxy.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/egressProxy.js
 /**
 * The one way out of a sandboxed shell's network namespace.
 *
@@ -639,7 +639,7 @@ function defaultOpen(address, family) {
 		family
 	});
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/host.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/host.js
 let installed$1;
 /** The installed host's `credentialEnv`, as it was when the host was set. */
 let installedCredentials;
@@ -765,7 +765,7 @@ const log$1 = {
 	success: (...args) => current.success(...defused(args)),
 	debug: (...args) => current.debug(...defused(args))
 };
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/network.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/network.js
 /**
 * The network of a sandboxed shell.
 *
@@ -1360,7 +1360,7 @@ function readInputs(env) {
 		apiToken: input(env, "api-token")
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/trustedBinary.js
 /** The directories the sandbox's launcher programs are looked up in, in order. */
 const TRUSTED_DIRS = [
 	"/usr/sbin",
@@ -1482,7 +1482,7 @@ function findBinaryOutsideRoots(name, pathValue, roots, probe) {
 		} catch {}
 	}
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/seal.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/seal.js
 /** wrap `s` as a single-quoted shell token (`'` → `'\''`). */
 function shSingleQuote(s) {
 	return `'${s.replace(/'/g, "'\\''")}'`;
@@ -10421,7 +10421,7 @@ function ruleDocUrl(concern) {
 	if (trivyMatch) return `https://avd.aquasec.com/misconfig/${canonicalTrivyRule(trivyMatch[1])}`;
 	return null;
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/pathMatch.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/pathMatch.js
 /**
 * The path handling that sits around the glob compiler, written once.
 *
@@ -35237,7 +35237,7 @@ function classifyRootDirs(byDir) {
 		via: "no-root-found"
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/exitHandler.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/exitHandler.js
 /** How long the exit handlers get to finish before the process exits anyway. */
 const HANDLER_DEADLINE_MS = 1e4;
 const handlers = /* @__PURE__ */ new Set();
@@ -35272,7 +35272,7 @@ function installSignalHandlers() {
 function exitWithSignal(signal) {
 	process.exit(128 + os$1.constants.signals[signal]);
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/subprocess.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/subprocess.js
 const activeChildren = /* @__PURE__ */ new Map();
 function trackChild(options) {
 	installSignalHandler();
@@ -35871,7 +35871,7 @@ function unreadConfig(cmd, args, options, error) {
 		errorMessage: failed.message
 	});
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/gitExec.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/gitExec.js
 /**
 * The host's own `git`, run with no user or system configuration and none of the programs a
 * repository's configuration can name.
@@ -36102,7 +36102,7 @@ function createGitExec(options) {
 		repositoryDriverConfig
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/home.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/home.js
 /**
 * The home directory a sandboxed shell runs with.
 *
@@ -37903,7 +37903,7 @@ var require_subset = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 function packageManagerBinDir(tmpdir) {
 	return join(tmpdir, "pm-bin");
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/workspaceCredentials.js
 /**
 * Credential files a workflow step left in the workspace or the runner's temp dir, hidden from
 * the sandboxed shell the same way `homeSealCommands` hides the ones under the runner's home.
@@ -38176,7 +38176,7 @@ function credentialCover(hostPointers, hostFiles = []) {
 		credentialHideCommands: (env, workspaces, mount, probe = {}) => hideCommands(pointers, files, env, workspaces, mount, probe)
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/runner.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/runner.js
 /**
 * The namespace runner: how a sandboxed command is started.
 *
@@ -39029,6 +39029,10 @@ function createCappedBuffer(limit) {
 		}
 	};
 }
+/** How long a command's streams must be silent after it ended, while something still holds them open. */
+const EXIT_DRAIN_MS = 100;
+/** How many such waits at most, for a background process that goes on writing. */
+const EXIT_DRAIN_ROUNDS = 20;
 /**
 * run one foreground command in the shell's sandbox and collect its
 * bounded output. every caller (a shell tool, lifecycle hooks) gets the same
@@ -39064,13 +39068,15 @@ async function runSandboxed(params) {
 	const limit = params.captureLimit ?? 5e6;
 	const stdoutBuf = createCappedBuffer(limit);
 	const stderrBuf = createCappedBuffer(limit);
-	let timedOut = false, exited = false;
+	let timedOut = false, exited = false, received = 0;
 	proc.stdout?.on("data", (chunk) => {
+		received += chunk.length;
 		const text = chunk.toString();
 		stdoutBuf.push(text);
 		params.onStdout?.(text);
 	});
 	proc.stderr?.on("data", (chunk) => {
+		received += chunk.length;
 		const text = chunk.toString();
 		stderrBuf.push(text);
 		params.onStderr?.(text);
@@ -39088,10 +39094,26 @@ async function runSandboxed(params) {
 			clearTimeout(timeoutId);
 			resolve(r);
 		};
-		proc.on("exit", (code, signal) => done({
+		proc.on("close", (code, signal) => done({
 			code,
 			signal
 		}));
+		proc.on("exit", (code, signal) => {
+			exited = true;
+			clearTimeout(timeoutId);
+			let seen = received;
+			const settleWhenQuiet = (rounds) => setTimeout(() => {
+				setImmediate(() => {
+					if (received === seen || rounds <= 1) return done({
+						code,
+						signal
+					});
+					seen = received;
+					settleWhenQuiet(rounds - 1);
+				});
+			}, EXIT_DRAIN_MS);
+			settleWhenQuiet(EXIT_DRAIN_ROUNDS);
+		});
 		proc.on("error", (err) => {
 			if (proc.pid === void 0) done({
 				code: null,
@@ -39170,7 +39192,7 @@ function runSandboxedOfflineSync(params) {
 		...result.error ? { error: result.error.message } : {}
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/shellEnv.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/shellEnv.js
 /**
 * The environment of the sandboxed shell and of the lifecycle hooks that run in it.
 *
@@ -50173,7 +50195,7 @@ function resolveGateSettings(cwd, explicit, env) {
 		config
 	};
 }
-// node_modules/.pnpm/@arkwarden+sandbox@0.3.9/node_modules/@arkwarden/sandbox/dist/glob.js
+// node_modules/.pnpm/@arkwarden+sandbox@0.3.10/node_modules/@arkwarden/sandbox/dist/glob.js
 /**
 * Glob → anchored RegExp, for path allow/deny lists.
 *
